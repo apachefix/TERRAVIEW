@@ -1,0 +1,65 @@
+{% if transferencia_sbh_v2 %}
+<section class="op-transferencia-sbh-final-card transferencia-sbh-sap" id="transferencia-sbh-final">
+    <div class="op-lab-title mb-2"><i class="fas fa-exchange-alt mr-1"></i> TRANSFERENCIA SAP DEFINITIVA</div>
+    <div class="op-transferencia-sbh-final-status">
+        <div><strong>Solicitud:</strong> {{ transferencia_sbh_solicitud.estado }}{% if transferencia_sbh_solicitud.created %} · DocEntry {{ transferencia_sbh_solicitud.docentry }} · DocNum {{ transferencia_sbh_solicitud.docnum }}{% endif %}</div>
+        <div><strong>Transferencia definitiva:</strong> {{ transferencia_sbh_final.estado }}{% if transferencia_sbh_final.created %} · DocEntry {{ transferencia_sbh_final.docentry }} · DocNum {{ transferencia_sbh_final.docnum }}{% endif %}</div>
+    </div>
+    <div class="op-transferencia-sbh-final-details">
+        <div><span class="op-field-summary-label">Origen SAP:</span><span class="op-field-summary-value">{{ transferencia_sbh_origen }}</span></div>
+        <div><span class="op-field-summary-label">Destino confirmado:</span><span class="op-field-summary-value">{{ transferencia_sbh_tk|default:'Sin información' }}</span></div>
+        <div><span class="op-field-summary-label">Peso real de salida:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.peso_real_kg|default:'Sin información' }} kg</span></div>
+        <div><span class="op-field-summary-label">Cantidad solicitada:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.cantidad_solicitada_mt }} MT</span></div>
+        <div><span class="op-field-summary-label">Peso utilizado SAP:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.peso_utilizado_sap_kg|default:'Sin información' }} kg</span></div>
+        <div><span class="op-field-summary-label">Cantidad a transferir:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.cantidad_transferida_mt|default:'Sin información' }} MT</span></div>
+    </div>
+    {% if transferencia_sbh_peso.excede_solicitud %}
+    <div class="alert alert-warning mt-3">El peso final supera la cantidad autorizada en la Solicitud de Traslado SAP. No es posible completar la transferencia con este peso.</div>
+    {% endif %}
+    {% if transferencia_sbh_final.blocked and not transferencia_sbh_final.created %}
+    <div class="alert alert-warning mt-3">Resultado SAP pendiente o incierto. No vuelva a enviar; contacte a TI para conciliación.</div>
+    {% endif %}
+    {% if transferencia_sbh_preview_enabled and transferencia_sbh_puede_final and not transferencia_sbh_final.created and not transferencia_sbh_final.blocked %}
+    <div class="mt-3">
+        <label for="transferencia-sbh-peso-qa">Peso SAP QA a utilizar (kg)</label>
+        <div class="d-flex flex-wrap align-items-center">
+            <input type="number" id="transferencia-sbh-peso-qa" class="form-control form-control-sm mr-2 mb-2 transferencia-sbh-peso-qa" style="max-width:180px" min="1" step="1" value="{{ transferencia_sbh_peso.peso_sap_qa_kg }}" placeholder="{{ transferencia_sbh_peso.peso_real_kg }}">
+            <button type="button" class="btn btn-outline-warning btn-sm mr-2 mb-2 transferencia-sbh-guardar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Guardar peso QA</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm mb-2 transferencia-sbh-restaurar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Restaurar peso real</button>
+        </div>
+        <small class="text-muted">Solo afecta el payload SAP de prueba. El ticket y el peso operacional no cambian.</small>
+    </div>
+    <div class="mt-3">
+        <button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'preview' %}">Previsualizar transferencia SAP</button>
+        <button type="button" class="btn btn-success btn-sm transferencia-sbh-accion" data-enviar="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'crear' %}" {% if transferencia_sbh_peso.excede_solicitud %}disabled{% endif %}>COMPLETAR TRANSFERENCIA SAP</button>
+    </div>
+    {% endif %}
+    <div class="alert alert-info mt-3 d-none transferencia-sbh-mensaje" role="status"></div>
+    <pre class="mt-3 d-none transferencia-sbh-json" style="max-height:380px;overflow:auto"></pre>
+</section>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const panel = document.getElementById('transferencia-sbh-final');
+    if (!panel) return;
+    const input = panel.querySelector('.transferencia-sbh-peso-qa');
+    if (!input) return;
+    const botonesSap = panel.querySelectorAll('.transferencia-sbh-accion');
+    input.addEventListener('input', function () { botonesSap.forEach(b => b.disabled = true); });
+    async function guardar(url, peso) {
+        const token = document.querySelector('[name=csrfmiddlewaretoken]');
+        const response = await fetch(url, {method:'POST', credentials:'same-origin',
+            headers:{'X-CSRFToken': token ? token.value : ''},
+            body:new URLSearchParams({_empresa_id:'2', peso_sap_qa_kg:peso})});
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'No fue posible guardar el peso QA.');
+        window.location.reload();
+    }
+    panel.querySelector('.transferencia-sbh-guardar-peso').addEventListener('click', function () {
+        guardar(this.dataset.url, input.value).catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
+    });
+    panel.querySelector('.transferencia-sbh-restaurar-peso').addEventListener('click', function () {
+        guardar(this.dataset.url, '').catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
+    });
+});
+</script>
+{% endif %}

@@ -17,6 +17,7 @@ from apps.home.models import (
     ETAPA,
     EXTRA,
     EXTRA_PROFORMA,
+    PARAMETRO,
     PERFIL,
     PERFIL_USUARIO,
     PERMISO,
@@ -48,6 +49,13 @@ class ProformaTerramarFase3Tests(IniciarProformaFixtureMixin, TransactionTestCas
         self.empresa.EP_CRAZONSOCIAL = 'TERRAMAR CHILE'
         self.empresa.save(update_fields=['EP_CRAZONSOCIAL'])
         self.assertEqual(self.empresa.pk, 1)
+        self.citacion.CI_CTIPO_FLETE = 'Flete nacional por costear'
+        self.citacion.save(update_fields=['CI_CTIPO_FLETE'])
+        PARAMETRO.objects.create(
+            PM_CGRUPO='TIPO_FLETE', PM_CCODIGO='FLT001',
+            PM_CDESCRIPCION='Flete nacional por costear',
+            PM_CVALOR1='FLT001', PM_CVALOR2='10103005', PM_NVALOR1=1,
+        )
         self.transporte = SOCIONEGOCIO.objects.create(
             EP_NID=self.empresa,
             SN_CRAZONSOCIAL='TRANSPORTES SAEZ LIMITADA',
@@ -531,6 +539,35 @@ class ProformaTerramarFase3Tests(IniciarProformaFixtureMixin, TransactionTestCas
         self.assertEqual(self.proforma.PRO_CESTADO, 'APROBADO')
         self.assertTrue(self.proforma.PRO_BBORRADOR)
         self.assertEqual(self.proforma.PRO_DOC_ENTRY, 8123)
+        self.assertIsNone(self.proforma.PRO_DOC_NUM)
+
+    def test_oc_sap_con_total_cero_no_autoriza_y_bloquea_reintento(self):
+        self.proforma.PRO_CESTADO = 'APROBADO'
+        self.proforma.save(update_fields=['PRO_CESTADO'])
+        self.user.is_superuser = True
+        self.user.save(update_fields=['is_superuser'])
+        error_sap = {
+            'doc_num': '9002',
+            'doc_entry': '8124',
+            'error': 'SAP creó la OC de artículos con total igual a cero.',
+        }
+        with patch(
+            'apps.home.views.CREAR_OC', return_value=(False, error_sap),
+        ) as crear_oc:
+            primera = self.client.post(reverse(
+                'proforma_autorizar_ajax', args=[self.proforma.pk]
+            ))
+            segunda = self.client.post(reverse(
+                'proforma_autorizar_ajax', args=[self.proforma.pk]
+            ))
+
+        self.assertEqual(primera.status_code, 502)
+        self.assertEqual(segunda.status_code, 409)
+        crear_oc.assert_called_once_with(self.proforma.pk)
+        self.proforma.refresh_from_db()
+        self.assertEqual(self.proforma.PRO_CESTADO, 'APROBADO')
+        self.assertTrue(self.proforma.PRO_BBORRADOR)
+        self.assertEqual(self.proforma.PRO_DOC_ENTRY, 8124)
         self.assertIsNone(self.proforma.PRO_DOC_NUM)
     def test_pdf_muestra_solo_extras_del_documento_independiente(self):
         snapshot = self.agregar(cantidad='2', unitario='45000')

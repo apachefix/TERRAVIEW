@@ -15,6 +15,21 @@ from apps.home.models import (
 from apps.home.vars import CIT_TERMINADO
 
 
+def estados_asociacion_historica(empresa_id):
+    if empresa_id == 1:
+        return ('ASOCIADO_CITACION', 'FUERA_TEMPORAL', 'SALIDA_CONFIRMADA')
+    return ('ASOCIADO_CITACION',)
+
+
+def categoria_citacion_historica(empresa_id, estado, archivada, tiene_camion):
+    """Una misma distribución para el detalle y el listado, sin cambiar estados."""
+    if empresa_id == 1 and archivada:
+        return 'archivada'
+    if estado == CIT_TERMINADO:
+        return 'cerrada'
+    return 'abierta' if tiene_camion else 'sin_camion'
+
+
 CODIGOS_CLIENTE_HISTORICO = (
     'PLAN_CODIGO_CLIENTE_SAP',
     'PLAN_CLIENTE_CODIGO_SAP',
@@ -101,20 +116,33 @@ def _cliente_data(citacion, socio_resuelto=None):
 
 
 def _fila_citacion(citacion, categoria, socio_resuelto=None):
-    camion = citacion.camiones_historicos[0] if citacion.camiones_historicos else None
+    camiones = citacion.camiones_historicos
+    validos = [cp for cp in camiones if cp.CPA_CESTADO in estados_asociacion_historica(citacion.EP_NID_id)]
+    camion = next(iter(validos or camiones), None)
     item = citacion.items_historicos[0].IT_NID if citacion.items_historicos else None
+    detalle_recepcion_servicio = getattr(citacion, 'detalle_recepcion_servicio', None)
+    detalle_despacho_servicio = getattr(citacion, 'detalle_despacho_servicio', None)
+    detalle_operacional = getattr(citacion, 'detalle_operacional', None)
+    articulo = item.IT_CNOMBRE if item else ''
+    if not articulo and detalle_recepcion_servicio:
+        articulo = detalle_recepcion_servicio.get_RSD_CTIPO_SERVICIO_display()
+    if not articulo and detalle_despacho_servicio:
+        articulo = detalle_despacho_servicio.get_DSD_CTIPO_SERVICIO_display()
+    if not articulo and detalle_operacional:
+        articulo = detalle_operacional.CDO_CINSUMO or ''
     return {
         'id': citacion.id,
         'numero': citacion.id,
         'cliente': _cliente_data(citacion, socio_resuelto),
         'fecha': citacion.CI_FFECHACITACION,
         'cupo': citacion.CI_NCUPO,
-        'articulo': item.IT_CNOMBRE if item else '',
+        'articulo': articulo,
         'proveedor': citacion.PRO_NID.SN_CRAZONSOCIAL if citacion.PRO_NID else '',
         'estado': citacion.CI_CESTADO,
         'fecha_cierre': citacion.CI_FFECHATERMINO,
         'patente': camion.CPA_CPATENTE if camion else '',
         'camion': camion,
+        'asociaciones': camiones,
         'categoria': categoria,
     }
 
@@ -124,14 +152,18 @@ def construir_resumen_planificacion(planificacion):
     empresa_id = planificacion.EP_NID_id
     camiones_asociados = CAMION_PATIO.objects.filter(
         EP_NID_id=empresa_id,
-        CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
     ).select_related('US_GUARDIA_ID', 'US_ASOCIA_ID')
+    if empresa_id != 1:
+        camiones_asociados = camiones_asociados.filter(CPA_CESTADO='ASOCIADO_CITACION')
     citaciones = list(
         CITACION.objects.filter(
             PL_NID=planificacion,
             EP_NID_id=empresa_id,
             CI_BHABILITADO=True,
-        ).select_related('SN_NID', 'PRO_NID', 'detalle_despacho').prefetch_related(
+        ).select_related(
+            'SN_NID', 'PRO_NID', 'detalle_despacho', 'detalle_operacional',
+            'detalle_recepcion_servicio', 'detalle_despacho_servicio',
+        ).prefetch_related(
             Prefetch('camiones_patio', queryset=camiones_asociados, to_attr='camiones_historicos'),
             Prefetch('citacion_item_set', queryset=CITACION_ITEM.objects.select_related('IT_NID'), to_attr='items_historicos'),
             Prefetch(
@@ -148,6 +180,7 @@ def construir_resumen_planificacion(planificacion):
 
     grupos = {}
     cerradas, abiertas, sin_camion = [], [], []
+    archivadas = []
     for citacion in citaciones:
         socio_resuelto = clientes_resueltos.get(citacion.id)
         cliente = _cliente_data(citacion, socio_resuelto)
@@ -163,8 +196,19 @@ def construir_resumen_planificacion(planificacion):
             'citaciones': {'cerradas': [], 'abiertas': [], 'sin_camion': [], 'no_planificadas': []},
         })
         grupo['citaciones_creadas'] += 1
-        tiene_camion = bool(citacion.camiones_historicos)
-        if citacion.CI_CESTADO == CIT_TERMINADO:
+        tiene_camion = any(cp.CPA_CESTADO in estados_asociacion_historica(empresa_id)
+                           for cp in citacion.camiones_historicos)
+        categoria = categoria_citacion_historica(empresa_id, citacion.CI_CESTADO, citacion.CI_BARCHIVADO, tiene_camion)
+        if empresa_id == 1:
+            grupo.setdefault('citaciones_archivadas', 0)
+            grupo.setdefault('total_camiones_recibidos', 0)
+            if categoria == 'cerrada' and tiene_camion:
+                grupo['total_camiones_recibidos'] += 1
+        if categoria == 'archivada':
+            archivadas.append(_fila_citacion(citacion, categoria, socio_resuelto))
+            grupo['citaciones_archivadas'] += 1
+            grupo['camiones_asociados'] += int(tiene_camion)
+        elif categoria == 'cerrada':
             fila = _fila_citacion(citacion, 'cerrada', socio_resuelto)
             cerradas.append(fila)
             grupo['citaciones_cerradas'] += 1
@@ -248,7 +292,11 @@ def construir_resumen_planificacion(planificacion):
         grupo['citaciones']['no_planificadas'].append(fila)
 
     for grupo in grupos.values():
-        grupo['total_camiones_recibidos'] = grupo['camiones_asociados'] + grupo['camiones_no_planificados']
+        if empresa_id == 1:
+            grupo.setdefault('total_camiones_recibidos', 0)
+            grupo.setdefault('citaciones_archivadas', 0)
+        else:
+            grupo['total_camiones_recibidos'] = grupo['camiones_asociados'] + grupo['camiones_no_planificados']
         grupo['porcentaje_llegada'] = round((grupo['camiones_asociados'] / grupo['citaciones_creadas'] * 100), 1) if grupo['citaciones_creadas'] else 0
         estados = []
         if grupo['citaciones_sin_camion']:
@@ -276,6 +324,9 @@ def construir_resumen_planificacion(planificacion):
         'clientes': len(grupos),
     }
     summary['total_camiones_recibidos'] = summary['camiones_asociados'] + summary['camiones_no_planificados']
+    if empresa_id == 1:
+        summary['citaciones_archivadas'] = len(archivadas)
+        summary['total_camiones_recibidos'] = sum(g['total_camiones_recibidos'] for g in grupos.values())
     return {
         'summary': summary,
         'client_summaries': sorted(grupos.values(), key=lambda grupo: (grupo['nombre'] or '').upper()),
@@ -283,6 +334,10 @@ def construir_resumen_planificacion(planificacion):
         'open_citations': abiertas,
         'citations_without_truck': sin_camion,
         'unplanned_trucks': no_planificados,
+        'archived_citations': archivadas,
+        'association_history': [fila for fila in cerradas + abiertas + sin_camion + archivadas
+                                if empresa_id == 1 and any(cp.CPA_CESTADO in ('CANCELADO', 'RECHAZADO')
+                                                         for cp in fila['asociaciones'])],
     }
 
 
@@ -292,18 +347,28 @@ def construir_resumenes_planificaciones_archivadas(planificaciones, empresa_id):
     ids = [planificacion.id for planificacion in planificaciones]
     resultado = {p.id: {'cupos_planificados': p.PL_NCANTIDADCUPOS or 0, 'citaciones_creadas': 0, 'camiones_asociados': 0, 'citaciones_cerradas': 0, 'citaciones_abiertas_con_camion': 0, 'citaciones_sin_camion': 0, 'cupos_no_utilizados': p.PL_NCANTIDADCUPOS or 0, 'camiones_no_planificados': 0, 'clientes': 0, 'total_camiones_recibidos': 0} for p in planificaciones}
     if not ids: return resultado
-    citaciones = list(CITACION.objects.filter(PL_NID_id__in=ids, EP_NID_id=empresa_id, CI_BHABILITADO=True).values('id', 'PL_NID_id', 'SN_NID_id', 'CI_CESTADO', 'CI_BSOBRECUPO'))
-    asociados = set(CAMION_PATIO.objects.filter(EP_NID_id=empresa_id, CI_NID_id__in=[c['id'] for c in citaciones], CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION).values_list('CI_NID_id', flat=True))
+    if empresa_id == 1:
+        for r in resultado.values():
+            r['citaciones_archivadas'] = 0
+    citaciones = list(CITACION.objects.filter(PL_NID_id__in=ids, EP_NID_id=empresa_id, CI_BHABILITADO=True).values('id', 'PL_NID_id', 'SN_NID_id', 'CI_CESTADO', 'CI_BSOBRECUPO', 'CI_BARCHIVADO'))
+    asociados = set(CAMION_PATIO.objects.filter(EP_NID_id=empresa_id, CI_NID_id__in=[c['id'] for c in citaciones], CPA_CESTADO__in=estados_asociacion_historica(empresa_id)).values_list('CI_NID_id', flat=True))
     clientes, normales = {i:set() for i in ids}, {i:0 for i in ids}
     for c in citaciones:
         r = resultado[c['PL_NID_id']]; r['citaciones_creadas'] += 1; clientes[c['PL_NID_id']].add(c['SN_NID_id'])
         if not c['CI_BSOBRECUPO']: normales[c['PL_NID_id']] += 1
-        if c['CI_CESTADO'] == CIT_TERMINADO: r['citaciones_cerradas'] += 1
+        categoria = categoria_citacion_historica(empresa_id, c['CI_CESTADO'], c['CI_BARCHIVADO'], c['id'] in asociados)
+        if categoria == 'archivada': r['citaciones_archivadas'] += 1
+        elif categoria == 'cerrada':
+            r['citaciones_cerradas'] += 1
+            if empresa_id == 1 and c['id'] in asociados:
+                r['total_camiones_recibidos'] += 1
         elif c['id'] in asociados: r['citaciones_abiertas_con_camion'] += 1
         else: r['citaciones_sin_camion'] += 1
         if c['id'] in asociados: r['camiones_asociados'] += 1
     for fila in CAMION_PATIO_NO_PLANIFICADO.objects.filter(EP_NID_id=empresa_id, PL_NID_id__in=ids, CPNP_CESTADO=CAMION_PATIO_NO_PLANIFICADO.ESTADO_APROBADO).values('PL_NID_id').annotate(total=Count('id')):
         resultado[fila['PL_NID_id']]['camiones_no_planificados'] = fila['total']
     for p in planificaciones:
-        r=resultado[p.id]; r['clientes']=len(clientes[p.id]); r['cupos_no_utilizados']=max((p.PL_NCANTIDADCUPOS or 0)-normales[p.id],0); r['total_camiones_recibidos']=r['camiones_asociados']+r['camiones_no_planificados']
+        r=resultado[p.id]; r['clientes']=len(clientes[p.id]); r['cupos_no_utilizados']=max((p.PL_NCANTIDADCUPOS or 0)-normales[p.id],0)
+        if empresa_id != 1:
+            r['total_camiones_recibidos']=r['camiones_asociados']+r['camiones_no_planificados']
     return resultado

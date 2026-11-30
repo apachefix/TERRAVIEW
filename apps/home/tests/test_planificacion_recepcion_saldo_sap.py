@@ -61,8 +61,12 @@ class PlanificacionRecepcionSaldoSapTestCase(TestCase):
         antes = (PLANIFICACION.objects.count(), CITACION.objects.count())
         response = self.crear(self.item(cantidad_disponible='85.6'), '0')
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(json.loads(response.content)['message'],
-            'No se puede planificar: la línea SAP seleccionada no tiene cantidad disponible.')
+        mensaje = json.loads(response.content)['message']
+        self.assertIn('Citación 1', mensaje)
+        self.assertIn('producto ITEM-1', mensaje)
+        self.assertIn('pedido 4500001', mensaje)
+        self.assertIn('línea 2', mensaje)
+        self.assertIn('no tiene cantidad disponible', mensaje)
         self.assertEqual((PLANIFICACION.objects.count(), CITACION.objects.count()), antes)
 
     def test_negativo_bloquea_sin_crear_registros(self):
@@ -147,7 +151,8 @@ class PlanificacionRecepcionSaldoSapTestCase(TestCase):
         self.assertFalse(any(codigo.startswith('PLAN_SAP_TARGET_') for codigo in datos))
 
     def test_modal_conserva_selector_linea_y_saldo_sin_ui_factura(self):
-        template = Path('apps/templates/home/PLANIFICACION/pla_addone.html').read_text(encoding='utf-8')
+        template = Path('apps/templates/home/PLANIFICACION/_etapa0_recepcion_form.html').read_text(encoding='utf-8')
+        template += Path('apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html').read_text(encoding='utf-8')
         self.assertIn('id="pedido"', template)
         self.assertIn('id="line_num"', template)
         self.assertIn("line_num: getValue('line_num')", template)

@@ -17,6 +17,10 @@ PERFILES_PROFORMA_CITACIONES = {PERFIL_PRO_CIT, 'CONTROL_FLOTA'}
 PERMISO_INICIAR_PROFORMA = 'iniciar_proforma'
 PERMISO_PROFORMA_CITACIONES = 'proforma_citaciones'
 PERMISO_BORRAR_PROFORMA = 'proforma_borrar_borrador'
+ESTADOS_PATIO_PROFORMA = {
+    CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+    CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA,
+}
 
 
 def usuario_tiene_permiso_pro_cit(user, permiso_codigo):
@@ -51,7 +55,7 @@ def resolver_transporte_estructurado(citacion):
     camiones = list(
         CAMION_PATIO.objects.filter(
             CI_NID=citacion,
-            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            CPA_CESTADO__in=ESTADOS_PATIO_PROFORMA,
         ).only('id', 'EP_NID_id', 'transporte_a_cargo')
     )
 
@@ -249,7 +253,7 @@ def evaluar_lote_inicio_proforma(
     camiones_por_citacion = {}
     camiones = CAMION_PATIO.objects.filter(
         CI_NID_id__in=ids,
-        CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+        CPA_CESTADO__in=ESTADOS_PATIO_PROFORMA,
     ).only(
         'id',
         'CI_NID_id',

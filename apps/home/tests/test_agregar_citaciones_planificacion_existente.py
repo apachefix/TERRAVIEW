@@ -24,8 +24,8 @@ class AgregarCitacionesPlanificacionExistenteTests(TestCase):
         )
         cls.secuencia = SECUENCIA.objects.create(
             EP_NID=cls.empresa, SE_CTIPO='RECEPCION',
-            SE_CCODIGO='RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD',
-            SE_CNOMBRE='New Jersey sin calidad', SE_BHABILITADO=True,
+            SE_CCODIGO='RECEPCION_NEW_JERSEY_P1_CON_CALIDAD',
+            SE_CNOMBRE='New Jersey con calidad', SE_BHABILITADO=True,
         )
         ITEM.objects.create(id=26, EP_NID=cls.empresa, IT_CCODIGO='ITEM-26', IT_CNOMBRE='Producto prueba')
         etapa = ETAPA.objects.create(
@@ -45,6 +45,7 @@ class AgregarCitacionesPlanificacionExistenteTests(TestCase):
             'secuencia_id': self.secuencia.pk, 'almacen_destino': 'SBH',
             'estanque_destino': 'TK18', 'codigo': 'ITEM-26',
             'insumo': 'Producto prueba', 'pedido': '12345',
+            'sap_opor_id': '777', 'docentry': '777', 'line_num': '0',
             'proveedor': 'manual:Proveedor prueba',
         }
         self.planificacion = self._guardar([self.datos], sobrecupos=30)['planificacion_id']
@@ -60,7 +61,11 @@ class AgregarCitacionesPlanificacionExistenteTests(TestCase):
             data['solicitud_no_planificado_id'] = str(solicitud)
         request = self.factory.post('/crear-planificacion-citacion/', data)
         request.user = self.usuario
-        with patch.object(views, 'Verificar_empresa', return_value=empresa):
+        with patch.object(views, 'Verificar_empresa', return_value=empresa), \
+             patch.object(views, 'consultar_saldo_linea_pedido_sap', return_value={
+                 'DocStatus': 'O', 'DocEntry': 777, 'DocNum': 12345,
+                 'LineNum': 0, 'ItemCode': 'ITEM-26', 'OpenQty': '12.5',
+             }):
             response = views.CREAR_PLANIFICACION_CITACION(request)
         return {'status': response.status_code, **json.loads(response.content)}
 

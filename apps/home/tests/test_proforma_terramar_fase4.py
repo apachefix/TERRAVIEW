@@ -1,18 +1,25 @@
 from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.db import IntegrityError, transaction
+from django.template.loader import render_to_string
 from django.test import TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.home.general_postgres import (
+    get_citacion_item_code, get_list_citaciones_terminadas_proforma,
+)
 from apps.home.models import (
-    CITACION_DOCUMENTO, CITACION_EXTRA, CITACION_PROFORMA, EMPRESA, EXTRA,
-    EXTRA_PROFORMA, PERFIL, PERMISO, PROFORMA, SOCIONEGOCIO, VISTA,
+    CITACION_DESPACHO_DETALLE, CITACION_DOCUMENTO, CITACION_EXTRA, CITACION_PROFORMA, EMPRESA, EXTRA,
+    EXTRA_PROFORMA, PARAMETRO, PERFIL, PERMISO, PROFORMA, SOCIONEGOCIO,
+    SYSLOGGER, VISTA,
 )
 from apps.home.services.proforma_terramar import (
     ProformaTerramarError, agregar_extra, aprobar_borrador,
-    borrar_carpeta_borrador, contexto_pdf_proforma, firma_borrado_carpeta,
+    borrar_carpeta_borrador, contexto_detalle_proforma, contexto_pdf_proforma,
+    descartar_citacion_borrador, firma_borrado_carpeta,
 )
 from apps.home.services.proforma_service import (
     PERMISO_BORRAR_PROFORMA, evaluar_inicio_proforma,
@@ -38,11 +45,17 @@ class ProformaTerramarFase4Tests(IniciarProformaFixtureMixin, TransactionTestCas
             timezone.datetime(2026, 8, 10, 12, 0)
         )
         self.citacion.CI_CTIPO = 'RECEPCION'
+        self.citacion.CI_CTIPO_FLETE = 'Flete nacional por costear'
         self.citacion.PRO_NID = self.transporte
         self.citacion.CI_NVALORTARIFA = Decimal('100000')
         self.citacion.save(update_fields=[
-            'CI_FFECHACITACION', 'CI_CTIPO', 'PRO_NID', 'CI_NVALORTARIFA'
+            'CI_FFECHACITACION', 'CI_CTIPO', 'CI_CTIPO_FLETE', 'PRO_NID', 'CI_NVALORTARIFA'
         ])
+        PARAMETRO.objects.create(
+            PM_CGRUPO='TIPO_FLETE', PM_CCODIGO='FLT001',
+            PM_CDESCRIPCION='Flete nacional por costear',
+            PM_CVALOR1='FLT001', PM_CVALOR2='10103005', PM_NVALOR1=1,
+        )
         self.flete = self._documento('RECEPCION')
         CITACION_PROFORMA.objects.create(
             EP_NID=self.empresa, PRO_NID=self.flete, CI_NID=self.citacion,
@@ -53,6 +66,7 @@ class ProformaTerramarFase4Tests(IniciarProformaFixtureMixin, TransactionTestCas
             EXT_BHABILITADO=True, EXT_BINGRESO=True,
             EXT_CTIPO_CITACION='RECEPCION', EXT_NVALORBASE=Decimal('250000'),
             EXT_BPERMITECANTIDAD=False, EXT_BPERMITEEDITARVALOR=True,
+            EXT_CCUENTASAP='50102020',
         )
         vista_borrar = VISTA.objects.create(
             US_NID=self.user, VI_CCODIGO=PERMISO_BORRAR_PROFORMA,
@@ -80,6 +94,269 @@ class ProformaTerramarFase4Tests(IniciarProformaFixtureMixin, TransactionTestCas
             PRO_NTOTAL=Decimal('119000') if tipo == 'RECEPCION' else Decimal('0'),
             PRO_NINGRESO=Decimal('0'), PRO_NDESCUENTO=Decimal('0'),
         )
+
+    def test_detalle_proforma_despacho_usa_guia_estructurada(self):
+        self.citacion.CI_CTIPO = 'DESPACHO'
+        self.citacion.CI_CNUMERODOCUMENTO = 'GUIA-LEGACY'
+        self.citacion.save(update_fields=['CI_CTIPO', 'CI_CNUMERODOCUMENTO'])
+        self.flete.PRO_CTIPO = 'DESPACHO'
+        self.flete.save(update_fields=['PRO_CTIPO'])
+        CITACION_DESPACHO_DETALLE.objects.create(
+            CI_NID=self.citacion,
+            EP_NID=self.empresa,
+            US_NID=self.user,
+            CDD_CGUIA='41062',
+        )
+
+        contexto = contexto_detalle_proforma(self.flete)
+
+        self.assertEqual(contexto['filas'][0]['guia'], '41062')
+
+    def test_descartar_citacion_recalcula_flete_extras_y_conserva_operacion(self):
+        self.citacion.CI_BCONFORME = True
+        self.citacion.save(update_fields=['CI_BCONFORME'])
+        proveedor_id = self.citacion.PRO_NID_id
+        snapshot = self._agregar()
+        extras = snapshot.PRO_NID
+        citacion_extra_id = snapshot.CIE_NID_id
+
+        resultado = descartar_citacion_borrador(
+            user=self.user,
+            proforma_id=self.flete.pk,
+            citacion_id=self.citacion.pk,
+        )
+
+        self.flete.refresh_from_db()
+        extras.refresh_from_db()
+        self.citacion.refresh_from_db()
+        self.assertEqual(resultado['extras_retirados'], 1)
+        self.assertFalse(CITACION_PROFORMA.objects.filter(
+            PRO_NID=self.flete, CI_NID=self.citacion,
+        ).exists())
+        vacia = self.client.get(reverse('proforma_terramar_detalle', args=[self.flete.pk]))
+        self.assertContains(vacia, 'Esta Proforma no contiene citaciones.')
+        self.assertFalse(EXTRA_PROFORMA.objects.filter(
+            PRO_NID=extras, CIE_NID_id=citacion_extra_id,
+        ).exists())
+        self.assertTrue(CITACION_EXTRA.objects.filter(pk=citacion_extra_id).exists())
+        self.assertTrue(self.citacion.CI_BHABILITADO)
+        self.assertEqual(self.citacion.CI_CESTADO, 'TERMINADO')
+        self.assertFalse(self.citacion.CI_BCONFORME)
+        self.assertEqual(self.citacion.PRO_NID_id, proveedor_id)
+        for documento in (self.flete, extras):
+            self.assertEqual(documento.PRO_NSUBTOTAL, Decimal('0'))
+            self.assertEqual(documento.PRO_NIVA, Decimal('0'))
+            self.assertEqual(documento.PRO_NTOTAL, Decimal('0'))
+        self.assertTrue(PROFORMA.objects.filter(pk=self.flete.pk).exists())
+        self.assertTrue(PROFORMA.objects.filter(pk=extras.pk).exists())
+        auditoria = SYSLOGGER.objects.get(LOG_COPERACION='DESCARTAR_CIT_PROFORMA')
+        self.assertEqual(auditoria.LOG_CADD1, f'Proforma: {self.flete.pk}')
+        self.assertEqual(auditoria.LOG_CADD2, f'Citacion: {self.citacion.pk}')
+        self.assertIn('DESCARTAR_CITACION_PROFORMA', auditoria.LOG_CDESCRIPCION)
+
+    def test_descartar_devuelve_citacion_al_selector_terminadas(self):
+        self.camion.CPA_CTRANSPORTISTA_DECLARADO = self.transporte.SN_CRAZONSOCIAL
+        self.camion.save(update_fields=['CPA_CTRANSPORTISTA_DECLARADO'])
+        descartar_citacion_borrador(
+            user=self.user,
+            proforma_id=self.flete.pk,
+            citacion_id=self.citacion.pk,
+        )
+
+        filas = get_list_citaciones_terminadas_proforma(
+            None, None, self.citacion.CI_CTIPO, self.empresa.pk,
+        )
+
+        self.assertIn(self.citacion.pk, [fila[0] for fila in filas])
+
+    def test_descartar_rechaza_estado_aprobado_y_no_muestra_boton(self):
+        self.flete.PRO_CESTADO = 'APROBADO'
+        self.flete.save(update_fields=['PRO_CESTADO'])
+
+        pantalla = self.client.get(reverse('proforma_terramar_detalle', args=[self.flete.pk]))
+
+        self.assertNotContains(pantalla, 'form-descartar-citacion-proforma')
+        respuesta = self.client.post(reverse(
+            'proforma_terramar_descartar_citacion',
+            args=[self.flete.pk, self.citacion.pk],
+        ))
+        self.assertEqual(respuesta.status_code, 409)
+        with self.assertRaisesMessage(ProformaTerramarError, 'preparación'):
+            descartar_citacion_borrador(
+                user=self.user,
+                proforma_id=self.flete.pk,
+                citacion_id=self.citacion.pk,
+            )
+        self.assertTrue(CITACION_PROFORMA.objects.filter(
+            PRO_NID=self.flete, CI_NID=self.citacion,
+        ).exists())
+
+    def test_descartar_boton_confirmacion_y_endpoint_post(self):
+        pantalla = self.client.get(reverse('proforma_terramar_detalle', args=[self.flete.pk]))
+        self.assertContains(pantalla, 'form-descartar-citacion-proforma')
+        self.assertContains(pantalla, 'Sí, descartar')
+        self.assertContains(pantalla, 'Esta acción no elimina la citación operacional.')
+        ruta = reverse(
+            'proforma_terramar_descartar_citacion',
+            args=[self.flete.pk, self.citacion.pk],
+        )
+        self.assertEqual(self.client.get(ruta).status_code, 405)
+
+        respuesta = self.client.post(ruta)
+
+        self.assertRedirects(
+            respuesta,
+            reverse('proforma_terramar_detalle', args=[self.flete.pk]),
+            fetch_redirect_response=False,
+        )
+        self.assertFalse(CITACION_PROFORMA.objects.filter(
+            PRO_NID=self.flete, CI_NID=self.citacion,
+        ).exists())
+
+    def test_descartar_hace_rollback_si_extras_no_son_editables(self):
+        snapshot = self._agregar()
+        extras = snapshot.PRO_NID
+        extras.PRO_CESTADO = 'APROBADO'
+        extras.save(update_fields=['PRO_CESTADO'])
+
+        with self.assertRaisesMessage(ProformaTerramarError, 'Extras'):
+            descartar_citacion_borrador(
+                user=self.user,
+                proforma_id=self.flete.pk,
+                citacion_id=self.citacion.pk,
+            )
+
+        self.assertTrue(CITACION_PROFORMA.objects.filter(
+            PRO_NID=self.flete, CI_NID=self.citacion,
+        ).exists())
+        self.assertTrue(EXTRA_PROFORMA.objects.filter(pk=snapshot.pk).exists())
+        self.flete.refresh_from_db()
+        self.assertEqual(self.flete.PRO_NSUBTOTAL, Decimal('100000'))
+
+    def test_descartar_no_afecta_proforma_de_otra_carpeta(self):
+        snapshot = self._agregar()
+        otra = PROFORMA.objects.create(
+            EP_NID=self.empresa,
+            US_NID=self.user,
+            SN_NID=self.transporte,
+            PRO_CESTADO='CREADO',
+            PRO_BBORRADOR=True,
+            PRO_CTIPO='RECEPCION EXTRAS',
+            PRO_FPERIODO_INICIO=date(2026, 9, 1),
+            PRO_FPERIODO_FIN=date(2026, 9, 30),
+            PRO_NSUBTOTAL=Decimal('250000'),
+            PRO_NIVA=Decimal('47500'),
+            PRO_NTOTAL=Decimal('297500'),
+            PRO_NINGRESO=Decimal('250000'),
+            PRO_NDESCUENTO=Decimal('0'),
+            PRO_FFECHAEMISION=timezone.now(),
+        )
+        snapshot_otra = EXTRA_PROFORMA.objects.create(
+            EP_NID=self.empresa,
+            PRO_NID=otra,
+            CIE_NID=snapshot.CIE_NID,
+            EPR_NVALOR=snapshot.EPR_NVALOR,
+            EPR_BINGRESO=snapshot.EPR_BINGRESO,
+            EPR_BHABILITADO=True,
+        )
+
+        descartar_citacion_borrador(
+            user=self.user,
+            proforma_id=self.flete.pk,
+            citacion_id=self.citacion.pk,
+        )
+
+        otra.refresh_from_db()
+        self.assertTrue(EXTRA_PROFORMA.objects.filter(pk=snapshot_otra.pk).exists())
+        self.assertEqual(otra.PRO_NSUBTOTAL, Decimal('250000'))
+        self.assertEqual(otra.PRO_NTOTAL, Decimal('297500'))
+
+    def test_descartar_conserva_otra_asociacion_y_bandera_de_citacion(self):
+        otra = self._documento('RECEPCION', estado='APROBADO')
+        otra_asociacion = CITACION_PROFORMA.objects.create(
+            EP_NID=self.empresa,
+            PRO_NID=otra,
+            CI_NID=self.citacion,
+            CIP_NSUBTOTAL=Decimal('100000'),
+            CIP_BREGLA_MENSUAL=False,
+        )
+        self.citacion.CI_BCONFORME = True
+        self.citacion.save(update_fields=['CI_BCONFORME'])
+
+        resultado = descartar_citacion_borrador(
+            user=self.user,
+            proforma_id=self.flete.pk,
+            citacion_id=self.citacion.pk,
+        )
+
+        self.citacion.refresh_from_db()
+        self.assertTrue(resultado['conserva_otra_proforma'])
+        self.assertTrue(CITACION_PROFORMA.objects.filter(pk=otra_asociacion.pk).exists())
+        self.assertTrue(self.citacion.CI_BCONFORME)
+
+    def test_pdf_flete_y_extras_comparten_guia_y_regeneran_composicion(self):
+        self.citacion.CI_CTIPO = 'DESPACHO'
+        self.citacion.CI_CNUMERODOCUMENTO = 'GUIA-LEGACY'
+        self.citacion.save(update_fields=['CI_CTIPO', 'CI_CNUMERODOCUMENTO'])
+        self.flete.PRO_CTIPO = 'DESPACHO'
+        self.flete.save(update_fields=['PRO_CTIPO'])
+        self.extra.EXT_CTIPO_CITACION = 'DESPACHO'
+        self.extra.save(update_fields=['EXT_CTIPO_CITACION'])
+        CITACION_DESPACHO_DETALLE.objects.create(
+            CI_NID=self.citacion,
+            EP_NID=self.empresa,
+            US_NID=self.user,
+            CDD_CGUIA='40962',
+        )
+        extras = self._agregar().PRO_NID
+
+        html_flete = render_to_string(
+            'home/PROFORMA/proforma_terramar_borrador_pdf.html',
+            contexto_pdf_proforma(self.flete),
+        )
+        html_extras = render_to_string(
+            'home/PROFORMA/proforma_terramar_borrador_pdf.html',
+            contexto_pdf_proforma(extras),
+        )
+        self.assertIn('Guía/documento', html_flete)
+        self.assertIn('40962', html_flete)
+        self.assertIn(f'Citación #{self.citacion.pk}', html_extras)
+        self.assertIn('Guía 40962', html_extras)
+
+        descartar_citacion_borrador(
+            user=self.user,
+            proforma_id=self.flete.pk,
+            citacion_id=self.citacion.pk,
+        )
+        self.flete.refresh_from_db()
+        extras.refresh_from_db()
+        html_flete_regenerado = render_to_string(
+            'home/PROFORMA/proforma_terramar_borrador_pdf.html',
+            contexto_pdf_proforma(self.flete),
+        )
+        html_extras_regenerado = render_to_string(
+            'home/PROFORMA/proforma_terramar_borrador_pdf.html',
+            contexto_pdf_proforma(extras),
+        )
+        self.assertNotIn(f'Citación #{self.citacion.pk}', html_flete_regenerado)
+        self.assertNotIn(f'Citación #{self.citacion.pk}', html_extras_regenerado)
+
+    def test_pdf_historico_sin_guia_estructurada_conserva_fallback(self):
+        self.citacion.CI_CTIPO = 'DESPACHO'
+        self.citacion.CI_CNUMERODOCUMENTO = 'GUIA-HISTORICA'
+        self.citacion.save(update_fields=['CI_CTIPO', 'CI_CNUMERODOCUMENTO'])
+        self.flete.PRO_CTIPO = 'DESPACHO'
+        self.flete.save(update_fields=['PRO_CTIPO'])
+        CITACION_DESPACHO_DETALLE.objects.create(
+            CI_NID=self.citacion,
+            EP_NID=self.empresa,
+            US_NID=self.user,
+            CDD_CGUIA=None,
+        )
+
+        contexto = contexto_pdf_proforma(self.flete)
+
+        self.assertEqual(contexto['citaciones'][0]['guia'], 'GUIA-HISTORICA')
 
     def _agregar(self):
         return agregar_extra(
@@ -110,6 +387,135 @@ class ProformaTerramarFase4Tests(IniciarProformaFixtureMixin, TransactionTestCas
         self.flete.refresh_from_db(); extras.refresh_from_db()
         self.assertEqual(self.flete.PRO_CESTADO, 'APROBADO')
         self.assertEqual(extras.PRO_CESTADO, 'CREADO')
+
+    def test_cuentas_terramar_separan_operacion_de_plano_cortina_y_precio(self):
+        PARAMETRO.objects.create(
+            PM_CGRUPO='TIPO_FLETE', PM_CCODIGO='FLT002',
+            PM_CDESCRIPCION=' Flete Nacional ',
+            PM_CVALOR1='FLT002', PM_CVALOR2='50102001', PM_NVALOR1=1,
+        )
+        self.assertEqual(
+            get_citacion_item_code(' FLETE NACIONAL POR COSTEAR ', 1),
+            ('FLT001', '10103005'),
+        )
+        self.assertEqual(
+            get_citacion_item_code('FLETE NACIONAL', 1),
+            ('FLT002', '50102001'),
+        )
+        self.flete.PRO_CTIPO = 'DESPACHO'
+        self.flete.save(update_fields=['PRO_CTIPO'])
+        linea = CITACION_PROFORMA.objects.get(PRO_NID=self.flete)
+        for tipo_flete, precio in (
+            ('Plano', Decimal('150000')),
+            ('Cortina', Decimal('180000')),
+        ):
+            with self.subTest(tipo_flete=tipo_flete):
+                self.citacion.CI_CTIPO = 'DESPACHO'
+                self.citacion.CI_CTIPO_FLETE = tipo_flete
+                self.citacion.CI_NVALORTARIFA = precio
+                self.citacion.save(update_fields=[
+                    'CI_CTIPO', 'CI_CTIPO_FLETE', 'CI_NVALORTARIFA',
+                ])
+                linea.CIP_NSUBTOTAL = precio
+                linea.save(update_fields=['CIP_NSUBTOTAL'])
+                self.assertEqual(linea.GET_ITEM_CODE(), ('FLT002', '50102001'))
+                self.assertEqual(linea.CIP_NSUBTOTAL, precio)
+                self.citacion.refresh_from_db()
+                self.assertEqual(self.citacion.CI_CTIPO_FLETE, tipo_flete)
+                self.assertEqual(self.citacion.CI_NVALORTARIFA, precio)
+
+        self.citacion.CI_CTIPO = 'RECEPCION'
+        self.citacion.CI_CTIPO_FLETE = None
+        self.citacion.save(update_fields=['CI_CTIPO', 'CI_CTIPO_FLETE'])
+        self.assertEqual(linea.GET_ITEM_CODE(), ('FLT001', '10103005'))
+
+        PARAMETRO.objects.create(
+            PM_CGRUPO='TIPO_FLETE', PM_CCODIGO='SBH001',
+            PM_CDESCRIPCION='Flete con contrato',
+            PM_CVALOR1='SBH001', PM_CVALOR2='50102040', PM_NVALOR1=2,
+        )
+        self.assertEqual(
+            get_citacion_item_code('Flete con contrato', 2, 'DESPACHO'),
+            ('SBH001', '50102040'),
+        )
+        self.assertEqual(get_citacion_item_code('Flete con contrato', 1), (None, None))
+
+    def test_aprobacion_rechaza_parametro_o_codigo_sap_faltante(self):
+        parametro = PARAMETRO.objects.get(PM_CCODIGO='FLT001')
+        parametro.delete()
+        with self.assertRaisesRegex(ProformaTerramarError, 'parámetro TIPO_FLETE'):
+            aprobar_borrador(user=self.user, proforma_id=self.flete.pk)
+        PARAMETRO.objects.create(
+            PM_CGRUPO='TIPO_FLETE', PM_CCODIGO='FLT001',
+            PM_CDESCRIPCION='Flete nacional por costear',
+            PM_CVALOR1='FLT001', PM_CVALOR2='10103005', PM_NVALOR1=1,
+        )
+        self.transporte.SN_CCODIGO_SAP = ''
+        self.transporte.save(update_fields=['SN_CCODIGO_SAP'])
+        with self.assertRaisesRegex(ProformaTerramarError, 'código SAP'):
+            aprobar_borrador(user=self.user, proforma_id=self.flete.pk)
+        self.flete.refresh_from_db()
+        self.assertEqual(self.flete.PRO_CESTADO, 'CREADO')
+
+    def test_recepcion_sin_tipo_flete_operacional_aprueba_por_tipo_operacion(self):
+        self.citacion.CI_CTIPO_FLETE = None
+        self.citacion.save(update_fields=['CI_CTIPO_FLETE'])
+
+        aprobar_borrador(user=self.user, proforma_id=self.flete.pk)
+
+        self.flete.refresh_from_db()
+        self.assertEqual(self.flete.PRO_CESTADO, 'APROBADO')
+        self.assertEqual(
+            CITACION_PROFORMA.objects.get(PRO_NID=self.flete).GET_ITEM_CODE(),
+            ('FLT001', '10103005'),
+        )
+
+    def test_autorizacion_rechaza_cuenta_invalida_antes_de_crear_oc(self):
+        self.flete.PRO_CESTADO = 'APROBADO'
+        self.flete.save(update_fields=['PRO_CESTADO'])
+        self.user.is_superuser = True
+        self.user.save(update_fields=['is_superuser'])
+        PARAMETRO.objects.filter(PM_CCODIGO='FLT001').update(PM_CVALOR2='')
+        with patch('apps.home.views.CREAR_OC') as crear_oc:
+            respuesta = self.client.post(reverse('proforma_autorizar_ajax', args=[self.flete.pk]))
+        self.assertEqual(respuesta.status_code, 409)
+        self.assertIn('cuenta contable SAP', respuesta.json()['error'])
+        crear_oc.assert_not_called()
+
+    def test_aprobacion_rechaza_snapshot_de_flete_no_positivo(self):
+        CITACION_PROFORMA.objects.filter(PRO_NID=self.flete).update(CIP_NSUBTOTAL=Decimal('0'))
+        self.flete.PRO_NSUBTOTAL = Decimal('0')
+        self.flete.PRO_NIVA = Decimal('0')
+        self.flete.PRO_NTOTAL = Decimal('0')
+        self.flete.save(update_fields=['PRO_NSUBTOTAL', 'PRO_NIVA', 'PRO_NTOTAL'])
+        with self.assertRaisesRegex(ProformaTerramarError, 'subtotal de flete no positivo'):
+            aprobar_borrador(user=self.user, proforma_id=self.flete.pk)
+
+    def test_extras_conservan_cuenta_propia_en_snapshot(self):
+        casos = (
+            ('SOBRESTADIA', '50102014'),
+            ('RETORNO VACIO', '50102013'),
+            ('REDESTINACION', '50102020'),
+        )
+        for nombre, cuenta in casos:
+            with self.subTest(nombre=nombre):
+                extra = self.extra
+                if nombre != 'REDESTINACION':
+                    extra = EXTRA.objects.create(
+                        EP_NID=self.empresa, US_NID=self.user,
+                        EXT_CNOMBRE=nombre, EXT_BHABILITADO=True,
+                        EXT_BINGRESO=True, EXT_CTIPO_CITACION='RECEPCION',
+                        EXT_NVALORBASE=Decimal('1000'),
+                        EXT_BPERMITECANTIDAD=False,
+                        EXT_BPERMITEEDITARVALOR=True,
+                        EXT_CCUENTASAP=cuenta,
+                    )
+                snapshot = agregar_extra(
+                    user=self.user, proforma_id=self.flete.pk,
+                    citacion_id=self.citacion.pk, extra_id=extra.pk,
+                    cantidad='1', valor_unitario='1000', editar_valor=True,
+                )
+                self.assertEqual(snapshot.CIE_NID.EXT_NID.EXT_CCUENTASAP, cuenta)
 
     def test_d_aprobar_extras_no_cierra_flete(self):
         extras = self._agregar().PRO_NID
@@ -159,6 +565,77 @@ class ProformaTerramarFase4Tests(IniciarProformaFixtureMixin, TransactionTestCas
         extras.save(update_fields=['PRO_CESTADO', 'PRO_BBORRADOR', 'PRO_DOC_ENTRY', 'PRO_DOC_NUM'])
         historico = self.client.get(reverse('proforma_historico'), {'_empresa_id': 1, 'categoria': 'EXTRAS'})
         self.assertSetEqual({p.pk for p in historico.context['object_list']}, {extras.pk})
+
+    def test_lista_vigente_inicia_en_recepcion_y_pestanas_separan_operaciones(self):
+        recepcion_extra = self._documento('RECEPCION EXTRAS')
+        despacho = self._documento('DESPACHO')
+        despacho_extra = self._documento('DESPACHO EXTRAS')
+        ruta = reverse('prof_listall')
+
+        inicial = self.client.get(ruta, {'_empresa_id': 1})
+        recepcion = self.client.get(ruta, {'tipo': 'RECEPCION', '_empresa_id': 1})
+        salida = self.client.get(ruta, {'tipo': 'DESPACHO', '_empresa_id': 1})
+
+        for respuesta in (inicial, recepcion, salida):
+            self.assertEqual(respuesta.status_code, 200)
+            self.assertTemplateUsed(respuesta, 'home/PROFORMA/proforma_mensual_listall.html')
+        self.assertSetEqual(
+            {p.pk for p in inicial.context['object_list']},
+            {self.flete.pk, recepcion_extra.pk},
+        )
+        self.assertSetEqual(
+            {p.pk for p in recepcion.context['object_list']},
+            {self.flete.pk, recepcion_extra.pk},
+        )
+        self.assertSetEqual(
+            {p.pk for p in salida.context['object_list']},
+            {despacho.pk, despacho_extra.pk},
+        )
+        self.assertContains(inicial, 'aria-current="page">Recepción')
+        self.assertContains(salida, 'aria-current="page">Despacho')
+        self.assertContains(salida, f'href="{ruta}?tipo=RECEPCION&amp;_empresa_id=1"')
+        self.assertContains(salida, f'href="{ruta}?tipo=DESPACHO&amp;_empresa_id=1"')
+        self.assertNotContains(salida, 'id="filtro-tipo"')
+
+    def test_lista_vigente_combina_pestana_categoria_y_filtros(self):
+        recepcion_extra = self._documento('RECEPCION EXTRAS')
+        despacho = self._documento('DESPACHO', estado='APROBADO')
+        despacho_extra = self._documento('DESPACHO EXTRAS')
+        esperados = {
+            ('RECEPCION', 'FLETE'): self.flete.pk,
+            ('RECEPCION', 'EXTRAS'): recepcion_extra.pk,
+            ('DESPACHO', 'FLETE'): despacho.pk,
+            ('DESPACHO', 'EXTRAS'): despacho_extra.pk,
+        }
+        for (tipo, categoria), proforma_id in esperados.items():
+            with self.subTest(tipo=tipo, categoria=categoria):
+                respuesta = self.client.get(reverse('prof_listall'), {
+                    '_empresa_id': 1, 'tipo': tipo, 'categoria': categoria,
+                    'periodo': '2026-08', 'transporte': self.transporte.pk,
+                })
+                self.assertSetEqual(
+                    {p.pk for p in respuesta.context['object_list']},
+                    {proforma_id},
+                )
+                for filtro in ('categoria=' + categoria, 'periodo=2026-08',
+                               'transporte=' + str(self.transporte.pk), '_empresa_id=1'):
+                    self.assertIn(filtro, respuesta.context['tab_query'])
+
+        filtrada = self.client.get(reverse('prof_listall'), {
+            '_empresa_id': 1, 'tipo': 'DESPACHO', 'estado': 'APROBADO',
+            'transporte': self.transporte.pk,
+        })
+        self.assertSetEqual(
+            {p.pk for p in filtrada.context['object_list']}, {despacho.pk},
+        )
+        self.assertIn('estado=APROBADO', filtrada.context['tab_query'])
+
+    def test_lista_vigente_no_recupera_autorizadas(self):
+        autorizado = self._documento('DESPACHO', estado='AUTORIZADO', borrador=False)
+        respuesta = self.client.get(
+            reverse('prof_listall'), {'tipo': 'DESPACHO', '_empresa_id': 1},
+        )
+        self.assertNotIn(autorizado.pk, [p.pk for p in respuesta.context['object_list']])
 
     def test_i_un_activo_por_categoria_y_dos_categorias_coexisten(self):
         extras = self._documento('RECEPCION EXTRAS')

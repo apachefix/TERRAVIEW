@@ -15,6 +15,17 @@
       </ul>
     </div></div>
 
+    <nav class="mb-3" aria-label="Tipo de operación">
+      <div class="btn-group" role="group" aria-label="Tipo de operación">
+        <a class="btn {% if filtros.tipo == 'RECEPCION' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+           href="{% url 'prof_listall' %}?tipo=RECEPCION&amp;{{ tab_query }}"
+           {% if filtros.tipo == 'RECEPCION' %}aria-current="page"{% endif %}>Recepción</a>
+        <a class="btn {% if filtros.tipo == 'DESPACHO' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+           href="{% url 'prof_listall' %}?tipo=DESPACHO&amp;{{ tab_query }}"
+           {% if filtros.tipo == 'DESPACHO' %}aria-current="page"{% endif %}>Despacho</a>
+      </div>
+    </nav>
+
     <div class="card">
       <div class="card-header">
         <span class="badge badge-info">Total: {{ total_records }} registros</span>
@@ -23,6 +34,8 @@
       </div>
       <div class="card-body">
         <form method="get" class="border rounded p-3 mb-4">
+          <input type="hidden" name="tipo" value="{{ filtros.tipo }}">
+          <input type="hidden" name="_empresa_id" value="{{ selectedempresa }}">
           <div class="form-row">
             <div class="form-group col-md-3">
               <label for="filtro-categoria">Categoría</label>
@@ -30,13 +43,6 @@
                 <option value="">Fletes y Extras</option>
                 <option value="FLETE" {% if filtros.categoria == 'FLETE' %}selected{% endif %}>Fletes</option>
                 <option value="EXTRAS" {% if filtros.categoria == 'EXTRAS' %}selected{% endif %}>Extras</option>
-              </select>
-            </div>            <div class="form-group col-md-3">
-              <label for="filtro-tipo">Tipo operación</label>
-              <select class="form-control" id="filtro-tipo" name="tipo">
-                <option value="">Todos</option>
-                <option value="RECEPCION" {% if filtros.tipo == 'RECEPCION' %}selected{% endif %}>Recepción</option>
-                <option value="DESPACHO" {% if filtros.tipo == 'DESPACHO' %}selected{% endif %}>Despacho</option>
               </select>
             </div>
             <div class="form-group col-md-3">
@@ -66,7 +72,7 @@
               <input class="form-control" value="TERRAMAR CHILE" readonly>
             </div>
             <div class="form-group col-md-3 mb-0 text-right">
-              <a class="btn btn-outline-secondary" href="{% url 'prof_listall' %}">Limpiar</a>
+              <a class="btn btn-outline-secondary" href="{% url 'prof_listall' %}?tipo={{ filtros.tipo }}&amp;_empresa_id={{ selectedempresa }}">Limpiar</a>
               <button class="btn btn-primary" type="submit">Filtrar</button>
             </div>
           </div>
@@ -108,9 +114,9 @@
 
         {% if paginator.num_pages > 1 %}
         <nav aria-label="Paginación"><ul class="pagination justify-content-center mt-3">
-          {% if page_obj.has_previous %}<li class="page-item"><a class="page-link" href="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Anterior</a></li>{% endif %}
+          {% if page_obj.has_previous %}<li class="page-item"><a class="page-link" href="{% url 'prof_listall' %}?{{ querystring }}&amp;page={{ page_obj.previous_page_number }}">Anterior</a></li>{% endif %}
           <li class="page-item active"><span class="page-link">{{ page_obj.number }} / {{ paginator.num_pages }}</span></li>
-          {% if page_obj.has_next %}<li class="page-item"><a class="page-link" href="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Siguiente</a></li>{% endif %}
+          {% if page_obj.has_next %}<li class="page-item"><a class="page-link" href="{% url 'prof_listall' %}?{{ querystring }}&amp;page={{ page_obj.next_page_number }}">Siguiente</a></li>{% endif %}
         </ul></nav>
         {% endif %}
       </div>

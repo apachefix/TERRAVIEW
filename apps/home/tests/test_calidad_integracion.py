@@ -13,6 +13,7 @@ from apps.home.models import (
     CALENDARIO,
     CAMION,
     CITACION,
+    CITACION_DETALLE_OPERACIONAL,
     DATO_OPERACION,
     EMPRESA,
     ETAPA,
@@ -49,7 +50,7 @@ class CalidadIntegracionApiTestCase(TestCase):
         )
         cls.secuencia = SECUENCIA.objects.create(
             US_NID=cls.user, EP_NID=cls.empresa, SE_CTIPO='RECEPCION',
-            SE_CCODIGO='RECEPCION_BODEGA_EXTERNA', SE_CNOMBRE='RECEPCION BODEGA EXTERNA',
+            SE_CCODIGO='RECEPCION_INTEGRACION_LEGACY', SE_CNOMBRE='INTEGRACION LEGACY SIN CALIDAD OPERACIONAL',
             SE_BHABILITADO=True,
         )
         cls.planificacion = PLANIFICACION.objects.create(
@@ -77,7 +78,10 @@ class CalidadIntegracionApiTestCase(TestCase):
         self.teams_mock = self.teams_patcher.start()
         self.addCleanup(self.teams_patcher.stop)
 
-    def crear_proceso(self, guia='00123456', con_camion=False, insumo='Aceite de prueba'):
+    def crear_proceso(
+        self, guia='00123456', con_camion=False,
+        insumo='Aceite de prueba', proveedor='Proveedor prueba',
+    ):
         camion = None
         if con_camion:
             camion = CAMION.objects.create(
@@ -97,13 +101,31 @@ class CalidadIntegracionApiTestCase(TestCase):
         if insumo:
             item = ITEM.objects.create(EP_NID=self.empresa, IT_CCODIGO=f'I-{citacion.id}', IT_CNOMBRE=insumo)
             CITACION_ITEM.objects.create(EP_NID=self.empresa, IT_NID=item, CI_NID=citacion)
+        CITACION_DETALLE_OPERACIONAL.objects.create(
+            CI_NID=citacion, EP_NID=self.empresa,
+            CDO_CCODIGO_SAP=f'SAP-{citacion.id}',
+            CDO_CINSUMO=insumo,
+            CDO_CPRODUCTOR=proveedor,
+        )
         resultado, _ = asegurar_calidad_iniciada(citacion, self.user)
+        self.ultima_citacion = citacion
+        self.ultimo_producto = insumo
+        self.ultimo_proveedor = proveedor
         return citacion, resultado
 
     def body(self, **cambios):
+        citacion = getattr(self, 'ultima_citacion', None)
         data = {
             'empresa_id': self.empresa.id,
+            'citacion_id': citacion.id if citacion else None,
             'numero_guia': '00123456',
+            'item_code': f'SAP-{citacion.id}' if citacion else 'SAP-PRUEBA',
+            'producto': getattr(self, 'ultimo_producto', 'Aceite de prueba'),
+            'proveedor': getattr(self, 'ultimo_proveedor', 'Proveedor prueba'),
+            'fecha_referencia': (
+                citacion.CI_FFECHACITACION.date().isoformat()
+                if citacion else timezone.localdate().isoformat()
+            ),
             'estado': 'APROBADO',
             'origen': 'EXCEL_CALIDAD',
             'observacion': 'Resultado columna P',
@@ -182,12 +204,14 @@ class CalidadIntegracionApiTestCase(TestCase):
 
     def test_16_empresa_incorrecta_no_accede(self):
         self.crear_proceso()
-        self.assertEqual(self.post(self.body(empresa_id=self.otra_empresa.id)).status_code, 404)
+        self.assertEqual(self.post(self.body(empresa_id=self.otra_empresa.id)).status_code, 409)
 
     def test_17_coincidencia_ambigua_devuelve_409(self):
         self.crear_proceso('GUIA-DUP')
         self.crear_proceso('GUIA-DUP')
-        response = self.post(self.body(numero_guia='GUIA-DUP', id_evento='ambiguo-1'))
+        response = self.post(self.body(
+            numero_guia='GUIA-DUP', citacion_id=None, id_evento='ambiguo-1'
+        ))
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()['codigo'], 'COINCIDENCIA_AMBIGUA')
 
@@ -348,7 +372,7 @@ class CalidadIntegracionApiTestCase(TestCase):
         self.assertIn('enviados: 1', salida.getvalue())
 
     def test_41_guia_sin_proceso_calidad_devuelve_409(self):
-        CITACION.objects.create(
+        citacion = CITACION.objects.create(
             US_NID=self.user,
             EP_NID=self.empresa,
             PL_NID=self.planificacion,
@@ -360,6 +384,15 @@ class CalidadIntegracionApiTestCase(TestCase):
             CI_CESTADO='PENDIENTE',
             CI_CNUMERODOCUMENTO='SIN-PROCESO-CALIDAD',
         )
+        CITACION_DETALLE_OPERACIONAL.objects.create(
+            CI_NID=citacion, EP_NID=self.empresa,
+            CDO_CCODIGO_SAP='SAP-SIN-PROCESO',
+            CDO_CINSUMO='Aceite de prueba',
+            CDO_CPRODUCTOR='Proveedor prueba',
+        )
+        self.ultima_citacion = citacion
+        self.ultimo_producto = 'Aceite de prueba'
+        self.ultimo_proveedor = 'Proveedor prueba'
         response = self.post(self.body(
             numero_guia='SIN-PROCESO-CALIDAD',
             id_evento='sin-proceso-calidad-1',
@@ -401,7 +434,7 @@ class CalidadIntegracionApiTestCase(TestCase):
         self.assertEqual(RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion).RCO_CESTADO, 'APROBADO')
         self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO='Confirmar Salida').count(), 1)
 
-    def test_44_bot_rechazado_despues_cierre_operacional_conserva_citacion(self):
+    def test_44_bot_rechazado_legacy_registra_rechazo_sin_duplicar_salida(self):
         citacion, _ = self.crear_proceso()
         fecha_termino = timezone.now() - timedelta(minutes=30)
         citacion.CI_CESTADO = 'TERMINADO'
@@ -421,7 +454,83 @@ class CalidadIntegracionApiTestCase(TestCase):
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(resultado.RCO_CESTADO, 'RECHAZADO')
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
-        self.assertEqual(citacion.CI_FFECHATERMINO, fecha_termino)
+        self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
         self.assertEqual(resultado.historial.filter(RCH_CESTADO_NUEVO='RECHAZADO').count(), 1)
         self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO='Confirmar Salida').count(), 1)
+
+    def test_callback_no_decide_recepcion_bodega_externa_manual(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_BODEGA_EXTERNA'
+        self.secuencia.SE_CNOMBRE = 'RECEPCION BODEGA EXTERNA'
+        self.secuencia.save(update_fields=['SE_CCODIGO', 'SE_CNOMBRE'])
+        citacion, resultado = self.crear_proceso()
+        response = self.post(self.body(estado='APROBADO', id_evento='bodega-manual'))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['codigo'], 'CALIDAD_MANUAL_REQUERIDA')
+        resultado.refresh_from_db()
+        self.assertEqual(resultado.RCO_CESTADO, 'PENDIENTE')
+
+    def test_45_producto_distinto_advierte_y_aprueba(self):
+        _, resultado = self.crear_proceso(insumo='ACEITE DE CANOLA')
+        with self.assertLogs('apps.home.services.calidad_service', level='WARNING') as logs:
+            response = self.post(self.body(producto='ACEITE DE SOYA'))
+        resultado.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(resultado.RCO_CESTADO, 'APROBADO')
+        self.assertIn('[CORRELACION_CALIDAD_WARNING]', '\n'.join(logs.output))
+        self.assertIn('producto_match=no', '\n'.join(logs.output))
+
+    def test_46_proveedor_distinto_advierte_y_aprueba(self):
+        _, resultado = self.crear_proceso(proveedor='OLEOTOP SPA')
+        with self.assertLogs('apps.home.services.calidad_service', level='WARNING') as logs:
+            response = self.post(self.body(proveedor='BUNGE'))
+        resultado.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(resultado.RCO_CESTADO, 'APROBADO')
+        self.assertIn('proveedor_match=no', '\n'.join(logs.output))
+
+    def test_47_citacion_incorrecta_rechaza_sin_aprobar(self):
+        _, resultado = self.crear_proceso()
+        response = self.post(self.body(citacion_id=999999))
+        resultado.refresh_from_db()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['codigo'], 'CITACION_NO_ENCONTRADA')
+        self.assertEqual(resultado.RCO_CESTADO, 'PENDIENTE')
+
+    def test_48_citacion_explicita_no_toca_otra_con_misma_guia(self):
+        primera, resultado_primero = self.crear_proceso(
+            guia='GUIA-REUTILIZADA', insumo='ACEITE DE CANOLA', proveedor='OLEOTOP SPA'
+        )
+        segunda, resultado_segundo = self.crear_proceso(
+            guia='GUIA-REUTILIZADA', insumo='ACEITE DE CANOLA', proveedor='OLEOTOP SPA'
+        )
+        response = self.post(self.body(
+            citacion_id=primera.id,
+            numero_guia='GUIA-REUTILIZADA',
+            item_code=f'SAP-{primera.id}',
+            id_evento='citacion-explicita-primera',
+        ))
+        resultado_primero.refresh_from_db()
+        resultado_segundo.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['citacion'], primera.id)
+        self.assertEqual(resultado_primero.RCO_CESTADO, 'APROBADO')
+        self.assertEqual(resultado_segundo.RCO_CESTADO, 'PENDIENTE')
+
+    def test_49_fecha_producto_y_proveedor_distintos_no_bloquean(self):
+        _, resultado = self.crear_proceso(
+            insumo='ACEITE DE CANOLA', proveedor='OLEOTOP SPA'
+        )
+        with self.assertLogs('apps.home.services.calidad_service', level='WARNING') as logs:
+            response = self.post(self.body(
+                fecha_referencia='2020-01-01',
+                producto='ACEITE DE PESCADO',
+                proveedor='5AGRO SA',
+                id_evento='informativos-distintos-1',
+            ))
+        resultado.refresh_from_db()
+        texto_logs = '\n'.join(logs.output)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(resultado.RCO_CESTADO, 'APROBADO')
+        self.assertIn('fecha_match=no', texto_logs)
+        self.assertIn('producto_match=no', texto_logs)
+        self.assertIn('proveedor_match=no', texto_logs)

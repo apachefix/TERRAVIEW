@@ -103,7 +103,8 @@ class FlujoIngresoTerramarGuardiasTests(TestCase):
         ):
             request = request_factory.get(ruta)
             request.user = self.usuario
-            with patch('apps.home.views.usuario_puede_revisar_camion_patio', return_value=True), \
+            with patch('apps.home.views.usuario_puede_revisar_camion_patio_empresa', return_value=True), \
+                 patch('apps.home.views.usuario_puede_revisar_camion_patio', return_value=True), \
                  patch('apps.home.views.Verificar_empresa', return_value=self.empresa.id), \
                  patch('apps.home.views.render') as render_mock:
                 vista(request)
@@ -114,7 +115,7 @@ class FlujoIngresoTerramarGuardiasTests(TestCase):
         self.assertEqual(nombre_flujo, 'RECEPCION_TERRAMAR')
         self.assertEqual([paso for paso, _ in pasos], [
             'Pesaje Entrada', 'Ciclo Descarga', 'Pesaje Salida',
-            'Documentación', 'Autorizar Salida', 'Confirmar Salida'
+            'Documentación', 'Confirmar Salida'
         ])
         texto_pasos = ' '.join(paso for paso, _ in pasos).upper()
         for requisito_ajeno in ('ESTANQUE', 'MUESTRA', 'CALIDAD', 'SAP'):
@@ -157,10 +158,10 @@ class FlujoIngresoTerramarGuardiasTests(TestCase):
         self.assertEqual(nombre_flujo, 'RECEPCION_TERRAMAR_BODEGA_EXTERNA')
         self.assertEqual(pasos, [
             ('Pesaje Entrada', ['OPERADOR ROMANA']),
-            ('Ciclo Descarga', ['ASISTENTE CD']),
+            ('Ciclo Descarga', ['ASISTENTE CD', 'ASISTENTE BODEGA']),
             ('Pesaje Salida', ['OPERADOR ROMANA']),
             ('Documentación', ['ASISTENTE RECEPCION']),
-            ('Autorizar Salida', ['ASISTENTE DESPACHO']),
+            ('Autorizar Salida', ['ASISTENTE RECEPCION']),
             ('Confirmar Salida', ['GUARDIA PORTERIA']),
         ])
         self.assertIs(views.FLUJOS_OPERACION_PLANTA['RECEPCION ESTANQUE SBH'], views.PASOS_RECEPCION_CON_CALIDAD)

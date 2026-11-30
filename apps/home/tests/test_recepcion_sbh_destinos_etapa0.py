@@ -1,16 +1,44 @@
 from types import SimpleNamespace
 from unittest.mock import patch
+from pathlib import Path
 
 from django.test import SimpleTestCase
 
 from apps.home.recepcion_sbh_destinos import (
     ALMACENES_DESTINO_RECEPCION_SBH,
+    ALMACENES_RECEPCION_SBH_ETAPA_0,
     validar_destino_recepcion_sbh,
 )
-from apps.home.views import guardar_detalle_operacional_citacion
+from apps.home.views import (
+    ALMACENES_RECEPCION_OPERACIONAL,
+    etiqueta_almacen_operacional,
+    guardar_detalle_operacional_citacion,
+    normalizar_almacen_planificacion,
+    obtener_estanques_modal_camion_no_planificado,
+)
 
 
 class DestinosRecepcionSbhEtapa0Tests(SimpleTestCase):
+    def test_prosesa_es_etiqueta_y_codigo_de_almacen_sin_alterar_ubicaciones(self):
+        self.assertIn(('PROSESA', 'PROSESA'), ALMACENES_RECEPCION_SBH_ETAPA_0)
+        self.assertEqual(dict(ALMACENES_RECEPCION_OPERACIONAL)['PROSESA'], 'PROSESA')
+        self.assertEqual(normalizar_almacen_planificacion('PROCESA'), 'PROSESA')
+        self.assertEqual(etiqueta_almacen_operacional('PROCESA'), 'PROSESA')
+        self.assertEqual(
+            obtener_estanques_modal_camion_no_planificado()['PROSESA'],
+            obtener_estanques_modal_camion_no_planificado()['PROCESA'],
+        )
+        self.assertIn('PROCESA', ALMACENES_DESTINO_RECEPCION_SBH['PROSESA'])
+        self.assertIn('PROSE_G2', ALMACENES_DESTINO_RECEPCION_SBH['PROSESA'])
+        self.assertEqual(validar_destino_recepcion_sbh('PROSESA', 'PROCESA'), (True, ''))
+
+    def test_formulario_planificacion_envia_codigo_prosesa(self):
+        raiz = Path(__file__).resolve().parents[3]
+        html = (raiz / 'apps/templates/home/PLANIFICACION/pla_listone.html').read_text(encoding='utf-8')
+        selector = html.split('id="no_plan_almacen_destino"', 1)[1].split('</select>', 1)[0]
+        self.assertIn('<option value="PROSESA">PROSESA</option>', selector)
+        self.assertNotIn('<option value="PROCESA">PROCESA</option>', selector)
+
     def test_maestro_tiene_almacenes_y_cantidades_operacionales(self):
         self.assertEqual(
             {codigo: len(ubicaciones) for codigo, ubicaciones in ALMACENES_DESTINO_RECEPCION_SBH.items()},

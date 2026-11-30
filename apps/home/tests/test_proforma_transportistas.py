@@ -39,14 +39,13 @@ class ProformaTransportistasTests(IniciarProformaFixtureMixin, TestCase):
         camion.save(update_fields=['CPA_CTRANSPORTISTA_DECLARADO'])
         return citacion
 
-    def _filas(self, transportista=None, empresa=None, buscar_transportista=None):
+    def _filas(self, transportista=None, empresa=None):
         return get_list_citaciones_terminadas_proforma(
             fecha_desde=None,
             fecha_hasta=None,
             tipo_citacion=None,
             empresa=empresa or self.empresa.pk,
             transportista=transportista,
-            buscar_transportista=buscar_transportista,
         ) or []
 
     def test_catalogo_agrupa_saez_y_filtra_transportistas_independientes(self):
@@ -91,7 +90,7 @@ class ProformaTransportistasTests(IniciarProformaFixtureMixin, TestCase):
             [pascal.pk],
         )
 
-    def test_busqueda_parcial_normalizada_por_transportista(self):
+    def test_filtro_normalizado_por_transportista(self):
         self._requiere_postgresql()
         delsava = self._crear_citacion_terramar(
             'COMERCIAL DELSAVA Y COMPAÑIA LIMITADA',
@@ -103,11 +102,11 @@ class ProformaTransportistasTests(IniciarProformaFixtureMixin, TestCase):
         )
 
         self.assertEqual(
-            [fila[0] for fila in self._filas(buscar_transportista='delsava')],
+            [fila[0] for fila in self._filas('comercial delsava y compañia limitada')],
             [delsava.pk],
         )
         self.assertEqual(
-            [fila[0] for fila in self._filas(buscar_transportista='PASCAL')],
+            [fila[0] for fila in self._filas('logistica & transporte pascal ltda')],
             [pascal.pk],
         )
 

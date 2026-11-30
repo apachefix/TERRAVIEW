@@ -24,10 +24,62 @@ from apps.integrations.sap_b1.sap_config import (
 logger = logging.getLogger(__name__)
 
 OPOR = 22
+DOCUMENT_TYPE_ITEMS = 0  # SAPbobsCOM.BoDocumentTypes.dDocument_Items
+SAP_OBJECT_CURRENCIES = 37  # SAPbobsCOM.BoObjectTypes.oCurrencyCodes
+PROFORMA_WAREHOUSE_CODE = "EP"
+
+# SAPbobsCOM.CurrenciesDecimalsEnum: 0 usa la precisión general y 1..7
+# representan respectivamente 0..6 decimales.
+_CURRENCY_DECIMAL_PLACES = {
+    1: 0,
+    2: 1,
+    3: 2,
+    4: 3,
+    5: 4,
+    6: 5,
+    7: 6,
+}
 
 
 class SapDiApiError(Exception):
     """Error controlado de configuracion o conexion SAP DI API."""
+
+
+def get_sap_currency_validation_settings(company, document_currency):
+    """Obtiene moneda local y precisión desde la sociedad DI API conectada."""
+    document_currency = str(document_currency or '').strip().upper()
+    if not document_currency:
+        raise SapDiApiError('SAP no informó la moneda del documento creado.')
+
+    company_service = company.GetCompanyService()
+    admin_info = company_service.GetAdminInfo()
+    main_currency = str(getattr(admin_info, 'LocalCurrency', '') or '').strip().upper()
+    if not main_currency:
+        raise SapDiApiError('SAP no informó MainCurncy para la sociedad conectada.')
+
+    try:
+        default_decimals = int(getattr(admin_info, 'TotalsAccuracy', 2))
+    except (TypeError, ValueError):
+        default_decimals = 2
+    if default_decimals < 0 or default_decimals > 6:
+        default_decimals = 2
+
+    amount_decimals = default_decimals
+    currency = company.GetBusinessObject(SAP_OBJECT_CURRENCIES)
+    if currency.GetByKey(document_currency):
+        try:
+            decimal_mode = int(currency.Decimals)
+        except (TypeError, ValueError):
+            decimal_mode = 0
+        amount_decimals = _CURRENCY_DECIMAL_PLACES.get(
+            decimal_mode, default_decimals,
+        )
+
+    return {
+        'document_currency': document_currency,
+        'main_currency': main_currency,
+        'amount_decimals': amount_decimals,
+    }
 
 
 @dataclass(frozen=True)

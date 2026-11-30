@@ -54,6 +54,16 @@
                             <div class="card-header table-card-header">
                                 <h5>Opciones de exportación</h5>
                             </div>
+                            {% if puede_sincronizar_transportes_sap %}
+                            <div class="card-header table-card-header">
+                                <form id="form-sincronizar-transportes-sap" method="post" action="{% url 'pro_sincronizar_sap' %}?_empresa_id={{ empresa_activa_id }}">
+                                    {% csrf_token %}
+                                    <button type="button" id="btn-sincronizar-transportes-sap" class="btn btn-primary">
+                                        <i class="fas fa-sync-alt mr-1"></i> Actualizar transportes desde SAP
+                                    </button>
+                                </form>
+                            </div>
+                            {% endif %}
                         </div>
                         <div class="card-body">
                             <div class="dt-responsive table-responsive">
@@ -167,6 +177,26 @@
                 }
             });
         });
+
+        {% if puede_sincronizar_transportes_sap %}
+        $('#btn-sincronizar-transportes-sap').on('click', function () {
+            Swal.fire({
+                title: 'Actualizar transportes desde SAP',
+                text: 'Se consultará SAP y se actualizará el maestro local de transportes.',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonColor: '#299B0B',
+                cancelButtonColor: '#d33',
+                confirmButtonText: 'Actualizar',
+                cancelButtonText: 'Cancelar'
+            }).then((resultado) => {
+                if (resultado.isConfirmed) {
+                    $('#btn-sincronizar-transportes-sap').prop('disabled', true);
+                    document.getElementById('form-sincronizar-transportes-sap').submit();
+                }
+            });
+        });
+        {% endif %}
 
         
     </script>

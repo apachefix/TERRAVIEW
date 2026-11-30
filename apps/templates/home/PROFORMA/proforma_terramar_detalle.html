@@ -12,7 +12,7 @@
           {% if proforma.PRO_CESTADO == 'CREADO' %}<span class="badge badge-warning">EN PREPARACIÓN</span>{% elif proforma.PRO_CESTADO == 'APROBADO' %}<span class="badge badge-success">BORRADOR APROBADO</span>{% elif proforma.PRO_CESTADO == 'AUTORIZADO' %}<span class="badge badge-primary">AUTORIZADO</span>{% else %}<span class="badge badge-secondary">{{ proforma.PRO_CESTADO }} · Solo lectura</span>{% endif %}
         </div>
         <div class="text-muted"><strong>{{ proforma.SN_NID.SN_CRAZONSOCIAL }}</strong> · {{ proforma.PRO_CTIPO }} · {{ proforma.PRO_FPERIODO_INICIO|date:"m/Y" }}</div>
-        {% if proforma.PRO_DOC_NUM %}<div class="mt-2 text-success"><strong>OC SAP N° {{ proforma.PRO_DOC_NUM }}</strong><small class="text-muted ml-2">DocEntry: {{ proforma.PRO_DOC_ENTRY }}</small></div>{% endif %}
+        {% if proforma.PRO_DOC_NUM %}<div class="alert alert-success d-inline-block mt-3 mb-0 py-2 px-3" role="status"><div class="font-weight-bold">N° OC SAP PARA FACTURAR: <span class="h5 mb-0">{{ proforma.PRO_DOC_NUM }}</span></div><div class="small text-dark mt-1">DocEntry SAP: {{ proforma.PRO_DOC_ENTRY|default:"-" }}</div></div>{% endif %}
       </div>
       <div class="d-flex flex-wrap">
         <a href="{% url 'prof_listall' %}" class="btn btn-outline-secondary mb-2 mr-2">Volver a Lista</a>
@@ -43,8 +43,8 @@
 
   <div class="card"><div class="card-header"><h5>{% if es_flete %}Citaciones de Flete{% else %}Citaciones con Extras{% endif %}</h5></div><div class="card-body"><div class="table-responsive">
     <table class="table table-sm table-hover"><thead><tr><th>Citación</th><th>Fecha</th><th>Patente</th><th>Conductor</th><th>Ruta</th><th>Guía/documento</th>{% if es_flete %}<th class="text-right">Tarifa snapshot</th>{% else %}<th class="text-right">Total Extras</th>{% endif %}<th></th></tr></thead><tbody>
-    {% for fila in citaciones %}<tr><td>{{ fila.citacion.pk }}</td><td>{{ fila.citacion.CI_FFECHACITACION|date:"d/m/Y H:i" }}</td><td>{{ fila.patente|default:"-" }}</td><td>{{ fila.conductor|default:"-" }}</td><td>{{ fila.ruta|default:"-" }}</td><td>{{ fila.guia|default:"-" }}</td><td class="text-right">{% if es_flete %}$ {{ fila.asociacion.CIP_NSUBTOTAL|clp }}{% else %}$ {{ fila.total_extras|clp }}{% endif %}</td><td><a class="btn btn-sm btn-outline-primary" href="{% url 'proforma_terramar_citacion_operacional' fila.citacion.pk %}">Ver detalle</a></td></tr>
-    {% empty %}<tr><td colspan="8" class="text-center">Sin registros en este documento.</td></tr>{% endfor %}
+    {% for fila in citaciones %}<tr><td>{{ fila.citacion.pk }}</td><td>{{ fila.citacion.CI_FFECHACITACION|date:"d/m/Y H:i" }}</td><td>{{ fila.patente|default:"-" }}</td><td>{{ fila.conductor|default:"-" }}</td><td>{{ fila.ruta|default:"-" }}</td><td>{{ fila.guia|default:"-" }}</td><td class="text-right">{% if es_flete %}$ {{ fila.asociacion.CIP_NSUBTOTAL|clp }}{% else %}$ {{ fila.total_extras|clp }}{% endif %}</td><td><div class="d-flex flex-wrap"><a class="btn btn-sm btn-outline-primary mr-1 mb-1" href="{% url 'proforma_terramar_citacion_operacional' fila.citacion.pk %}">Ver detalle</a>{% if es_flete and editable %}<form method="post" action="{% url 'proforma_terramar_descartar_citacion' proforma.pk fila.citacion.pk %}" class="form-descartar-citacion-proforma mb-1" data-citacion-id="{{ fila.citacion.pk }}" onsubmit="return confirmarDescartarCitacionProforma(this);">{% csrf_token %}<button type="submit" class="btn btn-sm btn-outline-danger">Descartar</button></form>{% endif %}</div></td></tr>
+    {% empty %}<tr><td colspan="8" class="text-center">{% if es_flete %}Esta Proforma no contiene citaciones.{% else %}Sin registros en este documento.{% endif %}</td></tr>{% endfor %}
     </tbody></table>
   </div></div></div>
 
@@ -52,6 +52,26 @@
     {% for extra in extras %}<tr><td>{{ extra.CIE_NID.EXT_NID.EXT_CNOMBRE }}</td><td>#{{ extra.CIE_NID.CI_NID_id }}</td><td>{{ extra.EPR_NCANTIDAD|default:"-" }}</td><td class="text-right">$ {{ extra.EPR_NVALORUNITARIO|clp }}</td><td class="text-right">$ {{ extra.EPR_NVALOR|clp }}</td><td>{% if extra.EPR_BINGRESO %}<span class="text-success">INGRESO</span>{% else %}<span class="text-danger">DESCUENTO</span>{% endif %}</td><td>{{ extra.CIE_NID.CIE_CCOMENTARIO|default:"-" }}</td></tr>{% empty %}<tr><td colspan="7" class="text-center">Sin Extras.</td></tr>{% endfor %}
   </tbody></table></div></div></div>{% endif %}
 </div></section>
+{% if es_flete and editable %}<script>
+function confirmarDescartarCitacionProforma(form){
+  const citacionId=form.getAttribute('data-citacion-id');
+  Swal.fire({
+    icon:'warning',
+    title:'¿Descartar citación #'+citacionId+'?',
+    html:'La citación será retirada de esta carpeta borrador y podrá volver a ser seleccionada para otra Proforma.<br><br>Esta acción no elimina la citación operacional.',
+    showCancelButton:true,
+    confirmButtonText:'Sí, descartar',
+    cancelButtonText:'Cancelar',
+    confirmButtonColor:'#dc3545'
+  }).then(function(resultado){
+    if(resultado.isConfirmed){
+      form.querySelector('button[type="submit"]').disabled=true;
+      form.submit();
+    }
+  });
+  return false;
+}
+</script>{% endif %}
 {% if puede_autorizar_sap %}
 <div id="modal-aprobar-proforma" class="modal fade" tabindex="-1" role="dialog" aria-labelledby="modal-aprobar-proforma-titulo" aria-modal="true" hidden>
   <div class="modal-dialog modal-dialog-centered" role="document">

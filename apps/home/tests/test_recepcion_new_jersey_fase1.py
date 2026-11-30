@@ -104,12 +104,12 @@ class RecepcionNewJerseyFase1TestCase(TestCase):
     def test_ui_sector_modalidades_y_ocultamiento_tecnico(self):
         template = (
             Path(views.__file__).resolve().parents[1]
-            / 'templates' / 'home' / 'PLANIFICACION' / 'pla_addone.html'
+            / 'templates' / 'home' / 'PLANIFICACION' / '_etapa0_recepcion_scripts.html'
         ).read_text(encoding='utf-8')
         self.assertIn('Recepci\\u00f3n - Sector New Jersey', template)
-        self.assertIn('Modalidad New Jersey', template)
+        self.assertIn('selectorModalidadNewJersey', template)
         self.assertIn('Contenedor a Piso con Calidad', template)
-        self.assertIn('Contenedor a Piso sin Calidad', template)
+        self.assertNotIn("= 'Contenedor a Piso sin Calidad'", template)
         self.assertNotIn('Recepcion - Patio LF con Calidad', template)
         self.assertNotIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P2, template)
         self.assertNotIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P3, template)
@@ -118,10 +118,22 @@ class RecepcionNewJerseyFase1TestCase(TestCase):
         codigos = set(views.queryset_secuencias_recepcion_sbh_por_flujo(
             2, 'INGRESO_MERCADERIA'
         ).values_list('SE_CCODIGO', flat=True))
-        self.assertTrue(views.SECUENCIAS_RECEPCION_NEW_JERSEY_P1 <= codigos)
+        self.assertIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_CON_CALIDAD, codigos)
+        self.assertNotIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD, codigos)
         self.assertNotIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P2, codigos)
         self.assertNotIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P3, codigos)
         self.assertTrue(codigos.isdisjoint(views.SECUENCIAS_RECEPCION_LEGACY_NO_ETAPA_0))
+
+    def test_restriccion_sin_calidad_no_afecta_empresa_1(self):
+        SECUENCIA.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa_1, SE_CTIPO='RECEPCION',
+            SE_CCODIGO=views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD,
+            SE_CNOMBRE='Secuencia de prueba Empresa 1', SE_BHABILITADO=True,
+        )
+        codigos = set(views.queryset_secuencias_recepcion_sbh_por_flujo(
+            1, 'INGRESO_MERCADERIA'
+        ).values_list('SE_CCODIGO', flat=True))
+        self.assertIn(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD, codigos)
 
     def test_etapas_empresa_2_y_sin_responsables_legacy(self):
         for secuencia in self.secuencias.values():
@@ -155,15 +167,31 @@ class RecepcionNewJerseyFase1TestCase(TestCase):
         self.assertEqual((operacion.ONJ_CBASE_ENTRY, operacion.ONJ_CBASE_LINE), ('7001', '2'))
         self.assertEqual(list(operacion.procesos.values_list('ONJP_CTIPO', flat=True)), ['PROCESO_1'])
 
-    def test_creacion_sin_calidad_genera_modalidad_y_solo_p1(self):
+    def test_creacion_sin_calidad_es_rechazada_sin_crear_citacion(self):
+        antes = CITACION.objects.count()
+        planes_antes = PLANIFICACION.objects.count()
+        operaciones_antes = OPERACION_NEW_JERSEY.objects.count()
         response = self.crear(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD)
         payload = json.loads(response.content)
-        self.assertTrue(payload['success'])
-        citacion = CITACION.objects.get(pk=payload['citaciones'][0])
-        operacion = OPERACION_NEW_JERSEY.objects.get(pk=payload['operaciones_new_jersey'][0])
-        self.assertEqual(citacion.SC_NID.SE_CCODIGO, views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD)
-        self.assertEqual(operacion.ONJ_CMODALIDAD, OPERACION_NEW_JERSEY.Modalidad.SIN_CALIDAD)
-        self.assertFalse(operacion.procesos.filter(ONJP_CTIPO__in=['PROCESO_2', 'PROCESO_3']).exists())
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(payload['success'])
+        self.assertIn('sin Calidad ya no está disponible', payload['message'])
+        self.assertEqual(CITACION.objects.count(), antes)
+        self.assertEqual(PLANIFICACION.objects.count(), planes_antes)
+        self.assertEqual(OPERACION_NEW_JERSEY.objects.count(), operaciones_antes)
+
+    def test_planificacion_historica_sin_calidad_conserva_consulta_sin_nuevas_altas(self):
+        plan_historico = PLANIFICACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, CAL_NID=self.calendario,
+            PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=timezone.now(), PL_NCANTIDADCUPOS=1,
+        )
+        CITACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, PL_NID=plan_historico,
+            SC_NID=self.secuencias[views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD],
+            CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=timezone.now(),
+            CI_NCUPO=20, CI_CTIPO='RECEPCION', CI_CESTADO='EN PROCESO',
+        )
+        self.assertEqual(views.resolver_formulario_etapa0(plan_historico), 'recepcion_sbh')
 
     def test_helpers_y_operacion_planta_usan_codigo_estable(self):
         response = self.crear(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_CON_CALIDAD)
@@ -186,8 +214,12 @@ class RecepcionNewJerseyFase1TestCase(TestCase):
         self.assertFalse(views.es_recepcion_new_jersey(citacion))
 
     def test_sin_calidad_omite_calidad_y_legacy_prosesa_no_califican(self):
-        response = self.crear(views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD)
-        citacion = CITACION.objects.get(pk=json.loads(response.content)['citaciones'][0])
+        citacion = CITACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, PL_NID=self.planificacion,
+            SC_NID=self.secuencias[views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD],
+            CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=timezone.now(),
+            CI_NCUPO=20, CI_CTIPO='RECEPCION', CI_CESTADO='EN PROCESO',
+        )
         _, pasos = views.obtener_pasos_operacion_citacion(citacion)
         nombres = [paso for paso, _ in pasos]
         self.assertNotIn('Toma de muestra', nombres)

@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.utils.text import get_valid_filename
 
-from apps.home.conductor_utils import RutChilenoInvalido, normalizar_rut_chileno
+from apps.home.conductor_utils import normalizar_documento_para_validacion
 from apps.home.forms import formCONDUCTOR
 from apps.home.models import CONDUCTOR, DOCUMENTO_CONDUCTOR, LISTADO_DOCUMENTO, SOCIONEGOCIO, SYSLOGGER
 from apps.home.phone_utils import normalize_international_phone
@@ -48,12 +48,9 @@ def buscar_conductores_por_rut_normalizado(
     if bloquear:
         queryset = queryset.select_for_update()
     coincidencias = []
+    clave_documento = normalizar_documento_para_validacion(rut_normalizado)
     for conductor in queryset:
-        try:
-            rut_existente = normalizar_rut_chileno(conductor.CON_CRUT)
-        except RutChilenoInvalido:
-            continue
-        if rut_existente == rut_normalizado:
+        if normalizar_documento_para_validacion(conductor.CON_CRUT) == clave_documento:
             coincidencias.append(conductor)
     return coincidencias
 
@@ -61,8 +58,9 @@ def buscar_conductores_por_rut_normalizado(
 def _bloquear_alta_rut(empresa_id, rut_normalizado):
     if not rut_normalizado or connection.vendor != 'postgresql':
         return
+    clave_documento = normalizar_documento_para_validacion(rut_normalizado)
     llave = int.from_bytes(
-        hashlib.sha256(f'CONDUCTOR:{empresa_id}:{rut_normalizado}'.encode()).digest()[:8],
+        hashlib.sha256(f'CONDUCTOR:{empresa_id}:{clave_documento}'.encode()).digest()[:8],
         byteorder='big', signed=True,
     )
     with connection.cursor() as cursor:
@@ -94,7 +92,7 @@ def formulario_conductor_operacional(post_data=None, *, empresa_id, transporte_i
             'CON_BHABILITADO': True,
             'CON_NPERIODO_EXTRA': 10,
         })
-        formulario.fields['CON_CRUT'].required = False
+        formulario.fields['CON_CRUT'].required = True
         for campo in ('CON_CNOMBRE', 'CON_CAPELLIDO', 'CON_CTELEFONO', 'CON_CEMAIL'):
             formulario.fields[campo].required = True
         return formulario
@@ -107,7 +105,7 @@ def formulario_conductor_operacional(post_data=None, *, empresa_id, transporte_i
     datos['CON_NPERIODO_EXTRA'] = '10'
     datos.setdefault('CON_CRUT', '')
     formulario = formCONDUCTOR(datos)
-    formulario.fields['CON_CRUT'].required = False
+    formulario.fields['CON_CRUT'].required = True
     for campo in ('CON_CNOMBRE', 'CON_CAPELLIDO', 'CON_CTELEFONO', 'CON_CEMAIL'):
         formulario.fields[campo].required = True
     return formulario
@@ -133,21 +131,17 @@ def crear_conductor_operacional(*, post_data, files, usuario, empresa, transport
             'Alta operacional de conductor inválida. usuario=%s empresa=%s campos_post=%s errores=%s',
             usuario.pk, empresa.pk, sorted(post_data.keys()), formulario.errors.as_json(),
         )
+        mensaje = (
+            formulario.errors[campo][0]
+            if campo == 'CON_CRUT' else mensajes.get(campo, 'Revise los datos ingresados.')
+        )
         raise AltaConductorOperacionalError(
-            mensajes.get(campo, 'Revise los datos ingresados.'),
+            mensaje,
             campo=campo,
             errores_formulario=formulario.errors,
         )
 
-    try:
-        rut = normalizar_rut_chileno(formulario.cleaned_data.get('CON_CRUT'))
-    except RutChilenoInvalido as exc:
-        raise AltaConductorOperacionalError(str(exc), campo='CON_CRUT') from exc
-    if empresa.pk == ID_ACEITES_SBH and not rut:
-        raise AltaConductorOperacionalError(
-            'Debe ingresar un RUT válido para incorporarlo al padrón operativo SBH.',
-            campo='CON_CRUT',
-        )
+    rut = formulario.cleaned_data['CON_CRUT']
 
     correo = str(formulario.cleaned_data.get('CON_CEMAIL') or '').strip()
     try:
@@ -340,7 +334,7 @@ def formulario_edicion_conductor_operacional(
     formulario.fields['SN_NID'].queryset = SOCIONEGOCIO.objects.filter(
         EP_NID=conductor.EP_NID, SN_CTIPO='S', SN_BHABILITADO=True,
     )
-    formulario.fields['CON_CRUT'].required = False
+    formulario.fields['CON_CRUT'].required = True
     formulario.fields['CON_CEMAIL'].required = False
     formulario.fields['CON_CTELEFONO'].required = False
     return formulario
@@ -355,14 +349,12 @@ def actualizar_conductor_operacional(
     )
     if not formulario.is_valid():
         campo = next(iter(formulario.errors), None)
+        mensaje = formulario.errors[campo][0] if campo == 'CON_CRUT' else 'Revise los datos ingresados.'
         raise AltaConductorOperacionalError(
-            'Revise los datos ingresados.', campo=campo,
+            mensaje, campo=campo,
             errores_formulario=formulario.errors,
         )
-    try:
-        rut = normalizar_rut_chileno(formulario.cleaned_data.get('CON_CRUT'))
-    except RutChilenoInvalido as exc:
-        raise AltaConductorOperacionalError(str(exc), campo='CON_CRUT') from exc
+    rut = formulario.cleaned_data['CON_CRUT']
 
     correo = str(formulario.cleaned_data.get('CON_CEMAIL') or '').strip()
     if correo:
@@ -419,8 +411,8 @@ def actualizar_conductor_operacional(
             conductor_bloqueado = CONDUCTOR.objects.select_for_update().get(
                 pk=conductor.pk, EP_NID=conductor.EP_NID,
             )
-            rut_original = normalizar_rut_chileno(conductor_bloqueado.CON_CRUT)
-            if rut != rut_original:
+            rut_original = normalizar_documento_para_validacion(conductor_bloqueado.CON_CRUT)
+            if normalizar_documento_para_validacion(rut) != rut_original:
                 _bloquear_alta_rut(conductor.EP_NID_id, rut)
                 duplicidad = diagnostico_duplicidad_rut(
                     empresa=conductor.EP_NID, rut_normalizado=rut,

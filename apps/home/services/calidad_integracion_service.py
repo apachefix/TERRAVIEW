@@ -8,13 +8,15 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from apps.home.models import EMPRESA, EVENTO_INTEGRACION_CALIDAD, RESULTADO_CALIDAD_OPERACION
+from apps.home.models import CITACION, EMPRESA, EVENTO_INTEGRACION_CALIDAD, RESULTADO_CALIDAD_OPERACION
 from apps.home.services.calidad_service import (
+    CorrelacionCalidadInvalida,
     ProcesoCalidadAmbiguo,
     ProcesoCalidadNoEncontrado,
     ProcesoCalidadNoPreparado,
     TRANSICIONES_PERMITIDAS,
-    buscar_resultado_calidad_por_guia,
+    buscar_resultado_calidad_correlacionado,
+    requiere_calidad_manual,
     procesar_resultado_calidad,
 )
 from apps.home.services.teams_service import TeamsNotificationResult, enviar_resultado_calidad_teams
@@ -59,7 +61,15 @@ def sanitizar_error_tecnico(valor):
 def _payload_auditoria(datos):
     return json.dumps({
         'empresa_id': datos['empresa_id'],
+        'citacion_id': datos.get('citacion_id'),
         'numero_guia': datos['numero_guia'],
+        'item_code': datos.get('item_code', ''),
+        'producto': datos.get('producto', ''),
+        'proveedor': datos.get('proveedor', ''),
+        'fecha_referencia': (
+            datos['fecha_referencia'].isoformat()
+            if datos.get('fecha_referencia') else None
+        ),
         'estado': datos['estado'],
         'origen': datos['origen'],
         'observacion': sanitizar_error_tecnico(datos.get('observacion', '')),
@@ -146,7 +156,7 @@ def procesar_evento_integracion_calidad(datos):
                 )
 
             try:
-                resultado = buscar_resultado_calidad_por_guia(datos['empresa_id'], datos['numero_guia'])
+                resultado, _contexto_correlacion = buscar_resultado_calidad_correlacionado(datos)
             except ProcesoCalidadNoEncontrado as exc:
                 return _actualizar_error(
                     evento, evento.EstadoProcesamiento.ERROR_VALIDACION,
@@ -162,10 +172,30 @@ def procesar_evento_integracion_calidad(datos):
                     evento, evento.EstadoProcesamiento.ERROR_VALIDACION,
                     'COINCIDENCIA_AMBIGUA', str(exc), 409,
                 )
+            except CorrelacionCalidadInvalida as exc:
+                return _actualizar_error(
+                    evento, evento.EstadoProcesamiento.ERROR_VALIDACION,
+                    exc.codigo, str(exc), 409,
+                )
+
+            citacion_bloqueada = CITACION.objects.select_for_update().get(pk=resultado.CI_NID_id)
+            if citacion_bloqueada.CI_BARCHIVADO:
+                return _actualizar_error(
+                    evento, evento.EstadoProcesamiento.ERROR_VALIDACION,
+                    'CITACION_ARCHIVADA',
+                    'La citación está archivada y no admite resultados de Calidad.', 409,
+                )
 
             evento.RCO_NID = resultado
             evento.CI_NID = resultado.CI_NID
             evento.save(update_fields=['RCO_NID', 'CI_NID'])
+            if requiere_calidad_manual(resultado.CI_NID):
+                return _actualizar_error(
+                    evento, evento.EstadoProcesamiento.ERROR_VALIDACION,
+                    'CALIDAD_MANUAL_REQUERIDA',
+                    'La calidad de este flujo se decide manualmente en Operacion Planta.',
+                    409,
+                )
             error_origen = _validar_reglas_origen(resultado, datos['estado'], datos['origen'])
             if error_origen:
                 codigo, mensaje = error_origen

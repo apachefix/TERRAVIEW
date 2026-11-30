@@ -1,5 +1,6 @@
 import re
 import uuid
+import logging
 from datetime import datetime, time, timedelta
 
 from django.db import transaction
@@ -23,15 +24,36 @@ from .models import (
     USERS_EMPRESA,
 )
 from .services.notification_service import crear_notificacion_interna
+from .sap_di_api import consultar_proveedores_maestro_sap
 
+logger = logging.getLogger(__name__)
+PERFIL_ENCARGADO_BODEGA = 'ENCARGADO_BODEGA'
+NOMBRE_ENCARGADO_BODEGA = 'Encargado Bodega'
+PERFIL_MANTENCION_SERVICIO_SBH = 'MANTENCION_SERVICIO'
 
 SECUENCIA_CODIGO = 'RECEPCION_SERVICIO'
 PASO_RECEPCION_CONFORME = 'Recepción Conforme'
 PASO_CONFIRMAR_SALIDA = 'Confirmar Salida'
+PASO_MOVIMIENTO_CONTENEDOR = 'Movimiento de contenedor'
+CAMPO_MOVIMIENTO_CONTENEDOR = 'RS_SIDELIFTER_MOVIMIENTO'
 PASOS_OPERACION = (
-    (PASO_RECEPCION_CONFORME, ['ASISTENTE CD']),
+    (PASO_RECEPCION_CONFORME, [PERFIL_MANTENCION_SERVICIO_SBH]),
     (PASO_CONFIRMAR_SALIDA, ['GUARDIA PORTERIA']),
 )
+
+
+def pasos_operacion(empresa_id, tipo_servicio=None):
+    if empresa_id == 2 and tipo_servicio == RECEPCION_SERVICIO_DETALLE.TipoServicio.SIDELIFTER:
+        return (
+            (PASO_MOVIMIENTO_CONTENEDOR, [PERFIL_MANTENCION_SERVICIO_SBH]),
+            (PASO_CONFIRMAR_SALIDA, ['GUARDIA PORTERIA']),
+        )
+    if empresa_id == 1:
+        return (
+            (PASO_RECEPCION_CONFORME, [PERFIL_ENCARGADO_BODEGA]),
+            PASOS_OPERACION[1],
+        )
+    return PASOS_OPERACION
 RESULTADO_PLANIFICADA = 'RECEPCION_SERVICIO_PLANIFICADA'
 ESTADO_PLANIFICADA = 'Insumo Programado'
 
@@ -48,6 +70,15 @@ def es_recepcion_servicio(citacion):
         and getattr(citacion, 'SC_NID_id', None)
         and str(citacion.SC_NID.SE_CCODIGO or '').strip().upper() == SECUENCIA_CODIGO
     )
+
+
+def es_sidelifter(citacion):
+    if not es_recepcion_servicio(citacion) or citacion.EP_NID_id != 2:
+        return False
+    try:
+        return citacion.detalle_recepcion_servicio.RSD_CTIPO_SERVICIO == RECEPCION_SERVICIO_DETALLE.TipoServicio.SIDELIFTER
+    except RECEPCION_SERVICIO_DETALLE.DoesNotExist:
+        return False
 
 
 def _usuario_configuracion(empresa, usuario):
@@ -188,15 +219,133 @@ def notificar_guardia(citacion, emisor):
     )
 
 
-def notificar_asistente_cd(citacion, emisor):
+def resolver_notificaciones_guardia_sidelifter(citacion):
+    detalle = citacion.detalle_recepcion_servicio
+    contenido = (
+        f'Recepción Servicio planificada: citación #{citacion.id}, '
+        f'{detalle.get_RSD_CTIPO_SERVICIO_display()}, patente {detalle.RSD_CPATENTE}.'
+    )
+    return NOTIFICACION.objects.filter(
+        EP_NID=citacion.EP_NID,
+        NOT_CCONTENIDO=contenido,
+        NOT_BHABILITADO=True,
+        NOT_BREAD=False,
+    ).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
+
+
+def usuarios_mantencion_servicio_sbh(empresa_id):
+    if empresa_id != 2:
+        return []
+    return [relacion.US_NID for relacion in PERFIL_USUARIO.objects.select_related('US_NID').filter(
+        US_NID__empresas_asignadas__EP_NID_id=empresa_id,
+        US_NID__is_active=True,
+        PE_BHABILITADO=True,
+        PR_NID__PR_BHABILITADO=True,
+        PR_NID__PR_CCODIGO__iexact=PERFIL_MANTENCION_SERVICIO_SBH,
+    ).distinct()]
+
+
+def notificar_mantencion_sbh(citacion, emisor):
     url = f'{reverse("operacion_planta_citacion", args=[citacion.id])}?_empresa_id={citacion.EP_NID_id}'
     contenido = f'Recepción Servicio #{citacion.id} ingresó a planta y requiere Recepción Conforme.'
     return notificar(
         citacion, emisor,
-        usuarios_por_perfiles(citacion.EP_NID_id, {'ASISTENTE CD', 'ASISTENTE C D'}),
+        usuarios_mantencion_servicio_sbh(citacion.EP_NID_id),
         contenido, url,
     )
 
+
+def notificar_mantencion_sbh_sidelifter(citacion, emisor):
+    url = f'{reverse("operacion_planta_citacion", args=[citacion.id])}?_empresa_id={citacion.EP_NID_id}'
+    contenido = f'Recepción Servicio Sidelifter #{citacion.id} ingresó a planta y requiere Movimiento de contenedor.'
+    return notificar(
+        citacion, emisor,
+        usuarios_mantencion_servicio_sbh(citacion.EP_NID_id),
+        contenido, url,
+    )
+
+
+def resolver_notificaciones_sidelifter(citacion):
+    contenido = f'Recepción Servicio Sidelifter #{citacion.id} ingresó a planta y requiere Movimiento de contenedor.'
+    return NOTIFICACION.objects.filter(
+        EP_NID=citacion.EP_NID,
+        NOT_CCONTENIDO=contenido,
+        NOT_BHABILITADO=True,
+        NOT_BREAD=False,
+    ).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
+
+
+def resolver_notificaciones_mantencion_sbh(citacion):
+    contenido = f'Recepción Servicio #{citacion.id} ingresó a planta y requiere Recepción Conforme.'
+    return NOTIFICACION.objects.filter(
+        EP_NID=citacion.EP_NID,
+        NOT_CCONTENIDO=contenido,
+        NOT_BHABILITADO=True,
+        NOT_BREAD=False,
+    ).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
+
+
+def notificar_guardia_salida_sidelifter(citacion, emisor):
+    url = f'{reverse("operacion_planta_citacion", args=[citacion.id])}?_empresa_id={citacion.EP_NID_id}'
+    contenido = f'Recepción Servicio Sidelifter #{citacion.id}: Movimiento de contenedor finalizado. Confirme la salida.'
+    return notificar(
+        citacion, emisor,
+        usuarios_por_perfiles(citacion.EP_NID_id, {'GUARDIA PORTERIA'}),
+        contenido, url,
+    )
+
+
+def resolver_notificaciones_guardia_salida_sidelifter(citacion):
+    contenido = f'Recepción Servicio Sidelifter #{citacion.id}: Movimiento de contenedor finalizado. Confirme la salida.'
+    return NOTIFICACION.objects.filter(
+        EP_NID=citacion.EP_NID,
+        NOT_CCONTENIDO=contenido,
+        NOT_BHABILITADO=True,
+        NOT_BREAD=False,
+    ).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
+
+
+def _notificacion_encargado_bodega(citacion):
+    url = f'{reverse("operacion_planta_citacion", args=[citacion.id])}?_empresa_id={citacion.EP_NID_id}'
+    contenido = f'Recepción Servicio #{citacion.id} ingresó a planta y requiere Recepción Conforme.'
+    return contenido, url
+
+
+def notificar_encargado_bodega(citacion, emisor):
+    if citacion.EP_NID_id != 1:
+        return 0
+    destinatarios = usuarios_por_perfil_encargado_bodega(citacion.EP_NID_id)
+    if not destinatarios:
+        logger.warning('Recepción Servicio #%s: no hay usuarios activos con ENCARGADO_BODEGA en Empresa 1.', citacion.id)
+    contenido, url = _notificacion_encargado_bodega(citacion)
+    return notificar(citacion, emisor, destinatarios, contenido, url)
+
+
+def usuarios_por_perfil_encargado_bodega(empresa_id):
+    if empresa_id != 1:
+        return []
+    return list(dict.fromkeys(
+        relacion.US_NID for relacion in PERFIL_USUARIO.objects.select_related('US_NID').filter(
+            US_NID__is_active=True,
+            US_NID_id__in=USERS_EMPRESA.objects.filter(EP_NID_id=empresa_id).values('US_NID_id'),
+            PE_BHABILITADO=True,
+            PR_NID__PR_BHABILITADO=True,
+            PR_NID__PR_CCODIGO=PERFIL_ENCARGADO_BODEGA,
+        )
+    ))
+
+
+def resolver_notificaciones_encargado_bodega(citacion):
+    if citacion.EP_NID_id != 1:
+        return 0
+    contenido, url = _notificacion_encargado_bodega(citacion)
+    return NOTIFICACION.objects.filter(
+        EP_NID_id=1,
+        NOT_CCONTENIDO=contenido,
+        NOT_CURL=url,
+        NOT_BHABILITADO=True,
+        NOT_BREAD=False,
+    ).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
 
 def notificar_guardia_salida(citacion, emisor):
     url = f'{reverse("operacion_planta_citacion", args=[citacion.id])}?_empresa_id={citacion.EP_NID_id}'
@@ -210,13 +359,23 @@ def notificar_guardia_salida(citacion, emisor):
 
 def estado(detalle):
     citacion = detalle.CI_NID
-    if citacion.CI_FFECHATERMINO or OPERACION_PLANTA_LOG.objects.filter(
+    estado_citacion = str(citacion.CI_CESTADO or '').strip().upper()
+    if citacion.CI_FFECHATERMINO or estado_citacion in {
+        'TERMINADO', 'COMPLETADO', 'COMPLETADA',
+    } or OPERACION_PLANTA_LOG.objects.filter(
         CI_NID=citacion,
         OPL_CPASO=PASO_CONFIRMAR_SALIDA,
         OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
     ).exists():
         return 'COMPLETADA'
-    if SYSLOGGER.objects.filter(
+    if (
+        citacion.CI_BARCHIVADO
+        or (citacion.PL_NID_id and citacion.PL_NID.PL_BARCHIVADO)
+        or estado_citacion in {'RECHAZADO', 'ANULADO', 'CANCELADO'}
+    ):
+        return 'CERRADA'
+    if estado_citacion == 'EN PROCESO' and citacion.CI_FFECHAINICIO and SYSLOGGER.objects.filter(
+        EP_NID_id=citacion.EP_NID_id,
         LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
         LOG_CADD1=str(citacion.id),
     ).exists():
@@ -241,15 +400,16 @@ def crear_planificacion(empresa_id, usuario, datos):
     tipos_validos = {valor for valor, _ in RECEPCION_SERVICIO_DETALLE.TipoServicio.choices}
     if tipo not in tipos_validos:
         raise ValueError('Seleccione un tipo de servicio válido.')
+    if tipo == RECEPCION_SERVICIO_DETALLE.TipoServicio.SIDELIFTER and empresa_id != 2:
+        raise ValueError('Sidelifter solo está disponible para Aceites SBH.')
     patente = normalizar_patente(datos.get('patente'))
     if not patente:
         raise ValueError('Debe ingresar la patente del camión.')
     chofer = ' '.join(str(datos.get('nombre_chofer') or '').split())
     if not chofer:
         raise ValueError('Debe ingresar el nombre del chofer.')
-    try:
-        proveedor_id = int(datos.get('proveedor_id'))
-    except (TypeError, ValueError):
+    cardcode = str(datos.get('proveedor_cardcode') or '').strip()
+    if not cardcode or len(cardcode) > 128:
         raise ValueError('Seleccione un proveedor válido.')
     try:
         clave = uuid.UUID(str(datos.get('idempotencia') or ''))
@@ -257,6 +417,21 @@ def crear_planificacion(empresa_id, usuario, datos):
         raise ValueError('La solicitud de planificación no tiene una clave válida.')
     fecha_citacion = _fecha_hora(datos.get('fecha'), datos.get('hora'))
     observacion = str(datos.get('observacion') or '').strip()
+
+    try:
+        filas_proveedor = consultar_proveedores_maestro_sap(empresa_id, cardcode=cardcode)
+    except Exception as exc:
+        raise ValueError('No fue posible consultar proveedores SAP.') from exc
+    fila_proveedor = next(
+        (fila for fila in filas_proveedor if str(fila.get('CardCode') or '').strip() == cardcode),
+        None,
+    )
+    if fila_proveedor is None:
+        raise ValueError('El proveedor SAP no existe o no está activo para esta empresa.')
+    nombre = str(fila_proveedor.get('CardName') or '').strip()
+    rut = str(fila_proveedor.get('LicTradNum') or '').strip()
+    if not nombre or not rut or len(nombre) > 128 or len(rut) > 128:
+        raise ValueError('El proveedor SAP no tiene nombre o RUT válido para registrar el servicio.')
 
     with transaction.atomic():
         empresa = EMPRESA.objects.select_for_update().get(pk=empresa_id)
@@ -267,12 +442,28 @@ def crear_planificacion(empresa_id, usuario, datos):
             if existente.EP_NID_id != empresa_id or existente.US_NID_id != usuario.id:
                 raise ValueError('La clave de planificación ya fue utilizada.')
             return existente, False
-        proveedor = SOCIONEGOCIO.objects.get(
-            pk=proveedor_id,
-            EP_NID=empresa,
-            SN_CTIPO='S',
-            SN_BHABILITADO=True,
-        )
+        # El bloqueo de EMPRESA serializa la resolución por empresa y CardCode
+        # en este flujo, que aún no tiene una restricción única para ese par.
+        proveedor = SOCIONEGOCIO.objects.filter(
+            EP_NID=empresa, SN_CCODIGO_SAP=cardcode,
+        ).order_by('id').first()
+        if proveedor is None:
+            proveedor = SOCIONEGOCIO.objects.create(
+                EP_NID=empresa, SN_CCODIGO_SAP=cardcode,
+                SN_CRAZONSOCIAL=nombre, SN_CRUT=rut,
+                SN_CTIPO='S', SN_BHABILITADO=True,
+            )
+        else:
+            nuevos_valores = {
+                'SN_CRAZONSOCIAL': nombre, 'SN_CRUT': rut,
+                'SN_CTIPO': 'S', 'SN_BHABILITADO': True,
+            }
+            cambios = [campo for campo, valor in nuevos_valores.items()
+                       if getattr(proveedor, campo) != valor]
+            if cambios:
+                for campo in cambios:
+                    setattr(proveedor, campo, nuevos_valores[campo])
+                proveedor.save(update_fields=cambios)
         secuencia = asegurar_configuracion(empresa, usuario)
         fecha = timezone.localtime(fecha_citacion).date()
         calendario, _ = CALENDARIO.objects.get_or_create(
@@ -358,6 +549,7 @@ def pendientes_por_patente(empresa_id, patente):
         EP_NID_id=empresa_id,
         RSD_CPATENTE=patente,
         CI_NID__CI_BHABILITADO=True,
+        CI_NID__CI_BARCHIVADO=False,
         CI_NID__CI_CESTADO=ESTADO_PLANIFICADA,
         CI_NID__CI_FFECHATERMINO__isnull=True,
         CI_NID__SC_NID__SE_CCODIGO=SECUENCIA_CODIGO,

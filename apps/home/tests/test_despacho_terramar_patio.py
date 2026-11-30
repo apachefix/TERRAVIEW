@@ -20,6 +20,7 @@ class DespachoTerramarPatioTests(TestCase):
             EP_NID=SimpleNamespace(EP_CRAZONSOCIAL='TERRAMAR CHILE'),
             PL_NID_id=1295,
             PL_NID=SimpleNamespace(),
+            CI_CTIPO='DESPACHO',
             SC_NID=SimpleNamespace(SE_CNOMBRE='Despacho Terramar', SE_CCODIGO='DESPACHO_TERRAMAR'),
             CI_FFECHACITACION=self.ahora + timedelta(hours=1),
             CI_CESTADO='Despacho Programado',
@@ -110,6 +111,111 @@ class DespachoTerramarPatioTests(TestCase):
         )
         self.assertTrue(payload['data']['puede_registrar_ingreso'])
 
+    def test_despacho_bodega_externa_usa_llegada_de_guardia_y_asistente_despacho(self):
+        citacion_externa = SimpleNamespace(
+            **{
+                **self.citacion.__dict__,
+                'id': 38808,
+                'SC_NID': SimpleNamespace(
+                    SE_CNOMBRE='Despacho Bodega externa',
+                    SE_CCODIGO='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+                ),
+            }
+        )
+        request = self.factory.get('/estado-camion/', {'patente': 'GHDS3332'})
+        request.user = SimpleNamespace(is_authenticated=True, is_superuser=False)
+        empresa = SimpleNamespace(first=lambda: citacion_externa.EP_NID)
+        with (
+            patch.object(views, 'Verificar_empresa', return_value=views.ID_TERRAMAR),
+            patch.object(views, '_camion_patio_activo_por_patente', return_value=None),
+            patch.object(views, 'buscar_despachos_sbh_cercanos_sin_ingreso', return_value=[]),
+            patch.object(views.rs, 'pendientes_por_patente', return_value=[]),
+            patch.object(views, 'buscar_despachos_terramar_cercanos_sin_ingreso', return_value=[citacion_externa]),
+            patch.object(views, '_payload_planificacion_despacho_terramar', return_value={
+                'citacion_id': 38808,
+                'secuencia': 'Despacho Bodega externa',
+            }),
+            patch.object(views, 'usuario_es_guardia', return_value=True),
+            patch.object(views, 'registrar_log_camion_no_planificado'),
+            patch.object(views.EMPRESA.objects, 'filter', return_value=empresa),
+        ):
+            response = views.estado_camion_ajax(request)
+
+        import json
+        payload = json.loads(response.content)
+        self.assertEqual(payload['tipo_resultado'], 'PLANIFICACION_ENCONTRADA')
+        self.assertEqual(payload['data']['candidatos'][0]['citacion_id'], 38808)
+        self.assertIn('Asistente de Despacho', payload['data']['mensaje'])
+        self.assertNotIn('Asistente de Recepción', payload['data']['mensaje'])
+        self.assertEqual(
+            payload['data']['registro_url'],
+            reverse('estado_camion_registrar_ingreso_despacho_terramar'),
+        )
+
+    def test_fallback_bodega_externa_no_deriva_a_asistente_recepcion(self):
+        citacion_externa = SimpleNamespace(
+            **{
+                **self.citacion.__dict__,
+                'id': 38808,
+                'SC_NID': SimpleNamespace(
+                    SE_CNOMBRE='Despacho Bodega externa',
+                    SE_CCODIGO='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+                ),
+            }
+        )
+
+        payload = views._payload_citacion_vigente_sin_ingreso(
+            citacion_externa, 'GHDS3332', 1,
+        )
+
+        self.assertEqual(payload['responsable'], 'Guardia')
+        self.assertIn('Asistente de Despacho', payload['mensaje'])
+        self.assertNotIn('Asistente de Recepción', payload['mensaje'])
+
+    def test_fallback_recepcion_conserva_asistente_recepcion(self):
+        citacion_recepcion = SimpleNamespace(
+            **{
+                **self.citacion.__dict__,
+                'id': 38809,
+                'CI_CTIPO': 'RECEPCION',
+                'SC_NID': SimpleNamespace(
+                    SE_CNOMBRE='Recepción Bodega Externa',
+                    SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+                ),
+            }
+        )
+
+        payload = views._payload_citacion_vigente_sin_ingreso(
+            citacion_recepcion, 'RXTEST1', 1,
+        )
+
+        self.assertEqual(payload['responsable'], 'Asistente de Recepción')
+        self.assertIn('Asistente de Recepción', payload['mensaje'])
+
+    def test_busqueda_incluye_despacho_terramar_bodega_externa(self):
+        citacion_externa = SimpleNamespace(
+            **{
+                **self.citacion.__dict__,
+                'id': 38808,
+                'SC_NID': SimpleNamespace(
+                    SE_CNOMBRE='Despacho Bodega externa',
+                    SE_CCODIGO='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+                ),
+            }
+        )
+        with (
+            patch.object(views, '_citaciones_por_patente_operacional', return_value=[citacion_externa]),
+            patch.object(views, '_estado_citacion_no_vigente', return_value=False),
+            patch.object(views, '_salida_confirmada_citacion', return_value=False),
+            patch.object(views, '_citacion_tiene_proceso_operacional_iniciado', return_value=False),
+            patch.object(views, 'citacion_disponible_para_asociar_camion_patio', return_value=True),
+        ):
+            encontrados = views.buscar_despachos_terramar_cercanos_sin_ingreso(
+                'GHDS3332', views.ID_TERRAMAR,
+            )
+
+        self.assertEqual(encontrados, [citacion_externa])
+
     def test_ingreso_terramar_rechaza_empresa_distinta_y_usuario_no_guardia(self):
         request = self.factory.post(
             '/estado-camion/registrar-ingreso-despacho-terramar/',
@@ -155,6 +261,10 @@ class DespachoTerramarPatioTests(TestCase):
                 'producto': 'HARINA DE PLUMA SS',
                 'salida_documento': 'FE',
             }),
+            patch.object(
+                views, 'exigir_modalidad_transporte',
+                return_value=SimpleNamespace(modalidad='TERRAMAR'),
+            ),
             patch.object(views.EMPRESA.objects, 'get', return_value=self.citacion.EP_NID),
             patch.object(views.CAMION_PATIO.objects, 'create', return_value=camion) as crear_camion,
             patch.object(views.CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.objects, 'create', side_effect=lambda **kwargs: traza.update(kwargs)),

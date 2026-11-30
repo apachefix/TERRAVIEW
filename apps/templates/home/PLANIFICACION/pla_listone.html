@@ -1,4 +1,6 @@
 {% extends "layouts/base.html" %}
+{% load permission_filters %}
+{% load planificacion_presentacion %}
 
 {% block title %} Planificación #{{planificacion.pk}} {% endblock %} 
 
@@ -102,6 +104,184 @@
         position: relative;
         z-index: 10;
         fill: white;
+    }
+
+    /* Acciones compactas exclusivas del listado de Despacho SBH. */
+    .despacho-sbh-citations .citacion-actions {
+        width: 148px;
+        min-width: 148px;
+        min-height: 0;
+        margin: 0;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+    }
+
+    .despacho-sbh-citations .citacion-actions > .citacion-sugerida-row-badge,
+    .despacho-sbh-citations .citacion-actions > .datos-camion-patio-badge,
+    .despacho-sbh-citations .citacion-actions > .small {
+        flex: 0 0 100%;
+        text-align: center;
+    }
+
+    .despacho-sbh-citations .citacion-actions-primary {
+        flex: 0 0 100%;
+        max-width: 148px;
+        min-height: 30px;
+        margin: 0 auto;
+        padding: .25rem .5rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        border-radius: .25rem;
+        font-size: .75rem;
+        line-height: 1.15;
+        white-space: nowrap;
+    }
+
+    .despacho-sbh-citations .citacion-actions-secondary {
+        flex: 0 0 32px;
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        margin: 0;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid transparent;
+        border-radius: .25rem !important;
+        line-height: 1;
+        color: #fff !important;
+        opacity: 1;
+        box-shadow: 0 3px 8px rgba(11, 37, 69, .18) !important;
+        text-decoration: none !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary.btn-outline-secondary {
+        background: #6c757d !important;
+        border-color: #6c757d !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary.btn-warning {
+        background: #f0a23a !important;
+        border-color: #f0a23a !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary.btn-danger {
+        background: #d95f6f !important;
+        border-color: #d95f6f !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary:hover,
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary:focus {
+        color: #fff !important;
+        opacity: 1;
+        box-shadow: 0 4px 10px rgba(11, 37, 69, .24) !important;
+        text-decoration: none !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary.disabled,
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary:disabled,
+    .despacho-sbh-citations .citacion-actions .citacion-actions-secondary[aria-disabled="true"] {
+        opacity: .5 !important;
+        cursor: not-allowed !important;
+        box-shadow: none !important;
+        transform: none !important;
+    }
+
+    .despacho-sbh-citations .citacion-actions.citacion-actions--camion-asociado {
+        width: 220px;
+        min-width: 220px;
+        align-content: flex-start;
+        row-gap: 6px;
+    }
+
+    .despacho-sbh-citations th.citacion-actions-column,
+    .despacho-sbh-citations td.citacion-actions-column {
+        width: 220px !important;
+        min-width: 220px !important;
+        white-space: normal !important;
+        vertical-align: top;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-layout {
+        flex: 0 0 100%;
+        width: 100%;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-layout > .btn,
+    .despacho-sbh-citations .camion-patio-asociado-flow-action {
+        flex: 0 0 32px;
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-card {
+        flex: 1 1 180px;
+        width: auto;
+        min-width: 0;
+        max-width: none;
+        margin: 0;
+        padding: 6px 8px;
+        font-size: 10.5px;
+        line-height: 1.3;
+        word-break: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-layout > .camion-patio-asociado-card {
+        flex: 1 1 180px;
+    }
+
+    .despacho-sbh-citations .citacion-actions--camion-asociado > .camion-patio-asociado-card {
+        flex: 0 0 180px;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-card > .badge {
+        width: 100%;
+        margin-bottom: 3px;
+        padding: 4px 6px;
+        display: -webkit-box;
+        overflow: hidden;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        text-align: center;
+        font-size: 11px;
+        line-height: 1.15;
+        border-radius: .25rem;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-card > div {
+        margin: 0;
+        line-height: 1.3;
+    }
+
+    .despacho-sbh-citations .camion-patio-asociado-card > div:last-child {
+        margin-top: 2px;
+        font-weight: 600;
+    }
+
+    .despacho-sbh-citations .citacion-actions-secondary svg,
+    .despacho-sbh-citations .citacion-actions-secondary i {
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        position: static;
+    }
+
+    .despacho-sbh-citations tbody td {
+        vertical-align: middle;
     }
 
     /* ============================================================
@@ -332,6 +512,225 @@
         bottom: 0;
         z-index: 2;
         background: #fff;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-dialog {
+        width: calc(100% - 32px);
+        max-width: 860px;
+        margin: 20px auto;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-content {
+        border: 1px solid rgba(11, 37, 69, 0.08);
+        border-radius: 14px;
+        overflow: hidden;
+        box-shadow: 0 18px 48px rgba(11, 37, 69, 0.22);
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-header {
+        align-items: center;
+        padding: 14px 20px;
+        border-bottom-color: #e7ebef;
+        background: #fff;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-title {
+        color: #172b3a;
+        font-size: 1.08rem;
+        font-weight: 700;
+        line-height: 1.25;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida #revision_asistente_subtitulo {
+        display: block;
+        margin-top: 2px;
+        line-height: 1.25;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-body {
+        padding: 16px 20px 18px;
+        background: #f6f8fa;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida #revision_asistente_alert {
+        margin: 0 0 12px;
+        padding: 8px 12px;
+        border-radius: 7px;
+        font-size: .84rem;
+        line-height: 1.3;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-encabezado {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+        padding: 12px 16px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        color: #f8fbff;
+        background: linear-gradient(135deg, #0b2545 0%, #315b73 100%);
+        box-shadow: 0 5px 14px rgba(11, 37, 69, 0.14);
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-citacion {
+        margin: 0;
+        color: #fff;
+        font-size: 1.12rem;
+        font-weight: 750;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-tipo {
+        flex: 0 0 auto;
+        padding: 5px 12px;
+        border: 1px solid rgba(255, 255, 255, 0.34);
+        border-radius: 999px;
+        color: #fff;
+        background: rgba(255, 255, 255, 0.16);
+        font-size: .78rem;
+        font-weight: 700;
+        letter-spacing: .04em;
+        line-height: 1.25;
+        text-align: center;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-auto-rows: 1fr;
+        gap: 10px;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-dato {
+        display: flex;
+        min-height: 68px;
+        min-width: 0;
+        height: 100%;
+        padding: 11px 13px;
+        flex-direction: column;
+        justify-content: center;
+        border: 1px solid #dfe5ea;
+        border-radius: 9px;
+        background: #fff;
+        box-shadow: 0 1px 2px rgba(23, 43, 58, 0.035);
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-label {
+        display: block;
+        margin-bottom: 4px;
+        color: #72808c;
+        font-size: .69rem;
+        font-weight: 700;
+        letter-spacing: .045em;
+        line-height: 1.2;
+        text-transform: uppercase;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-valor {
+        color: #172b3a;
+        font-size: .95rem;
+        font-weight: 600;
+        line-height: 1.28;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-footer {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+        padding: 12px 20px;
+        border-top: 1px solid #e7ebef;
+        background: #fff;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-footer .btn {
+        min-height: 38px;
+        margin: 0;
+        padding: 7px 17px;
+        border-radius: 7px;
+        font-size: .9rem;
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-footer .btn-secondary {
+        min-width: 92px;
+        border-color: #aeb7c0;
+        color: #35424d;
+        background: #eef1f4;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-footer .btn-secondary:hover,
+    #ModalRevisionAsistente.revision-guardia-resumida .modal-footer .btn-secondary:focus {
+        border-color: #909ba5;
+        color: #25313a;
+        background: #dfe4e8;
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida #btn_revision_guardia_porteria {
+        min-width: 180px;
+        border-color: #0069d9;
+        color: #fff;
+        background: #007bff;
+        box-shadow: 0 2px 5px rgba(0, 105, 217, 0.22);
+    }
+
+    #ModalRevisionAsistente.revision-guardia-resumida #btn_revision_guardia_porteria:hover,
+    #ModalRevisionAsistente.revision-guardia-resumida #btn_revision_guardia_porteria:focus {
+        border-color: #005cbf;
+        color: #fff;
+        background: #0069d9;
+        box-shadow: 0 0 0 3px rgba(0, 123, 255, 0.2);
+    }
+
+    @media (max-width: 1199.98px) {
+        #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        #ModalRevisionAsistente.revision-guardia-resumida .modal-dialog {
+            width: calc(100% - 20px);
+            margin: 10px auto;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .modal-header {
+            padding: 12px 16px;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .modal-body {
+            padding: 12px 14px 14px;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-encabezado {
+            align-items: flex-start;
+            flex-direction: column;
+            padding: 11px 13px;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-grid {
+            grid-template-columns: 1fr;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .revision-guardia-dato {
+            min-height: 62px;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .modal-footer {
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 10px 14px;
+        }
+
+        #ModalRevisionAsistente.revision-guardia-resumida .modal-footer .btn {
+            flex: 1 1 auto;
+        }
     }
 
     #ModalEstanqueCamion .sbh-lotes-table th,
@@ -771,6 +1170,46 @@
         min-width: 220px;
     }
 
+    #basic-btn1.asistente-cd-sbh-summary {
+        width: 100% !important;
+    }
+
+    #basic-btn1.asistente-cd-sbh-summary th,
+    #basic-btn1.asistente-cd-sbh-summary td {
+        white-space: normal !important;
+        vertical-align: middle;
+    }
+
+    #basic-btn1.asistente-cd-sbh-summary .asistente-cd-ver-column {
+        width: 60px !important;
+        min-width: 60px !important;
+        max-width: 60px !important;
+        padding-left: 8px;
+        padding-right: 8px;
+        text-align: center;
+        vertical-align: middle;
+    }
+
+    #basic-btn1.asistente-cd-sbh-summary .asistente-cd-estado-recepcion {
+        min-width: 210px;
+        text-align: left;
+    }
+
+    #basic-btn1.asistente-cd-sbh-summary .asistente-cd-estado-recepcion .estado-envio-asistente {
+        margin-top: 0;
+        max-width: none;
+        width: 100%;
+    }
+
+    #basic-btn1.asistente-cd-sbh-summary .btn-ver-asistente-cd {
+        align-items: center;
+        display: inline-flex;
+        height: 32px;
+        justify-content: center;
+        padding: 0;
+        width: 32px;
+    }
+
     .swal2-container,
     .swal2-container.swal2-backdrop-show,
     body.swal2-shown > .swal2-container {
@@ -1091,6 +1530,16 @@
                             {% endif %}
                         </div>
                         <div class="card-body">
+                            {% if empresa_id == 2 and planificacion.PL_CTIPOCUPO == 'RECEPCION' %}
+                            <div class="mb-3" aria-label="Flujos en esta planificación">
+                                <span class="font-weight-bold mr-2">Flujos en esta planificación:</span>
+                                {% for flujo in flujos_en_planificacion %}
+                                <span class="badge badge-info mr-1">{{ flujo }}</span>
+                                {% empty %}
+                                <span class="text-muted">Sin flujos agregados</span>
+                                {% endfor %}
+                            </div>
+                            {% endif %}
                             <ul class="nav nav-pills mb-3" id="pills-tab" role="tablist">
                                 {% if planificacion.PL_CTIPOCUPO == 'DESPACHO' %}
                                 <li class="nav-item">
@@ -1137,14 +1586,14 @@
                                 {% if planificacion.PL_CTIPOCUPO == 'DESPACHO' %}
                                 <div class="tab-pane fade show active" id="pills-despachos" role="tabpanel" aria-labelledby="pills-despachos-tab">
                                     <div class="dt-responsive table-responsive">
-                                        <table id="basic-btn" class="table table-striped table-bordered nowrap">
+                                        <table id="basic-btn" class="table table-striped table-bordered nowrap{% if planificacion.EP_NID.id == 2 %} despacho-sbh-citations{% endif %}">
                                             <thead>
                                                 <tr>
-                                                    <th>ACCIONES</th>
+                                                    <th class="citacion-actions-column">ACCIONES</th>
                                                     <th>NUMERO CITACIÓN</th>
                                                     <th>PRODUCTO</th>
                                                     <th>FECHA CITACION</th>
-                                                    <th>TIPO DOCUMENTO</th>
+                                                    <th>BODEGA</th>
                                                     <th>NUMERO DOCUMENTO</th>
                                                     <th>TIPO FLETE</th>
                                                     <th>SECUENCIA</th>
@@ -1162,13 +1611,13 @@
                                             </thead>
                                             <tbody>
                                                 {% for object in despachos %}
-                                                    <tr id="citacion-row-{{ object.0 }}" data-citacion-id="{{ object.0 }}" class="{% if object.43 %}fila-devuelta-guardia{% elif object.40 %}fila-pendiente-envio{% elif object.37 %}citacion-enviada-siguiente{% elif object.34 %}citacion-enviada-siguiente{% elif object.30 %}citacion-enviada-siguiente{% elif object.27 %}citacion-estanque-asignado{% elif object.24 %}citacion-aprobada-asistente{% elif object.21 %}citacion-enviada-asistente{% endif %}{% if object.54.mostrar_alerta_sugerida %} citacion-sugerida-activa citacion-sugerida-pulse{% endif %}">
-                                                        <td>
-                                                            <div class="pulse-button-container {% if request.user|es_guardia and object.43 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.40 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.34 %}acciones-enviada{% elif request.user|es_guardia and object.21 %}acciones-enviada{% elif request.user.is_superuser and object.24 %}acciones-enviada{% elif request.user.is_superuser and object.21 %}acciones-enviada{% elif request.user|es_asistente_cd and object.30 %}acciones-enviada{% elif request.user|es_asistente_cd %}acciones-enviada{% endif %}">
-                                                                {% if object.54.mostrar_alerta_sugerida %}
+                                                    <tr id="citacion-row-{{ object.0 }}" data-citacion-id="{{ object.0 }}" class="{% if object.43 %}fila-devuelta-guardia{% elif object.40 %}fila-pendiente-envio{% elif object.37 %}citacion-enviada-siguiente{% elif object.34 %}citacion-enviada-siguiente{% elif object.30 %}citacion-enviada-siguiente{% elif object.27 and not object.53.ocultar_indicadores_estanque %}citacion-estanque-asignado{% elif object.24 %}citacion-aprobada-asistente{% elif object.21 %}citacion-enviada-asistente{% endif %}{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-activa citacion-sugerida-pulse{% endif %}">
+                                                        <td class="citacion-actions-column">
+                                                            <div class="pulse-button-container{% if planificacion.EP_NID.id == 2 %} citacion-actions{% if object.47 %} citacion-actions--camion-asociado{% endif %}{% endif %} {% if request.user|es_guardia and object.43 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.40 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.34 %}acciones-enviada{% elif request.user|es_guardia and object.21 %}acciones-enviada{% elif request.user.is_superuser and object.24 %}acciones-enviada{% elif request.user.is_superuser and object.21 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.30 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id %}acciones-enviada{% endif %}">
+                                                                {% if object.53.mostrar_alerta_sugerida %}
                                                                     <span class="badge badge-warning citacion-sugerida-row-badge">Citacion sugerida seleccionada</span>
                                                                     <div class="small text-muted">Seleccione esta citacion para asociar el camion.</div>
-                                                                    {% if object.54.datos_camion_patio %}
+                                                                    {% if object.53.datos_camion_patio %}
                                                                         <span class="badge badge-light border datos-camion-patio-badge" title="Datos obtenidos desde el camion seleccionado para asociacion">Datos camion en patio</span>
                                                                     {% endif %}
                                                                 {% endif %}
@@ -1198,6 +1647,23 @@
                                                                         <div><strong>Motivo:</strong> {{ object.44|default:'Sin motivo registrado' }}</div>
                                                                         <div>Fecha: {% if object.46 %}{{ object.46|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                     </div>
+                                                                {% elif request.user|es_guardia and object.53.es_guardia_bodega_externa and object.33 %}
+                                                                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Ver revisión de camión">
+                                                                        <i class="fas fa-eye"></i>
+                                                                    </button>
+                                                                    <div class="estado-envio-asistente">
+                                                                        <span class="badge badge-primary">Enviado a Guardia Portería</span>
+                                                                        <div>Fecha: {% if object.35 %}{{ object.35|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.34|default:'No registrado' }}</div>
+                                                                    </div>
+                                                                {% elif request.user|es_guardia and object.53.accion_guardia_bodega_externa %}
+                                                                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Ver revisión de camión">
+                                                                        <i class="fas fa-eye"></i>
+                                                                    </button>
+                                                                    <div class="estado-envio-asistente estado-pendiente-envio">
+                                                                        <span class="badge badge-warning">Pendiente de envío a {{ object.53.accion_guardia_bodega_externa.destino }}</span>
+                                                                        <div>Estado: {{ object.53.accion_guardia_bodega_externa.estado }}</div>
+                                                                    </div>
                                                                 {% elif request.user|es_guardia and object.40 %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver ingreso guardado">
                                                                         <i class="fas fa-eye"></i>
@@ -1218,7 +1684,7 @@
                                                                         <div>Etapa: {{ object.3 }}</div>
                                                                     </div>
                                                                 {% elif request.user|es_guardia and object.21 %}
-                                                                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver resumen enviado">
+                                                                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="{% if object.53.es_guardia_bodega_externa %}openRevisionAsistenteModal{% else %}openCitationSummaryModal{% endif %}({{ object.0 }})" title="Ver resumen enviado">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
@@ -1237,7 +1703,7 @@
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
-                                                                        <span class="badge badge-success">Enviado a {{ object.53.responsable_preoperacional_display|default:'Asistente_C_D' }}</span>
+                                                                        <span class="badge badge-success">Enviado a {{ object.53.destino_revision_display|default:'siguiente responsable' }}</span>
                                                                         <div>Fecha: {% if object.26 %}{{ object.26|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.25|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.3 }}</div>
@@ -1248,42 +1714,42 @@
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
-                                                                        <span class="badge badge-success">Enviado a {{ object.53.responsable_preoperacional_display|default:'Asistente_C_D' }}</span>
+                                                                        <span class="badge badge-success">Enviado a {{ object.53.destino_revision_display|default:'siguiente responsable' }}</span>
                                                                         <div>Fecha: {% if object.26 %}{{ object.26|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.25|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.3 }}</div>
                                                                     </div>
                                                                 {% elif request.user|es_asistente_recepcion and object.21 or es_asistente_despacho_ingreso and object.21 %}
-                                                                    <div class="accion-log-asociacion">
+                                                                    <div class="accion-log-asociacion{% if object.47 %} camion-patio-asociado-layout{% endif %}">
                                                                     <button type="button"
                                                                             class="btn btn-success btn-sm"
                                                                             onclick="openRevisionAsistenteModal({{ object.0 }})"
-                                                                            title="Enviar a Asistente_C_D">
+                                                                            title="{{ object.53.accion_revision_display|default:'Enviar a siguiente responsable' }}">
                                                                         <i class="fas fa-arrow-right"></i>
                                                                     </button>
-                                                                    <div class="estado-envio-asistente">
-                                                                        <span class="badge badge-info">{% if object.48 %}Camion en patio asociado{% else %}Pendiente validacion Asistente Recepcion{% endif %}</span>
-                                                                        {% if object.48 %}<div>Patente patio: {{ object.49|default:'No registrada' }}</div>{% endif %}
-                                                                        <div>Fecha: {% if object.51 %}{{ object.51|date:'d/m/Y H:i' }}{% elif object.23 %}{{ object.23|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
-                                                                        <div>Usuario: {% if object.50 %}{{ object.50 }}{% else %}{{ object.22|default:'No registrado' }}{% endif %}</div>
-                                                                        <div>Enviar a Asistente_C_D</div>
+                                                                    <div class="estado-envio-asistente{% if object.47 %} camion-patio-asociado-card{% endif %}">
+                                                                        <span class="badge badge-info">{% if object.47 %}Camion en patio asociado{% else %}Pendiente validacion {{ object.53.responsable_revision_actual_display|default:'Asistente Recepción' }}{% endif %}</span>
+                                                                        {% if object.47 %}<div><strong>Patente patio:</strong> {{ object.48|default:'No registrada' }}</div>{% endif %}
+                                                                        <div><strong>Fecha:</strong> {% if object.50 %}{{ object.50|date:'d/m/Y H:i' }}{% elif object.23 %}{{ object.23|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div><strong>Usuario:</strong> {% if object.49 %}{{ object.49 }}{% else %}{{ object.22|default:'No registrado' }}{% endif %}</div>
+                                                                        <div>{{ object.53.accion_revision_display|default:'Enviar a siguiente responsable' }}</div>
                                                                     </div>
                                                                     </div>
                                                                 {% elif request.user.is_superuser and object.21 %}
                                                                     <button type="button"
-                                                                            class="btn btn-success btn-sm"
+                                                                            class="btn btn-success btn-sm{% if object.47 %} camion-patio-asociado-flow-action{% endif %}"
                                                                             onclick="openRevisionAsistenteModal({{ object.0 }})"
-                                                                            title="Enviar a Asistente_C_D">
+                                                                            title="{{ object.53.accion_revision_display|default:'Enviar a siguiente responsable' }}">
                                                                         <i class="fas fa-arrow-right"></i>
                                                                     </button>
-                                                                    <div class="estado-envio-asistente">
-                                                                        <span class="badge badge-info">{% if object.48 %}Camion en patio asociado{% else %}Pendiente validacion Asistente Recepcion{% endif %}</span>
-                                                                        {% if object.48 %}<div>Patente patio: {{ object.49|default:'No registrada' }}</div>{% endif %}
-                                                                        <div>Fecha: {% if object.51 %}{{ object.51|date:'d/m/Y H:i' }}{% elif object.23 %}{{ object.23|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
-                                                                        <div>Usuario: {% if object.50 %}{{ object.50 }}{% else %}{{ object.22|default:'No registrado' }}{% endif %}</div>
-                                                                        <div>Enviar a Asistente_C_D</div>
+                                                                    <div class="estado-envio-asistente{% if object.47 %} camion-patio-asociado-card{% endif %}">
+                                                                        <span class="badge badge-info">{% if object.47 %}Camion en patio asociado{% else %}Pendiente validacion {{ object.53.responsable_revision_actual_display|default:'Asistente Recepción' }}{% endif %}</span>
+                                                                        {% if object.47 %}<div><strong>Patente patio:</strong> {{ object.48|default:'No registrada' }}</div>{% endif %}
+                                                                        <div><strong>Fecha:</strong> {% if object.50 %}{{ object.50|date:'d/m/Y H:i' }}{% elif object.23 %}{{ object.23|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div><strong>Usuario:</strong> {% if object.49 %}{{ object.49 }}{% else %}{{ object.22|default:'No registrado' }}{% endif %}</div>
+                                                                        <div>{{ object.53.accion_revision_display|default:'Enviar a siguiente responsable' }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_asistente_cd and object.30 %}
+                                                                {% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.30 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openEstanqueCamionModal({{ object.0 }})" title="Ver proceso enviado">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
@@ -1291,68 +1757,71 @@
                                                                         <span class="badge badge-secondary">Proceso enviado a siguiente etapa</span>
                                                                         <div>Fecha: {% if object.32 %}{{ object.32|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.31|default:'No registrado' }}</div>
+                                                                        {% if not object.53.ocultar_indicadores_estanque %}
                                                                         <div>{% if object.27 %}Estanque: {{ object.27 }}{% endif %}</div>
+                                                                        {% endif %}
                                                                     </div>
-                                                                {% elif request.user|es_asistente_cd %}
+                                                                {% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openEstanqueCamionModal({{ object.0 }})" title="Ver citación">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
+                                                                        {% if object.53.trazabilidad_bodega %}
+                                                                        <span class="badge badge-success">Aprobado{% if object.53.trazabilidad_bodega.perfil %} por {{ object.53.trazabilidad_bodega.perfil }}{% endif %}</span>
+                                                                        <div>Fecha: {% if object.53.trazabilidad_bodega.fecha %}{{ object.53.trazabilidad_bodega.fecha|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.53.trazabilidad_bodega.usuario|default:'No registrado' }}</div>
+                                                                        {% else %}
                                                                         <span class="badge badge-success">Aprobado por recepción</span>
                                                                         <div>Fecha: {% if object.26 %}{{ object.26|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.25|default:'No registrado' }}</div>
+                                                                        {% endif %}
+                                                                        {% if not object.53.ocultar_indicadores_estanque %}
                                                                         <div>{% if object.27 %}<span class="badge badge-warning">Estanque: {{ object.27 }}</span>{% else %}Estanque pendiente{% endif %}</div>
+                                                                        {% endif %}
                                                                     </div>
                                                                 {% elif object.0 in citaciones_responsable and object.17 == 'EN PROCESO' %}
-                                                                    {% if request.user|es_asistente_recepcion and object.46 or es_asistente_despacho_ingreso and object.46 %}
-                                                                    <button type="button" class="btn btn-info btn-sm{% if object.54.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camion en patio">
-                                                                        <i class="fas fa-link"></i> Asociar camion en patio
+                                                                    {% if request.user|es_asistente_recepcion and object.53.mostrar_asociar_camion_patio or es_asistente_despacho_ingreso and object.53.mostrar_asociar_camion_patio %}
+                                                                    <button type="button" class="btn btn-info btn-sm citacion-actions-primary{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camión en patio" aria-label="Asociar camión en patio con la citación {{ object.0 }}">
+                                                                        <i class="fas fa-link"></i> {% if planificacion.EP_NID.id == 2 %}Asociar camión{% else %}Asociar camion en patio{% endif %}
                                                                     </button>
-                                                                    {% elif request.user.is_superuser and object.46 %}
-                                                                    <button type="button" class="btn btn-info btn-sm{% if object.54.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camion en patio">
-                                                                        <i class="fas fa-link"></i> Asociar camion en patio
+                                                                    {% elif request.user.is_superuser and object.53.mostrar_asociar_camion_patio %}
+                                                                    <button type="button" class="btn btn-info btn-sm citacion-actions-primary{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camión en patio" aria-label="Asociar camión en patio con la citación {{ object.0 }}">
+                                                                        <i class="fas fa-link"></i> {% if planificacion.EP_NID.id == 2 %}Asociar camión{% else %}Asociar camion en patio{% endif %}
                                                                     </button>
                                                                     {% elif modo_ingreso_camion %}
                                                                     {% else %}
-                                                                    <a class="pulse-button" href="#" onclick="openCitationSummaryModal({{ object.0 }}); return false;">
                                                                     {% endif %}
-                                                                    {% if not modo_ingreso_camion and not request.user|es_asistente_recepcion %}
-                                                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-                                                                            <path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
-                                                                            <path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"/>
-                                                                        </svg>
-                                                                    {% endif %}
-                                                                    {% if not modo_ingreso_camion and not request.user|es_asistente_recepcion %}
-                                                                    </a>
+                                                                    {% if puede_ver_detalle_citacion %}
+                                                                        <button type="button" class="btn btn-outline-secondary btn-sm citacion-actions-secondary js-citacion-summary" data-citacion-id="{{ object.0 }}" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver detalle" aria-label="Ver detalle de la citación {{ object.0 }}">
+                                                                            <i class="fas fa-eye" aria-hidden="true"></i>
+                                                                        </button>
                                                                     {% endif %}
                                                                 {% else %}
-                                                                    {% if request.user|es_asistente_recepcion and object.46 or es_asistente_despacho_ingreso and object.46 %}
-                                                                    <button type="button" class="btn btn-info btn-sm{% if object.54.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camion en patio">
-                                                                        <i class="fas fa-link"></i> Asociar camion en patio
+                                                                    {% if request.user|es_asistente_recepcion and object.53.mostrar_asociar_camion_patio or es_asistente_despacho_ingreso and object.53.mostrar_asociar_camion_patio %}
+                                                                    <button type="button" class="btn btn-info btn-sm citacion-actions-primary{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camión en patio" aria-label="Asociar camión en patio con la citación {{ object.0 }}">
+                                                                        <i class="fas fa-link"></i> {% if planificacion.EP_NID.id == 2 %}Asociar camión{% else %}Asociar camion en patio{% endif %}
                                                                     </button>
-                                                                    {% elif request.user.is_superuser and object.46 %}
-                                                                    <button type="button" class="btn btn-info btn-sm{% if object.54.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camion en patio">
-                                                                        <i class="fas fa-link"></i> Asociar camion en patio
+                                                                    {% elif request.user.is_superuser and object.53.mostrar_asociar_camion_patio %}
+                                                                    <button type="button" class="btn btn-info btn-sm citacion-actions-primary{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-action{% endif %}" onclick="openAsociarCamionPatioModal({{ object.0 }})" title="Asociar camión en patio" aria-label="Asociar camión en patio con la citación {{ object.0 }}">
+                                                                        <i class="fas fa-link"></i> {% if planificacion.EP_NID.id == 2 %}Asociar camión{% else %}Asociar camion en patio{% endif %}
                                                                     </button>
                                                                     {% elif modo_ingreso_camion %}
                                                                     {% else %}
-                                                                    <a class="btn btn-primary btn-sm" href="#" onclick="openCitationSummaryModal({{ object.0 }}); return false;">
                                                                     {% endif %}
-                                                                    {% if not modo_ingreso_camion and not request.user|es_asistente_recepcion %}
-                                                                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-eye" viewBox="0 0 16 16">
-                                                                            <path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
-                                                                            <path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"/>
-                                                                        </svg>
-                                                                    {% endif %}
-                                                                    {% if not modo_ingreso_camion and not request.user|es_asistente_recepcion %}
-                                                                    </a>
+                                                                    {% if puede_ver_detalle_citacion %}
+                                                                        <button type="button" class="btn btn-outline-secondary btn-sm citacion-actions-secondary js-citacion-summary" data-citacion-id="{{ object.0 }}" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver detalle" aria-label="Ver detalle de la citación {{ object.0 }}">
+                                                                            <i class="fas fa-eye" aria-hidden="true"></i>
+                                                                        </button>
                                                                     {% endif %}
                                                                 {% endif%}
+                                                                {% if request.user|puede_archivar_citacion_forzada:planificacion.EP_NID_id %}
+                                                                    <a href="{% url 'archivar_citacion_forzada' object.0 %}" class="btn btn-outline-warning btn-sm citacion-actions-secondary" title="Archivar citación">Archivar</a>
+                                                                {% endif %}
                                                                 {% if not modo_ingreso_camion %}
-                                                                    <button type="button" class="btn btn-warning btn-sm" onclick="openEditModal({{ object.0 }})" title="Editar">
+                                                                    <button type="button" class="btn btn-warning btn-sm citacion-actions-secondary" onclick="openEditModal({{ object.0 }})" title="Editar" aria-label="Editar citación {{ object.0 }}">
                                                                         <i class="fas fa-edit"></i>
                                                                     </button>
-                                                                    <a href="#" class="btn btn-danger btn-sm delete_citacion" data-href="{% url 'cit_delete' object.0 %}" data-citacion-id="{{ object.0 }}">
+                                                                    <a href="#" class="btn btn-danger btn-sm delete_citacion citacion-actions-secondary" data-href="{% url 'cit_delete' object.0 %}" data-citacion-id="{{ object.0 }}" title="Eliminar" aria-label="Eliminar citación {{ object.0 }}">
                                                                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-trash" viewBox="0 0 16 16">
                                                                             <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z" />
                                                                             <path fill-rule="evenodd"d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z" />
@@ -1364,7 +1833,7 @@
                                                         <td>{{ object.0 }}</td>
                                                         <td>{{ object.15 }}</td>
                                                         <td>{{ object.1|date:'d/m/Y' }}</td>
-                                                        <td>{{ object.13|default:"" }}</td>
+                                                        <td>{{ object.13|default:"-" }}</td>
                                                         <td>{{ object.14|default:"Sin documento" }}</td>
                                                         <td>{{ object.20|default:"" }}</td>
                                                         <td>{{ object.2 }}</td>
@@ -1388,7 +1857,10 @@
                                 {% if planificacion.PL_CTIPOCUPO == 'RECEPCION' %}
                                 <div class="tab-pane fade show active" id="pills-recepciones" role="tabpanel" aria-labelledby="pills-recepciones-tab">
                                     <div class="dt-responsive table-responsive">
-                                        <table id="basic-btn1" class="table table-striped table-bordered nowrap">
+                                        <table id="basic-btn1" class="table table-striped table-bordered{% if layout_resumen_asistente_cd_sbh %} asistente-cd-sbh-summary{% else %} nowrap{% endif %}">
+                                            {% if layout_resumen_asistente_cd_sbh %}
+                                            {% include 'home/PLANIFICACION/_pla_listone_asistente_cd_resumen.html' %}
+                                            {% else %}
                                             <thead>
                                                 {% if es_recepcion_terramar %}
                                                 <tr>
@@ -1417,7 +1889,7 @@
                                                 {% for object in recepciones %}
                                                     <tr id="citacion-row-{{ object.0 }}" data-citacion-id="{{ object.0 }}" class="{% if object.37 %}fila-devuelta-guardia{% elif object.34 %}fila-pendiente-envio{% elif object.31 %}citacion-enviada-siguiente{% elif object.28 %}citacion-enviada-siguiente{% elif object.24 %}citacion-enviada-siguiente{% elif object.21 %}citacion-estanque-asignado{% elif object.18 %}citacion-aprobada-asistente{% elif object.15 %}citacion-enviada-asistente{% endif %}{% if object.47.mostrar_alerta_sugerida %} citacion-sugerida-activa citacion-sugerida-pulse{% endif %}">
                                                         <td>
-                                                            <div class="pulse-button-container {% if object.46 and request.user.is_superuser and object.18 %}acciones-sap{% elif object.46 and request.user|es_asistente_cd and not object.24 %}acciones-sap{% elif request.user|es_guardia and object.37 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.34 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.28 %}acciones-enviada{% elif request.user|es_guardia and object.15 %}acciones-enviada{% elif request.user.is_superuser and object.18 %}acciones-enviada{% elif request.user.is_superuser and object.15 %}acciones-enviada{% elif request.user|es_asistente_cd and object.24 and not object.47.es_new_jersey_p3 %}acciones-enviada{% elif request.user|es_asistente_cd and not object.47.es_new_jersey_p3 %}acciones-enviada{% endif %}">
+                                                            <div class="pulse-button-container {% if object.46 and request.user.is_superuser and object.18 %}acciones-sap{% elif object.46 and request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and not object.24 %}acciones-sap{% elif request.user|es_guardia and object.37 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.34 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.28 %}acciones-enviada{% elif request.user|es_guardia and object.15 %}acciones-enviada{% elif request.user.is_superuser and object.18 %}acciones-enviada{% elif request.user.is_superuser and object.15 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.24 and not object.47.es_new_jersey_p3 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and not object.47.es_new_jersey_p3 %}acciones-enviada{% endif %}">
                                                                 {% if object.47.mostrar_alerta_sugerida %}
                                                                     <span class="badge badge-warning citacion-sugerida-row-badge">Citacion sugerida seleccionada</span>
                                                                     <div class="small text-muted">Seleccione esta citacion para asociar el camion.</div>
@@ -1568,7 +2040,7 @@
                                                                         <div>Usuario: {% if object.44 %}{{ object.44 }}{% else %}{{ object.16|default:'No registrado' }}{% endif %}</div>
                                                                         <div>{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}Validar y enviar a Asistente_C_D{% endif %}</div>
                                                                     </div>
-                                                                {% elif request.user|es_asistente_cd and object.24 and not object.47.es_new_jersey_p3 %}
+                                                                {% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.24 and not object.47.es_new_jersey_p3 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openEstanqueCamionModal({{ object.0 }})" title="Ver proceso enviado">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
@@ -1578,7 +2050,7 @@
                                                                         <div>Usuario: {{ object.25|default:'No registrado' }}</div>
                                                                         <div>{% if object.21 %}Estanque: {{ object.21 }}{% endif %}</div>
                                                                     </div>
-                                                                {% elif request.user|es_asistente_cd and not object.47.es_new_jersey_p3 %}
+                                                                {% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and not object.47.es_new_jersey_p3 %}
                                                                     {% if object.46 %}
                                                                     <div class="action-button-group">
                                                                         <button type="button" class="btn btn-outline-primary btn-sm" onclick="openEstanqueCamionModal({{ object.0 }})" title="Ver citación">
@@ -1641,6 +2113,9 @@
                                                                     </a>
                                                                     {% endif %}
                                                                 {% endif %}
+                                                                {% if request.user|puede_archivar_citacion_forzada:planificacion.EP_NID_id %}
+                                                                <a href="{% url 'archivar_citacion_forzada' object.0 %}" class="btn btn-outline-warning btn-sm" title="Archivar citación">Archivar</a>
+                                                                {% endif %}
                                                                 {% if not modo_ingreso_camion %}
                                                                 <button type="button" class="btn btn-warning btn-sm" onclick="openEditModal({{ object.0 }})" title="Editar">
                                                                     <i class="fas fa-edit"></i>
@@ -1674,6 +2149,7 @@
                                                     </tr>
                                                 {% endfor %}
                                             </tbody>
+                                            {% endif %}
                                         </table>
                                     </div>
                                 </div>
@@ -1833,7 +2309,7 @@
                             <div class="col-lg-4 col-md-6">
                                 <div class="form-group">
                                     <label>Tipo operación</label>
-                                    <input type="text" class="form-control" value="{{ planificacion.PL_CTIPOCUPO }}" readonly>
+                                    <input type="text" class="form-control" value="{{ planificacion|tipo_planificacion_visible }}" readonly>
                                 </div>
                             </div>
 
@@ -1944,7 +2420,7 @@
                                     <label>Planta destino</label>
                                     <select class="form-control" id="no_plan_almacen_destino" name="almacen_destino" required>
                                         <option value="">Seleccione planta</option>
-                                        <option value="PROCESA">PROCESA</option>
+                                        <option value="PROSESA">PROSESA</option>
                                         <option value="SBH">SBH</option>
                                         <option value="Trasvasije">Trasvasije</option>
                                     </select>
@@ -2496,7 +2972,7 @@
                         </div>
                         <div class="form-group col-md-4">
                             <label for="edit_codigo">Codigo SAP</label>
-                            <input type="text" class="form-control" id="edit_codigo" name="codigo">
+                            <input type="text" class="form-control" id="edit_codigo" name="codigo" {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}readonly{% endif %}>
                         </div>
                         <div class="form-group col-md-4">
                             <label for="edit_pedido">Pedido SAP</label>
@@ -2518,11 +2994,11 @@
                         </div>
                         <div class="form-group col-md-3">
                             <label for="edit_contrato_sap">Contrato SAP</label>
-                            <input type="text" class="form-control" id="edit_contrato_sap" name="contrato_sap">
+                            <input type="text" class="form-control" id="edit_contrato_sap" name="contrato_sap" {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}readonly{% endif %}>
                         </div>
                         <div class="form-group col-md-3">
                             <label for="edit_codigo_proveedor_sap">Codigo proveedor SAP</label>
-                            <input type="text" class="form-control" id="edit_codigo_proveedor_sap" name="codigo_proveedor_sap">
+                            <input type="text" class="form-control" id="edit_codigo_proveedor_sap" name="codigo_proveedor_sap" {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}readonly{% endif %}>
                         </div>
                     </div>
 
@@ -2533,22 +3009,48 @@
                         </div>
                         <div class="form-group col-md-3">
                             <label for="edit_cantidad_disponible">Cantidad disponible</label>
-                            <input type="text" class="form-control" id="edit_cantidad_disponible" name="cantidad_disponible">
+                            <input type="text" class="form-control" id="edit_cantidad_disponible" name="cantidad_disponible" {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}readonly{% endif %}>
                         </div>
                         <div class="form-group col-md-3">
                             <label for="edit_docentry">DocEntry SAP</label>
-                            <input type="text" class="form-control" id="edit_docentry" name="docentry">
+                            <input type="text" class="form-control" id="edit_docentry" name="docentry" {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}readonly{% endif %}>
                         </div>
                     </div>
+
+                    {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}
+                    <div class="form-row">
+                        <div class="form-group col-md-4">
+                            <label for="edit_tipo_origen_recepcion">Tipo recepción</label>
+                            <select class="form-control" id="edit_tipo_origen_recepcion" name="tipo_origen_recepcion">
+                                <option value="">Seleccione</option>
+                                <option value="NACIONAL">Nacional</option>
+                                <option value="IMPORTACION">Importación</option>
+                                <option value="EXTRANJERO">Extranjero</option>
+                            </select>
+                        </div>
+                        <div class="form-group col-md-4"><label for="edit_cda">CDA</label><input type="text" class="form-control" id="edit_cda" name="cda"></div>
+                        <div class="form-group col-md-4"><label for="edit_di">DI</label><input type="text" class="form-control" id="edit_di" name="di"></div>
+                        <div class="form-group col-md-4"><label for="edit_nave_naviera">Nave / Naviera</label><input type="text" class="form-control" id="edit_nave_naviera" name="nave_naviera"></div>
+                        <div class="form-group col-md-4"><label for="edit_booking">Booking</label><input type="text" class="form-control" id="edit_booking" name="booking"></div>
+                        <div class="form-group col-md-4"><label for="edit_contenedor">Contenedor</label><input type="text" class="form-control" id="edit_contenedor" name="contenedor"></div>
+                        <div class="form-group col-md-4"><label for="edit_fecha_produccion">Fecha producción</label><input type="text" class="form-control" id="edit_fecha_produccion" name="fecha_produccion"></div>
+                        <div class="form-group col-md-4"><label for="edit_fecha_vencimiento">Fecha vencimiento</label><input type="text" class="form-control" id="edit_fecha_vencimiento" name="fecha_vencimiento"></div>
+                        <div class="form-group col-md-4"><label for="edit_sui">SUI</label><input type="text" class="form-control" id="edit_sui" name="sui"></div>
+                    </div>
+                    {% endif %}
 
                     <div class="form-row">
                         <div class="form-group col-md-6">
                             <label for="edit_almacen_destino">Planta destino</label>
                             <select class="form-control" id="edit_almacen_destino" name="almacen_destino">
                                 <option value="">Seleccione planta</option>
+                                {% if empresa_id == 2 and tipo_planificacion == 'RECEPCION' %}
+                                {% for codigo, etiqueta in almacenes_edicion_sbh %}<option value="{{ codigo }}">{{ etiqueta }}</option>{% endfor %}
+                                {% else %}
                                 <option value="PROCESA">PROCESA</option>
                                 <option value="SBH">SBH</option>
                                 <option value="Trasvasije">Trasvasije</option>
+                                {% endif %}
                             </select>
                         </div>
                         <div class="form-group col-md-6">
@@ -2648,7 +3150,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <div>
-                    <h5 class="modal-title" id="ModalRevisionAsistenteLabel">Revision de camion</h5>
+                    <h5 class="modal-title" id="ModalRevisionAsistenteLabel">Revisi&oacute;n de cami&oacute;n</h5>
                     <small id="revision_asistente_subtitulo" class="text-muted"></small>
                 </div>
                 <button type="button" class="close" data-dismiss="modal" aria-label="Cerrar">
@@ -2662,9 +3164,9 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-dismiss="modal">Cerrar</button>
                 {% if request.user|es_asistente_recepcion or es_asistente_despacho_ingreso %}
-                <button type="button" class="btn btn-success" id="btn_revision_aprobar" onclick="aprobarRevisionAsistente()">{% if es_asistente_despacho_ingreso %}Enviar a Asistente_C_D{% else %}Aprobar{% endif %}</button>
+                <button type="button" class="btn btn-success" id="btn_revision_aprobar" onclick="aprobarRevisionAsistente()">Aprobar</button>
                 {% endif %}
-                {% if request.user|es_guardia %}
+                {% if request.user|es_guardia or request.user|es_guardia_porteria %}
                 <button type="button" class="btn btn-success" id="btn_revision_guardia_porteria" onclick="enviarRevisionGuardiaPorteria()" style="display:none;">{% if request.user|es_guardia_porteria %}Autorizo ingreso a planta{% else %}Enviar siguiente etapa{% endif %}</button>
                 {% endif %}
             </div>
@@ -2699,6 +3201,15 @@
                         <label for="estanque_operacional">Estanque</label>
                         <select class="form-control" id="estanque_operacional"></select>
                     </div>
+                </div>
+            </div>
+            <div class="revision-section" id="nj_p1_di_section" style="display:none;">
+                <h6>Declaraci&oacute;n de ingreso (DI)</h6>
+                <p class="text-muted small mb-2">Opcional. Si dispone de una DI real, puede registrarla antes de crear el Ingreso SAP.</p>
+                <div class="form-inline">
+                    <label class="sr-only" for="nj_p1_di">Declaraci&oacute;n de ingreso</label>
+                    <input type="text" class="form-control mr-2 mb-2" id="nj_p1_di" maxlength="128" autocomplete="off" placeholder="DI real">
+                    <button type="button" class="btn btn-outline-primary mb-2" id="btn_guardar_di_nj_p1" onclick="guardarDiNewJerseyP1()">Guardar DI</button>
                 </div>
             </div>
             </div>
@@ -2800,7 +3311,7 @@
 <div hidden>{% csrf_token %}</div>
 {% if formulario_etapa0 != 'recepcion_sbh' %}<input type="hidden" id="empresa_id" value="{{ empresa_id }}">{% endif %}
 {% if formulario_etapa0 == 'recepcion_sbh' %}
-{% include "home/PLANIFICACION/_etapa0_recepcion_form.html" with secuencias=secuencias_etapa0_recepcion proveedores_recepcion_sbh=proveedores_etapa0_recepcion es_recepcion_sbh=puede_agregar_citaciones %}
+{% include "home/PLANIFICACION/_etapa0_recepcion_form.html" with secuencias=secuencias_etapa0_recepcion %}
 {% elif formulario_etapa0 == 'transferencia_sbh' %}
 {% include "home/PLANIFICACION/_etapa0_transferencia_form.html" %}
 {% elif formulario_etapa0 == 'despacho_sbh' %}
@@ -2830,7 +3341,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-primary mr-auto" onclick="reabrirModalEtapa0Planificacion()">Agregar otra</button>
                 <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancelar</button>
-                <button type="button" class="btn btn-success" onclick="guardarPlanificacionConCitaciones()">Crear citaciones</button>
+                <button type="button" class="btn btn-success btn-guardar-planificacion" onclick="guardarPlanificacionConCitaciones()">Crear citaciones</button>
             </div>
         </div>
     </div>
@@ -2898,6 +3409,8 @@
     let estanqueCamionAlmacenOriginal = '';
     let estanqueCamionAlmacenOriginalTexto = '';
     let estanqueCamionOriginalPlanificacion = '';
+    let estanqueCamionEsTransferenciaSbh = false;
+    let estanqueCamionPersistido = null;
     let estanqueCamionPuedeEditar = false;
     let estanqueCamionGuardando = false;
     let estanqueCamionConfirmado = false;
@@ -2929,6 +3442,9 @@
     let acdDespachoLotesSap = [];
     let acdDespachoPuedeEditar = false;
     const ESTANQUES_POR_ALMACEN_OPERACIONAL = {{ estanques_por_almacen_json|default:"{}"|safe }};
+    const ESTANQUES_ETAPA0_EDICION_SBH = {{ estanques_etapa0_json|default:"{}"|safe }};
+    let edicionRecepcionSbhActiva = false;
+    let destinoHistoricoEdicionSbh = { almacen: '', estanque: '' };
     const PLANIFICACION_ES_DESPACHO = '{{ planificacion.PL_CTIPOCUPO|default:"" }}'.toUpperCase() === 'DESPACHO';
     const SAP_DESPACHO_MOSTRAR_JSON_TECNICO = {% if request.user.is_superuser %}true{% else %}false{% endif %};
     const CITACION_SUGERIDA_ID = '{{ citacion_sugerida_id|default:""|escapejs }}';
@@ -4196,6 +4712,12 @@
         }
         editSetValue('edit_sap_opor_id', '');
         editSetValue('edit_bl', '');
+        if (edicionRecepcionSbhActiva) {
+            ['contenedor', 'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
+                'sui', 'nave_naviera', 'booking'].forEach(function (campo) {
+                editSetValue('edit_' + campo, '');
+            });
+        }
         editSetValue('edit_cantidad_disponible', '');
         editSetValue('edit_docentry', '');
         editSetValue('edit_contrato_sap', '');
@@ -4239,7 +4761,13 @@
 
         editSetValue('edit_cantidad_disponible', item.openqty !== null && item.openqty !== undefined ? item.openqty : item.cantidad_disponible || '');
         editSetValue('edit_docentry', item.docentry || '');
-        editSetValue('edit_bl', item.contenedor || item.bl || item.bl_contenedor || '');
+        editSetValue('edit_bl', edicionRecepcionSbhActiva ? (item.bl || '') : (item.contenedor || item.bl || item.bl_contenedor || ''));
+        if (edicionRecepcionSbhActiva) {
+            ['contenedor', 'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
+                'sui', 'nave_naviera', 'booking'].forEach(function (campo) {
+                editSetValue('edit_' + campo, item[campo] || '');
+            });
+        }
         editSetValue('edit_contrato_sap', item.contrato_sap || '');
         editSetValue('edit_codigo_proveedor_sap', item.codigo_proveedor_sap || item.cardcode || item.proveedor_codigo || '');
         editSetValue('edit_proveedor_codigo', item.cardcode || item.proveedor_codigo || '');
@@ -4936,6 +5464,8 @@
     $('#editReceptionTerramarForm').on('submit',function(e){e.preventDefault();if(!this.checkValidity()){this.reportValidity();return;}const terramar=$('#ert_transporte_a_cargo').val()==='Terramar';if(terramar&&(!$('#ert_ruta_id').val()||!$('#ert_tarifa_id').val())){Swal.fire('Ruta requerida','Debe seleccionar una ruta válida del transportista.','warning');return;}const id=$('#ert_citation_id').val(),data=$(this).serializeArray().filter(x=>x.name!=='secuencia_id');data.push({name:'secuencia_id',value:$('#ert_secuencia_id').val()});$.post(`/editar-citacion-recepcion-terramar/${id}/`,$.param(data)).done(r=>{$('#editReceptionTerramarModal').modal('hide');Swal.fire('Actualizada',r.message,'success').then(()=>window.location.reload());}).fail(xhr=>Swal.fire('No fue posible actualizar',(xhr.responseJSON&&xhr.responseJSON.error)||'Revise los datos ingresados.','warning'));});
     function openEditModalLegacy(citacionId) {
         $('#updateCitationForm')[0].reset();
+        $('#edit_almacen_destino option[data-historico="1"]').remove();
+        destinoHistoricoEdicionSbh = { almacen: '', estanque: '' };
         $('#citation_id').val(citacionId);
         configurarModalEdicionPorTipo(PLANIFICACION_ES_DESPACHO ? 'DESPACHO' : 'RECEPCION');
         actualizarVisibilidadBlEdicion(PLANIFICACION_ES_DESPACHO ? 'DESPACHO' : '');
@@ -5038,6 +5568,8 @@
                 const detalle = data.detalle_operacional || {};
                 const detalleDespacho = data.detalle_despacho || {};
                 const esDespacho = String(data.tipo_operacion || data.tipo_citacion || '').toUpperCase() === 'DESPACHO';
+                edicionRecepcionSbhActiva = !esDespacho && Number(data.empresa_id) === 2;
+                $('#edit_tipo_operacion').prop('disabled', edicionRecepcionSbhActiva);
                 configurarModalEdicionPorTipo(esDespacho ? 'DESPACHO' : 'RECEPCION');
                 const esDespachoSbh = esDespacho && Number(data.empresa_id) === 2;
                 $('#edit_despacho_fecha_llegada_destino_group').toggleClass('d-none', !esDespachoSbh);
@@ -5087,6 +5619,17 @@
                 $('#edit_codigo').val(detalle.codigo || '');
                 $('#edit_insumo_nombre').val(detalle.insumo || '');
                 $('#edit_bl').val(detalle.bl || '');
+                if (edicionRecepcionSbhActiva) {
+                    $('#edit_tipo_origen_recepcion').val(detalle.tipo_origen_recepcion || '');
+                    $('#edit_tipo_origen_recepcion option[value="EXTRANJERO"]')
+                        .prop('disabled', !data.tipo_recepcion_permite_extranjero);
+                    $('#edit_tipo_origen_recepcion option[value="IMPORTACION"]')
+                        .prop('disabled', !!data.tipo_recepcion_permite_extranjero);
+                    ['contenedor', 'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
+                        'sui', 'nave_naviera', 'booking'].forEach(function (campo) {
+                        $('#edit_' + campo).val(detalle[campo] || '');
+                    });
+                }
                 $('#edit_cantidad_disponible').val(detalle.cantidad_disponible || '');
                 $('#edit_docentry').val(detalle.docentry || '');
                 $('#edit_sap_opor_id').val(detalle.sap_opor_id || detalle.docentry || '');
@@ -5095,8 +5638,27 @@
                 $('#edit_codigo_proveedor_sap').val(detalle.codigo_proveedor_sap || detalle.proveedor_codigo || '');
                 $('#edit_proveedor_value').val(detalle.codigo_proveedor_sap || detalle.proveedor_codigo || '');
                 $('#edit_proveedor_nombre').val(detalle.proveedor_sap || '');
+                if (edicionRecepcionSbhActiva) {
+                    destinoHistoricoEdicionSbh = {
+                        almacen: detalle.almacen_destino || '',
+                        estanque: detalle.estanque_destino || ''
+                    };
+                    if (destinoHistoricoEdicionSbh.almacen
+                        && !$('#edit_almacen_destino option').filter(function () {
+                            return this.value === destinoHistoricoEdicionSbh.almacen;
+                        }).length) {
+                        $('#edit_almacen_destino').append(
+                            $(new Option(destinoHistoricoEdicionSbh.almacen, destinoHistoricoEdicionSbh.almacen))
+                                .attr('data-historico', '1')
+                        );
+                    }
+                }
                 $('#edit_almacen_destino').val(detalle.almacen_destino || '');
-                poblarEstanqueDestinoPorAlmacen('#edit_almacen_destino', '#edit_estanque_destino');
+                if (edicionRecepcionSbhActiva) {
+                    poblarEstanqueDestinoEdicionSbh();
+                } else {
+                    poblarEstanqueDestinoPorAlmacen('#edit_almacen_destino', '#edit_estanque_destino');
+                }
                 $('#edit_estanque_destino').val(detalle.estanque_destino || '');
                 editCargarProductosSap(detalle.codigo || '', detalle.insumo || '');
                 editSetPedidoOptions([], detalle.pedido || '');
@@ -5309,6 +5871,7 @@
         $.ajax({
             url: `/pla-citacion-resumen/${citacionId}/`,
             type: 'GET',
+            data: { _empresa_id: empresaIdActiva() },
             success: function (response) {
                 if (!response.success) {
                     $('#citationSummaryContent').empty();
@@ -5402,6 +5965,41 @@
         `;
     }
 
+    function renderRevisionGuardiaResumen(data) {
+        const resumen = data || {};
+        const sinInformacion = 'Sin información';
+        const valor = function (campo) {
+            const texto = normalizarTexto(resumen[campo]);
+            return texto || sinInformacion;
+        };
+        const campos = [
+            ['Nombre conductor', 'nombre_conductor'],
+            ['RUT conductor', 'rut_conductor'],
+            ['Teléfono', 'telefono_conductor'],
+            ['Empresa transporte', 'empresa_transporte'],
+            ['Patente', 'patente'],
+            ['Insumo / Producto', 'producto']
+        ];
+        return `
+            <section class="revision-guardia-resumen" aria-label="Resumen operativo del camión">
+                <div class="revision-guardia-encabezado">
+                    <h6 class="revision-guardia-citacion">Citación #${escapeHtml(valor('citacion'))}</h6>
+                    <span class="revision-guardia-tipo">${escapeHtml(valor('tipo'))}</span>
+                </div>
+                <div class="revision-guardia-grid">
+                    ${campos.map(function ([etiqueta, campo]) {
+                        return `
+                            <div class="revision-guardia-dato">
+                                <span class="revision-guardia-label">${escapeHtml(etiqueta)}</span>
+                                <div class="revision-guardia-valor">${escapeHtml(valor(campo))}</div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            </section>
+        `;
+    }
+
     function renderRevisionDocuments(documentos, mostrarVacio) {
         const items = documentos || [];
         if (!items.length) {
@@ -5423,8 +6021,11 @@
         `;
     }
 
-    function renderRevisionConfirmacionDatos() {
-        return `<div class="revision-section" id="revision_confirmacion_datos_section"><div class="custom-control custom-checkbox"><input type="checkbox" class="custom-control-input" name="datos_validados" id="revisionDatosValidados" value="true"><label class="custom-control-label" for="revisionDatosValidados">He validado que los datos son correctos.</label></div></div>`;
+    function renderRevisionConfirmacionDatos(data) {
+        const texto = data && data.es_recepcion_transferencia_sbh
+            ? 'He revisado los documentos y confirmo que los datos de recepción son correctos.'
+            : 'He validado que los datos son correctos.';
+        return `<div class="revision-section" id="revision_confirmacion_datos_section"><div class="custom-control custom-checkbox"><input type="checkbox" class="custom-control-input" name="datos_validados" id="revisionDatosValidados" value="true"><label class="custom-control-label" for="revisionDatosValidados">${texto}</label></div></div>`;
     }
     function renderRevisionRutaTransportistaCampo(options, message) {
         const rutas = options || [];
@@ -5498,8 +6099,12 @@
         const pesoTexto = normalizarTexto($('#revision_peso_informado_guia').val());
         const pesoNumero = Number(String(pesoTexto).replace(',', '.'));
         const pesoPendiente = revisionRequierePesoInformadoGuia && (!pesoTexto || !Number.isFinite(pesoNumero) || pesoNumero <= 0);
+        const pesosMovimientosPendientes = $('.revision-transferencia-peso').toArray().some(function (input) {
+            const numero = Number(String($(input).val()).replace(',', '.'));
+            return !Number.isFinite(numero) || numero <= 0;
+        });
         const contenedorPendiente = revisionRequiereContenedorNewJerseyConCalidad && !normalizarTexto($('#revision_lote_contenedor').val());
-        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || contenedorPendiente || !confirmado);
+        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || pesosMovimientosPendientes || contenedorPendiente || !confirmado);
     }
 
     function actualizarEstadoRutaRevision(mensaje) {
@@ -5659,11 +6264,15 @@
 
  function renderRevisionDatosAsistente(data, editable) {
         const valores = data || {};
+        const modalidadTransporte = String(valores.transporte_a_cargo || '').trim().toUpperCase();
+        const modalidadTransporteDisplay = modalidadTransporte === 'TERRAMAR'
+            ? 'Terramar'
+            : (modalidadTransporte === 'CLIENTE' ? 'Cliente' : 'No informado / Requiere regularización');
         const esRecepcionSbh = !!valores.es_recepcion_sbh;
         const tipoRecepcion = String(valores.tipo_recepcion || '').toUpperCase();
         const esImportacion = ['IMPORTACION', 'EXTRANJERO'].includes(tipoRecepcion);
         const resumenAsistente = {
-            'Transporte a cargo de': valores.transporte_a_cargo === 'CLIENTE' ? 'Cliente' : 'Terramar',
+            'Transporte a cargo de': modalidadTransporteDisplay,
             'Empresa transporte': valores.transportista,
             'Nombre conductor': valores.conductor,
             'RUT conductor': valores.rut_conductor,
@@ -5735,7 +6344,7 @@
                     ${editable ? '<button type="button" class="btn btn-outline-primary btn-sm" id="btn_revision_cancelar_datos">Cancelar</button><button type="button" class="btn btn-primary btn-sm ml-2" id="btn_revision_guardar_datos">Guardar cambios</button>' : ''}
                 </div>
                 <div class="row">
-                    <div class="form-group col-md-6"><label for="revision_transporte_a_cargo">Transporte a cargo de</label><select class="form-control" id="revision_transporte_a_cargo" ${disabled}><option value="TERRAMAR" ${valores.transporte_a_cargo === 'TERRAMAR' ? 'selected' : ''}>Terramar</option><option value="CLIENTE" ${valores.transporte_a_cargo === 'CLIENTE' ? 'selected' : ''}>Cliente</option></select></div>
+                    <div class="form-group col-md-6"><label for="revision_transporte_a_cargo">Transporte a cargo de</label><select class="form-control" id="revision_transporte_a_cargo" required ${disabled}><option value="" ${!['TERRAMAR', 'CLIENTE'].includes(modalidadTransporte) ? 'selected' : ''}>Seleccione...</option><option value="TERRAMAR" ${modalidadTransporte === 'TERRAMAR' ? 'selected' : ''}>Terramar</option><option value="CLIENTE" ${modalidadTransporte === 'CLIENTE' ? 'selected' : ''}>Cliente</option></select></div>
                     ${camposDocumentales}
                     ${valores.es_sbh ? renderCamposTransporteRevision(valores, opcionesPaisTelefono) : `${input('revision_transportista', 'Empresa transporte', valores.transportista)}${input('revision_conductor', 'Nombre conductor', valores.conductor)}${input('revision_rut_conductor', 'RUT conductor', valores.rut_conductor)}<div class="form-group col-md-4"><label for="revision_telefono_codigo_pais">Codigo de pais</label><select class="form-control" id="revision_telefono_codigo_pais">${opcionesPaisTelefono}</select></div>${input('revision_telefono_conductor', 'Tel\u00e9fono conductor', valores.telefono_conductor)}`}
                     ${input('revision_patente', 'Patente', valores.patente, readonly + ' style="text-transform:uppercase"', 'revision-campo-patente')}
@@ -5981,6 +6590,14 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         const campos = data.campos_validacion || {};
         const rutas = (data.rutas_transportista && data.rutas_transportista.options) || [];
         const rutaMensaje = data.rutas_transportista ? data.rutas_transportista.message : '';
+        const movimientos = data.transferencia_movimientos_revision || [];
+        const pesosPorMovimiento = movimientos.length > 1 ? movimientos.map(function (m) {
+            return `<div class="form-group col-md-6">
+                <label>${escapeHtml(m.item_code)} — ${escapeHtml(m.insumo)} / ${escapeHtml(m.origen)}: peso de guía (kg) *</label>
+                <input class="form-control revision-transferencia-peso" type="text" inputmode="decimal"
+                    data-movimiento-id="${escapeHtml(m.id)}" value="${escapeHtml(m.peso_kg || '')}" required>
+            </div>`;
+        }).join('') : '';
         return `
             <div class="revision-section">
                 <h6>Validación Asistente Recepción</h6>
@@ -5998,9 +6615,10 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                     ${data.requiere_peso_informado_guia ? `
                     <div class="form-group col-md-6">
                         <label for="revision_peso_informado_guia">${data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)'} <span class="text-danger">*</span></label>
-                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" value="${escapeHtml(data.peso_informado_guia || '')}" required>
+                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" value="${escapeHtml(data.peso_informado_guia || '')}" ${movimientos.length > 1 ? 'readonly' : ''} required>
                     </div>
                     ` : ''}
+                    ${pesosPorMovimiento}
                     ${data.requiere_ruta_transportista ? renderRevisionRutaTransportistaCampo(rutas, rutaMensaje) : ''}
                 </div>
             </div>
@@ -6021,6 +6639,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         revisionAprobadoAsistente = false;
         revisionPuedeEditar = false;
         revisionRutasTransportista = [];
+        $('#ModalRevisionAsistente').removeClass('revision-guardia-resumida');
         $('#revision_asistente_subtitulo').text(`Citación #${citacionId}`);
         $('#revision_asistente_alert').hide().text('');
         $('#revision_asistente_contenido').html('<div class="text-center p-3">Cargando...</div>');
@@ -6039,7 +6658,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 }
 
                 const puedeEditarRevision = !!response.puede_editar_revision_asistente;
-                $('#btn_revision_aprobar').text(response.es_prosesa_piso_2 ? 'ENVIAR CAMIÓN A INGRESO DE PLANTA' : 'Aprobar');
+                $('#btn_revision_aprobar').text(
+                    response.es_prosesa_piso_2
+                        ? 'ENVIAR CAMIÓN A INGRESO DE PLANTA'
+                        : (response.accion_revision_display || 'Aprobar')
+                );
                 revisionPaisesTelefono = (response.datos_edicion_asistente && response.datos_edicion_asistente.paises_telefono) || [];
                 revisionEsSbh = !!(response.datos_edicion_asistente && response.datos_edicion_asistente.es_sbh);
                 revisionPuedeEditar = puedeEditarRevision;
@@ -6052,27 +6675,44 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 revisionRequiereContenedorNewJerseyConCalidad = !!response.requiere_contenedor_new_jersey_con_calidad;
                 revisionRutaGuardada = !!response.ruta_transportista_guardada;
                 const esDespachoRevision = String(response.tipo_citacion || '').toUpperCase() === 'DESPACHO';
-                const html = [
-                    renderRevisionSection('Datos planificación', response.planificacion),
-                    renderRevisionSection('Datos citación', response.citacion),
-                    esDespachoRevision ? renderRevisionSection('Datos del despacho', response.datos_despacho) : '',
-                    revisionRequiereTiposDocumentoDespacho ? renderRevisionDatosDocumentoDespacho(response.datos_documento_despacho, puedeEditarRevision) : '',
-                    esDespachoRevision ? renderRevisionSection('Datos SAP', response.datos_sap) : '',
-                    renderRevisionDatosAsistente(
-                        response.datos_edicion_asistente || {},
-                        puedeEditarRevision
-                    ),
-                    esDespachoRevision ? '' : renderRevisionSection('Datos operacionales', response.datos_operacionales),
-                    response.es_flujo_terramar ? renderRevisionSection('Ruta del transportista', { Ruta: (response.ruta_transportista || {}).Ruta || '' }) : '',
-                    response.es_prosesa_piso_2 ? '' : renderRevisionSection('Asistente C_D', response.asistente_cd),
-                    renderRevisionSection('Guardia Portería', response.guardia_porteria),
-                    renderRevisionDocuments(response.documentos, !!response.es_flujo_terramar),
-                    response.requiere_confirmacion_datos ? renderRevisionConfirmacionDatos() : '',
-                    response.mostrar_validacion_asistente_recepcion && puedeEditarRevision ? renderRevisionValidacion(response, esDespachoRevision) : '',
-                    response.mostrar_validacion_asistente_recepcion ? renderRevisionSection('Validación Asistente Recepción', response.validacion_asistente) : ''
-                ].join('');
+                const esVistaGuardia = !!response.vista_resumida_guardia;
+                const html = esVistaGuardia
+                    ? renderRevisionGuardiaResumen(response.resumen_guardia)
+                    : [
+                        renderRevisionSection('Datos planificación', response.planificacion),
+                        renderRevisionSection('Datos citación', response.citacion),
+                        esDespachoRevision ? renderRevisionSection('Datos del despacho', response.datos_despacho) : '',
+                        revisionRequiereTiposDocumentoDespacho ? renderRevisionDatosDocumentoDespacho(response.datos_documento_despacho, puedeEditarRevision) : '',
+                        esDespachoRevision ? renderRevisionSection('Datos SAP', response.datos_sap) : '',
+                        renderRevisionDatosAsistente(
+                            response.datos_edicion_asistente || {},
+                            puedeEditarRevision
+                        ),
+                        esDespachoRevision ? '' : renderRevisionSection('Datos operacionales', response.datos_operacionales),
+                        response.es_flujo_terramar ? renderRevisionSection('Ruta del transportista', { Ruta: (response.ruta_transportista || {}).Ruta || '' }) : '',
+                        response.es_despacho_terramar_bodega_externa ? renderRevisionSection('Flujo de responsables', response.responsables_revision) : '',
+                        response.mostrar_responsable_preoperacional
+                            ? renderRevisionSection(
+                                response.responsable_preoperacional_label || 'Responsable preoperacional',
+                                response.responsable_preoperacional || {}
+                            )
+                            : '',
+                        response.mostrar_guardia_porteria ? renderRevisionSection('Guardia Portería', response.guardia_porteria) : '',
+                        renderRevisionDocuments(response.documentos, !!response.es_flujo_terramar),
+                        response.requiere_confirmacion_datos ? renderRevisionConfirmacionDatos(response) : '',
+                        response.mostrar_validacion_asistente_recepcion && puedeEditarRevision ? renderRevisionValidacion(response, esDespachoRevision) : '',
+                        response.mostrar_validacion_asistente_recepcion ? renderRevisionSection('Validación Asistente Recepción', response.validacion_asistente) : ''
+                    ].join('');
 
-                $('#revision_asistente_contenido').html(html || '<div class="text-muted">Sin información registrada.</div>');                inicializarSelectoresRevisionIngreso();
+                $('#ModalRevisionAsistente').toggleClass('revision-guardia-resumida', esVistaGuardia);
+                if (esVistaGuardia) {
+                    $('#revision_asistente_subtitulo').text('Identificación operativa');
+                }
+
+                $('#revision_asistente_contenido').html(html || '<div class="text-muted">Sin información registrada.</div>');
+                if (!esVistaGuardia) {
+                    inicializarSelectoresRevisionIngreso();
+                }
 
                 if (puedeEditarRevision && revisionRequiereRutaTransportista) {
                     cargarRutasTransportistaRevision(
@@ -6084,7 +6724,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 actualizarEstadoAprobacionRevision();
 
                 if (response.aprobado_asistente) {
-                    $('#revision_asistente_alert').show().text('Esta citación ya fue aprobada por Asistente Recepción.');
+                    $('#revision_asistente_alert').show().text(`Esta citación ya fue aprobada por ${response.responsable_aprobacion || 'Asistente Recepción'}.`);
                 }
 
                 if (response.guardia_puede_enviar_porteria || response.guardia_porteria_puede_autorizar) {
@@ -6106,6 +6746,15 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
 
     $(document).on('change', '#revisionDatosValidados', actualizarEstadoAprobacionRevision);
     $(document).on('input change', '#revision_peso_informado_guia, #revision_lote_contenedor', actualizarEstadoAprobacionRevision);
+    $(document).on('input change', '.revision-transferencia-peso', function () {
+        let total = 0;
+        $('.revision-transferencia-peso').each(function () {
+            const peso = Number(String($(this).val()).replace(',', '.'));
+            if (Number.isFinite(peso) && peso > 0) total += peso;
+        });
+        $('#revision_peso_informado_guia').val(Number(total.toFixed(8)));
+        actualizarEstadoAprobacionRevision();
+    });
     $(document).on('change', '#revision_tipo_despacho, #revision_tipo_traslado', function () {
         $('#revision_documento_despacho_estado').removeClass('text-success text-danger').text('Cambios pendientes de guardar.');
     });
@@ -6154,6 +6803,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         };
         if ($('#revision_bl').length) {
             dataAprobacion.bl = $('#revision_bl').val();
+        }
+        if ($('.revision-transferencia-peso').length) {
+            dataAprobacion.pesos_movimientos = JSON.stringify($('.revision-transferencia-peso').map(function () {
+                return {id: $(this).attr('data-movimiento-id'), peso_kg: $(this).val()};
+            }).get());
         }
         $.ajax({
             url: `/pla-citacion-aprobar-asistente/${revisionAsistenteCitacionId}/`,
@@ -7075,6 +7729,22 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         }
     }
 
+    function poblarEstanqueDestinoEdicionSbh() {
+        const almacen = $('#edit_almacen_destino').val() || '';
+        const estanque = $('#edit_estanque_destino');
+        const opciones = (ESTANQUES_ETAPA0_EDICION_SBH[almacen] || []).slice();
+        if (almacen === destinoHistoricoEdicionSbh.almacen
+            && destinoHistoricoEdicionSbh.estanque
+            && !opciones.includes(destinoHistoricoEdicionSbh.estanque)) {
+            opciones.push(destinoHistoricoEdicionSbh.estanque);
+        }
+        estanque.empty().append(new Option('Seleccione estanque', ''));
+        opciones.forEach(function (codigo) {
+            estanque.append(new Option(codigo, codigo));
+        });
+        estanque.prop('disabled', !almacen);
+    }
+
     function renderOpcionesAlmacenRecepcion(opciones, seleccionado) {
         const items = opciones || [];
         if (!items.length) {
@@ -7134,9 +7804,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 </select>
             </div>
             <div class="form-group">
-                <label for="estanque_operacional">Estanque <span class="text-danger">*</span></label>
+                <label for="estanque_operacional">${esProsesaPiso1 ? 'Destino preliminar' : 'Estanque'} <span class="text-danger">*</span></label>
                 <select class="form-control" id="estanque_operacional" ${disabled}></select>
-                <button type="button" class="btn btn-outline-secondary btn-sm mt-2" id="btn_editar_estanque_planificacion" onclick="editarEstanquePlanificacionSbh()" ${disabled} ${estanquePlanificadoSbh ? '' : 'style="display:none;"'}>EDITAR ESTANQUE</button>
+                <small id="estanque_estado_persistido" class="form-text text-muted"></small>
+                ${datos.es_recepcion_sbh ? '<div id="estanque_advertencia_ocupacion" class="alert alert-warning mt-2 mb-0" role="status" style="display:none;"></div>' : ''}
+                ${esProsesaPiso1 ? '<small class="form-text text-muted">PROSESA A PISO: el estanque final se define en Piso 2.</small>' : ''}
+                <button type="button" class="btn btn-outline-secondary btn-sm mt-2" id="btn_editar_estanque_planificacion" onclick="editarEstanquePlanificacionSbh()" ${disabled} ${estanquePlanificadoSbh && !esProsesaPiso1 ? '' : 'style="display:none;"'}>EDITAR ESTANQUE</button>
             </div>
             ${esProsesaPiso1 || esNewJerseyP1 ? `
             <div class="form-group">
@@ -7162,7 +7835,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 <input type="text" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(datos.peso_informado_guia || '')}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
                 <small class="form-text text-muted">${ayudaCantidad}</small>
             </div>
-            <div class="form-group">
+            ${datos.es_recepcion_sbh ? '' : `<div class="form-group">
                 <button type="button" class="btn btn-outline-primary btn-sm" id="btn_acd_ver_documentos">
                     <i class="fas fa-folder-open mr-1"></i> Ver documentos adjuntos
                 </button>
@@ -7170,7 +7843,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 <div id="acd_documentos_adjuntos" class="mt-3" style="display:none;">
                     ${documentosHtml || '<div class="alert alert-light border mb-0">No hay documentos adjuntos disponibles.</div>'}
                 </div>
-            </div>
+            </div>`}
             <div class="custom-control custom-checkbox mb-0">
                 <input type="checkbox" class="custom-control-input" id="recepcion_documentos_revisados" ${confirmada ? 'checked disabled' : disabled}>
                 <label class="custom-control-label" for="recepcion_documentos_revisados">He revisado los documentos y confirmo que los datos de recepcion son correctos.</label>
@@ -7251,12 +7924,14 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     $('#estanque_operacional').prop('disabled', false);
                 }
                 actualizarEstadoGuardarRecepcion();
+                actualizarContinuacionEstanqueRecepcion();
             },
             error: function (xhr) {
                 const message = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : 'No fue posible cargar estanques.';
                 $('#estanque_operacional').empty().append('<option value="">Seleccione estanque</option>').prop('disabled', true);
                 $('#estanque_camion_bloqueo').show().text(message);
                 actualizarEstadoGuardarRecepcion();
+                actualizarContinuacionEstanqueRecepcion();
             }
         });
     }
@@ -7340,7 +8015,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         const requestJson = respuesta.request_json || estado.request_json || ((respuesta.preview || {}).payload) || {};
         const source = ((respuesta.preview || {}).source_data) || {};
         const esIngresoSap = !!(estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1);
-        const line = (requestJson.DocumentLines || [])[0] || {};
+        const line = (requestJson.StockTransferLines || requestJson.DocumentLines || [])[0] || {};
         const creado = !!estado.sent || !!(respuesta.success && (responseJson.DocEntry || responseJson.docentry));
         const docEntry = estado.docentry || responseJson.DocEntry || responseJson.docentry || '';
         const docNum = estado.docnum || responseJson.DocNum || responseJson.docnum || '';
@@ -7430,13 +8105,55 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         `;
     }
 
+    function actualizarAdvertenciaOcupacionRecepcion(advertencia) {
+        if (!estanqueCamionPersistido) return;
+        const opcion = $('#estanque_operacional option:selected');
+        const estanque = normalizarTexto($('#estanque_operacional').val());
+        let mensaje = '';
+        if (advertencia && advertencia.estanque === estanque && advertencia.mensaje) {
+            mensaje = advertencia.mensaje;
+        } else if (opcion.attr('data-ocupado') === 'true') {
+            mensaje = 'Advertencia: este estanque está actualmente asociado/reservado por la citación #'
+                + opcion.attr('data-citacion-ocupante')
+                + '. Puede continuar bajo responsabilidad operacional.';
+        }
+        $('#estanque_advertencia_ocupacion').text(mensaje).toggle(!!mensaje);
+    }
+
+    function coincideEstanqueRecepcionPersistido() {
+        if (!estanqueCamionPersistido || !estanqueCamionPersistido.valido) return false;
+        const almacen = normalizarTexto($('#estanque_almacen_selector').is(':visible')
+            ? $('#estanque_almacen_selector').val() : estanqueCamionAlmacenOriginal);
+        return normalizarTexto($('#estanque_operacional').val()) === estanqueCamionPersistido.estanque
+            && almacen === estanqueCamionPersistido.almacen;
+    }
+
+    function actualizarContinuacionEstanqueRecepcion() {
+        if (!estanqueCamionPersistido) return;
+        actualizarEstadoSapRecepcionDraft(estanqueCamionPersistido.draft, true,
+            estanqueCamionPuedeEditar, estanqueCamionPersistido.resultado);
+    }
+
     function actualizarEstadoSapRecepcionDraft(draft, estanqueGuardado, puedeEditar, resultado) {
+        if (estanqueCamionPersistido) {
+            estanqueCamionPersistido.draft = draft;
+            estanqueCamionPersistido.resultado = resultado;
+            const coincide = coincideEstanqueRecepcionPersistido();
+            const pesoActual = normalizarTexto($('#recepcion_peso_informado').val()).replace(',', '.');
+            estanqueGuardado = coincide && $('#recepcion_documentos_revisados').is(':checked')
+                && Number(pesoActual) === Number(estanqueCamionPersistido.peso);
+            $('#estanque_estado_persistido').text(coincide
+                ? 'Estanque confirmado desde planificación.'
+                : (estanqueCamionPersistido.error || 'Destino modificado. Guarde el estanque antes de continuar.'));
+            actualizarAdvertenciaOcupacionRecepcion((resultado || {}).advertencia_reserva_estanque);
+        }
         const estado = draft || {};
         const respuesta = resultado || {};
         const source = ((respuesta.preview || {}).source_data) || {};
         const creado = !!estado.sent;
         const pesoGuardado = !!normalizarTexto(
             respuesta.peso_informado_guia
+            || (estanqueCamionPersistido && estanqueCamionPersistido.peso)
             || estado.quantity
             || source.peso_informado_guia
             || ''
@@ -7789,6 +8506,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         estanqueCamionAlmacenOriginal = '';
         estanqueCamionAlmacenOriginalTexto = '';
         estanqueCamionOriginalPlanificacion = '';
+        estanqueCamionEsTransferenciaSbh = false;
+        estanqueCamionPersistido = null;
         estanqueCamionPuedeEditar = false;
         estanqueCamionGuardando = false;
         estanqueCamionConfirmado = false;
@@ -7811,6 +8530,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         $('#btn_generar_lote_sap_new_jersey_p1').hide().prop('disabled', true).text('Generar lote SAP');
         $('#btn_preview_borrador_sap_recepcion').hide().prop('disabled', true).text('Previsualizar Borrador SAP');
         $('#sap_recepcion_draft_panel').empty().hide();
+        $('#nj_p1_di_section').hide();
+        $('#nj_p1_di').val('');
         $('#btn_guardar_estanque, #btn_enviar_estanque').prop('disabled', true);
         $('#ModalEstanqueCamion').modal('show');
 
@@ -7828,10 +8549,27 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 revisionPaisesTelefono = (response.datos_edicion_asistente && response.datos_edicion_asistente.paises_telefono) || [];
                 revisionEsSbh = !!(response.datos_edicion_asistente && response.datos_edicion_asistente.es_sbh);
                 const puedeEditar = !!response.puede_editar && !response.enviado_siguiente;
+                const diActual = normalizarTexto(response.di_ingreso_sap);
+                const diInformada = ['-', 'none', 'null', 'sin información', 'sin informacion'].includes(diActual.toLowerCase()) ? '' : diActual;
+                const estadoIngresoNj = response.sap_recepcion_draft || {};
+                const puedeGuardarDi = puedeEditar && !estadoIngresoNj.sent && !estadoIngresoNj.outcome_unknown;
+                $('#nj_p1_di_section').toggle(!!response.di_new_jersey_importacion && !response.enviado_siguiente && !estadoIngresoNj.sent);
+                $('#nj_p1_di').val(diInformada).prop('readonly', !puedeGuardarDi);
+                $('#btn_guardar_di_nj_p1').prop('disabled', !puedeGuardarDi);
+                response.di_ingreso_sap = diInformada;
                 estanqueCamionPuedeEditar = puedeEditar;
                 estanqueCamionAlmacenOriginal = response.almacen_codigo || '';
                 estanqueCamionAlmacenOriginalTexto = response.almacen || estanqueCamionAlmacenOriginal;
                 estanqueCamionOriginalPlanificacion = response.es_recepcion_sbh ? (response.estanque_destino || '') : '';
+                estanqueCamionEsTransferenciaSbh = !!response.es_recepcion_transferencia_sbh;
+                estanqueCamionPersistido = response.es_recepcion_sbh ? {
+                    estanque: normalizarTexto(response.estanque_destino),
+                    almacen: normalizarTexto(response.almacen_codigo),
+                    peso: normalizarTexto(response.peso_informado_guia).replace(',', '.'),
+                    valido: !!response.estanque_persistido_valido,
+                    error: response.estanque_persistido_error || '',
+                    draft: response.sap_recepcion_draft || {}, resultado: response
+                } : null;
                 estanqueCamionEsRecepcionEstanqueSbh = !!response.es_flujo_recepcion_estanque_sbh;
                 estanqueCamionEsDespachoSbh = !!response.es_despacho_sbh;
                 estanqueCamionEsRecepcionProsesaCamion = !!response.es_recepcion_prosesa_descarga_camion;
@@ -7847,12 +8585,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 const previewProsesaCamionHabilitado = !!response.sap_recepcion_preview_enabled && !!response.es_recepcion_prosesa_descarga_camion;
                 const previewProsesaPiso1Habilitado = !!response.sap_recepcion_preview_enabled && !!response.es_recepcion_prosesa_contenedor_piso_1;
                 const previewNewJerseyP1Habilitado = !!response.sap_recepcion_preview_enabled && estanqueCamionEsRecepcionNewJerseyP1;
-                estanqueCamionPreviewRecepcionHabilitado = previewProsesaCamionHabilitado || previewProsesaPiso1Habilitado || previewNewJerseyP1Habilitado;
+                estanqueCamionPreviewRecepcionHabilitado = (estanqueCamionEsTransferenciaSbh && !response.transferencia_sbh_v2) || previewProsesaCamionHabilitado || previewProsesaPiso1Habilitado || previewNewJerseyP1Habilitado;
                 estanqueCamionPesoInformadoGuardado = !!normalizarTexto(response.peso_informado_guia);
                 $('#btn_preview_borrador_sap_recepcion')
                     .toggle(estanqueCamionPreviewRecepcionHabilitado)
                     .prop('disabled', false)
-                    .text((estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1) ? 'Previsualizar Ingreso SAP' : 'Previsualizar Borrador SAP');
+                    .text(estanqueCamionEsTransferenciaSbh ? 'PREVISUALIZAR JSON SAP' : ((estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1) ? 'Previsualizar Ingreso SAP' : 'Previsualizar Borrador SAP'));
                 estanqueCamionConfirmado = estanqueCamionEsRecepcionEstanqueSbh && !!response.estanque_confirmado;
                 const tipoCitacion = String(response.tipo_citacion || '').toUpperCase();
                 const esDespacho = tipoCitacion === 'DESPACHO';
@@ -7871,7 +8609,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                         !!response.puede_editar_datos_camion
                     ),
                     renderRevisionSection('Aprobación Asistente Recepción', response.aprobacion),
-                    renderRevisionDocuments(response.documentos)
+                    renderRevisionDocuments(response.documentos, !!response.es_recepcion_sbh)
                 ].join('');
 
                 $('#estanque_camion_contenido').html(html || '<div class="text-muted">Sin información registrada.</div>');                inicializarSelectoresRevisionIngreso();
@@ -8012,7 +8750,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
 
                 if (response.es_recepcion_sbh && estanqueCamionOriginalPlanificacion && puedeEditar) {
                     $('#estanque_operacional').prop('disabled', true);
-                    $('#btn_editar_estanque_planificacion').show();
+                    if (!estanqueCamionEsRecepcionProsesaPiso1) $('#btn_editar_estanque_planificacion').show();
                     actualizarEstadoGuardarRecepcion();
                 }
 
@@ -8351,6 +9089,14 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             draft_boundary: preview.draft_boundary || {}
         } : (preview.payload || {});
         const jsonPayload = JSON.stringify(detallePreview, null, 2);
+        const datosTransferencia = preview.flow === 'RECEPCION_TRANSFERENCIA_SBH'
+            ? '<p><strong>Endpoint objetivo:</strong> ' + escapeHtml(preview.endpoint || '') + '</p>'
+                + '<strong>Datos resueltos (proveedor/pedido: no aplican al traslado)</strong>'
+                + '<pre class="bg-light p-2" style="max-height:240px;overflow:auto;">'
+                + escapeHtml(JSON.stringify(preview.source_data || {}, null, 2)) + '</pre>'
+                + '<strong>Diagnóstico de campos y fuentes</strong><pre class="bg-light p-2">'
+                + escapeHtml(JSON.stringify(preview.diagnostics || [], null, 2)) + '</pre>'
+            : '';
         const icono = errores.length ? 'warning' : 'info';
         Swal.fire({
             icon: icono,
@@ -8363,6 +9109,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             html:
                 '<div class="text-left">' +
                     '<p><strong>Esta accion no crea ni modifica documentos en SAP.</strong></p>' +
+                    datosTransferencia +
                     '<div class="row">' +
                         '<div class="col-md-4"><strong>Validaciones</strong><ul>' + lista(validaciones, 'Sin validaciones.') + '</ul></div>' +
                         '<div class="col-md-4"><strong>Warnings</strong><ul>' + lista(warnings, 'Sin warnings.') + '</ul></div>' +
@@ -8512,15 +9259,39 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             },
             complete: function () {
                 boton.prop('disabled', false).text(
-                    (estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1)
+                    estanqueCamionEsTransferenciaSbh ? 'PREVISUALIZAR JSON SAP' : (estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1)
                         ? 'Previsualizar Ingreso SAP'
                         : 'Previsualizar Borrador SAP'
                 );
             }
         });
     }
+    function guardarDiNewJerseyP1() {
+        if (!estanqueCamionCitacionId || !estanqueCamionEsRecepcionNewJerseyP1 || !estanqueCamionPuedeEditar) return;
+        const di = normalizarTexto($('#nj_p1_di').val());
+        const boton = $('#btn_guardar_di_nj_p1');
+        boton.prop('disabled', true).text('Guardando...');
+        $.ajax({
+            url: '/pla-citacion-estanque/' + estanqueCamionCitacionId + '/',
+            type: 'POST',
+            headers: {'X-CSRFToken': '{{ csrf_token }}'},
+            data: {accion: 'guardar_di_new_jersey_p1', di: di, _empresa_id: '{{ empresa_id }}'}
+        }).done(function (response) {
+            Swal.fire('DI opcional', response.message || 'Puede continuar con el Ingreso SAP.', 'success');
+            openEstanqueCamionModal(estanqueCamionCitacionId);
+        }).fail(function (xhr) {
+            Swal.fire('No se pudo guardar', (xhr.responseJSON || {}).message || 'Revise la DI e intente nuevamente.', 'warning');
+        }).always(function () {
+            boton.prop('disabled', false).text('Guardar DI');
+        });
+    }
+
     function crearBorradorSapRecepcion() {
         if (!estanqueCamionCitacionId || estanqueCamionTipo !== 'RECEPCION') {
+            return;
+        }
+        if (estanqueCamionPersistido && !coincideEstanqueRecepcionPersistido()) {
+            actualizarContinuacionEstanqueRecepcion();
             return;
         }
         const boton = $('#btn_crear_borrador_sap_recepcion');
@@ -8546,6 +9317,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             title: esIngresoSap ? 'Crear Ingreso SAP' : 'Crear Borrador SAP',
             html: esIngresoSap
                 ? 'Se creara el Ingreso SAP usando los datos guardados de la citacion.<br><small>POST /PurchaseDeliveryNotes en la base SAP configurada.</small>'
+                : estanqueCamionEsTransferenciaSbh
+                ? 'Se creará el borrador de traslado de stock usando los movimientos, destino y pesos confirmados.<br><small>POST /StockTransferDrafts. No contabiliza el traslado.</small>'
                 : 'Se creara el Borrador SAP de recepcion usando los datos guardados de la citacion.<br><small>POST /Drafts en la base SAP QA configurada.</small>',
             showCancelButton: true,
             confirmButtonText: esIngresoSap ? 'Crear Ingreso SAP' : 'Crear Borrador SAP',
@@ -8562,6 +9335,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 headers: {'X-CSRFToken': '{{ csrf_token }}'},
                 data: {
                     origen_cantidad: 'peso_guia',
+                    ...(estanqueCamionPersistido ? {
+                        estanque: $('#estanque_operacional').val(),
+                        almacen: $('#estanque_almacen_selector').is(':visible') ? $('#estanque_almacen_selector').val() : estanqueCamionAlmacenOriginal,
+                        documentos_revisados: $('#recepcion_documentos_revisados').is(':checked') ? '1' : ''
+                    } : {}),
                     _empresa_id: '{{ empresa_id }}',
                     empresa_id: '{{ empresa_id }}'
                 },
@@ -8599,6 +9377,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                             esIngresoSap ? 'Crear Ingreso SAP' : 'Crear Borrador SAP'
                         );
                     }
+                    actualizarContinuacionEstanqueRecepcion();
                 }
             });
         });
@@ -8639,6 +9418,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         .on('input.recepcion-peso change.recepcion-estanque', '#recepcion_peso_informado, #estanque_operacional', function () {
             if (estanqueCamionTipo === 'RECEPCION') {
                 actualizarEstadoGuardarRecepcion();
+                if (estanqueCamionPersistido) {
+                    actualizarContinuacionEstanqueRecepcion();
+                    return;
+                }
                 $('#btn_crear_borrador_sap_recepcion, #btn_enviar_estanque').prop('disabled', true);
                 $('#estanque_camion_bloqueo')
                     .removeClass('alert-success')
@@ -8656,6 +9439,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         .off('change.recepcion-docs', '#recepcion_documentos_revisados')
         .on('change.recepcion-docs', '#recepcion_documentos_revisados', function () {
             actualizarEstadoGuardarRecepcion();
+            actualizarContinuacionEstanqueRecepcion();
         });
 
     $(document)
@@ -9088,6 +9872,13 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     }
 
                     if (estanqueCamionTipo === 'RECEPCION') {
+                        if (estanqueCamionPersistido) {
+                            estanqueCamionPersistido.estanque = estanque;
+                            estanqueCamionPersistido.almacen = almacenRecepcion;
+                            estanqueCamionPersistido.peso = normalizarTexto(response.peso_informado_guia).replace(',', '.');
+                            estanqueCamionPersistido.valido = true;
+                            estanqueCamionPersistido.error = '';
+                        }
                         if (normalizarTexto(response.peso_informado_guia)) {
                             estanqueCamionPesoInformadoGuardado = true;
                         }
@@ -9166,7 +9957,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             });
         };
 
-        if (ocupado) {
+        if (ocupado && !estanqueCamionPersistido) {
             const detalleEtapa = etapaOcupante ? ` / etapa ${etapaOcupante}` : '';
             Swal.fire({
                 icon: 'warning',
@@ -9188,6 +9979,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
 
     function enviarEstanqueSiguienteEtapa() {
         if (!estanqueCamionCitacionId) {
+            return;
+        }
+        if (estanqueCamionPersistido && !coincideEstanqueRecepcionPersistido()) {
+            actualizarContinuacionEstanqueRecepcion();
             return;
         }
 
@@ -9270,6 +10065,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             $.ajax({
                 url: `/pla-citacion-estanque-avanzar/${estanqueCamionCitacionId}/`,
                 type: 'POST',
+                data: estanqueCamionPersistido ? {
+                    estanque: $('#estanque_operacional').val(),
+                    almacen: $('#estanque_almacen_selector').is(':visible') ? $('#estanque_almacen_selector').val() : estanqueCamionAlmacenOriginal,
+                    documentos_revisados: $('#recepcion_documentos_revisados').is(':checked') ? '1' : ''
+                } : {},
                 headers: {
                     'X-CSRFToken': '{{ csrf_token }}'
                 },
@@ -9515,7 +10315,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             if (this.id === 'no_plan_almacen_destino') {
                 poblarEstanqueDestinoPorAlmacen('#no_plan_almacen_destino', '#no_plan_estanque_destino');
             } else {
-                poblarEstanqueDestinoPorAlmacen('#edit_almacen_destino', '#edit_estanque_destino');
+                if (edicionRecepcionSbhActiva) {
+                    poblarEstanqueDestinoEdicionSbh();
+                } else {
+                    poblarEstanqueDestinoPorAlmacen('#edit_almacen_destino', '#edit_estanque_destino');
+                }
             }
         });
 

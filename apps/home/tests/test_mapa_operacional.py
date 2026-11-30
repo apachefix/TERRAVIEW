@@ -242,6 +242,9 @@ class MapaOperacionalTests(TestCase):
             lector = get_user_model().objects.create_user(f'mapa_perfil_{index}')
             perfil = PERFIL.objects.create(US_NID=lector, PR_CCODIGO=nombre, PR_CNOMBRE=nombre)
             PERFIL_USUARIO.objects.create(US_NID=lector, PR_NID=perfil)
+            if nombre == 'Asistente_C_D':
+                for empresa in self.empresas.values():
+                    USERS_EMPRESA.objects.create(US_NID=lector, EP_NID=empresa)
             self.client.force_login(lector)
             for empresa in (1, 2):
                 for name in ('dashboard_grafico', 'dashboard_grafico_estado'):

@@ -84,6 +84,23 @@ class SapFinalCentralizationTestCase(SimpleTestCase):
         sql = rows_mock.call_args.args[0]
         self.assertIn('FROM "LECTURA_CLIENTES"."OCRD"', sql)
 
+    def test_hana_clientes_resuelve_sociedad_por_empresa_sin_cambiar_fallback(self):
+        for empresa_id, sociedad in ((1, "TERRAMAR_LECTURA"), (2, "SBH_LECTURA")):
+            with self.subTest(empresa_id=empresa_id), patch.object(
+                sap_di_api, "get_sap_company_db", return_value=sociedad,
+            ) as company_db_mock, patch.object(
+                sap_di_api, "_rows", return_value=[],
+            ) as rows_mock:
+                sap_di_api.consultar_clientes_sap(empresa_id=empresa_id)
+
+            company_db_mock.assert_called_once_with(empresa_id)
+            self.assertIn(f'FROM "{sociedad}"."OCRD"', rows_mock.call_args.args[0])
+
+    def test_hana_clientes_rechaza_nombre_de_sociedad_inseguro(self):
+        with patch.object(sap_di_api, "get_sap_company_db", return_value='OTRA".OCRD'):
+            with self.assertRaises(sap_di_api.SapDiApiError):
+                sap_di_api.consultar_clientes_sap(empresa_id=1)
+
     def test_hana_acuerdos_usa_esquema_configurado_sin_conectar(self):
         with patch.dict(
             os.environ,

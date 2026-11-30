@@ -57,7 +57,7 @@ class RegistroRecepcionSbhTests(SimpleTestCase):
             'transportista_id': '777',
             'conductor': 'Conductor prueba',
             'patente': 'ABCD12',
-            'rut_conductor': '11111111-1',
+            'rut_conductor': '19455116-9',
             'telefono_codigo_pais': '+56',
             'telefono_conductor': '912345678',
             'proveedor': 'Proveedor prueba',

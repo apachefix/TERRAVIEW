@@ -1,6 +1,16 @@
 """Maestro operacional de destinos para Planificacion - Recepcion SBH - Etapa 0."""
 
 
+DESTINO_PRELIMINAR_PROSESA_PISO_1 = 'PROSESA_PISO'
+ETIQUETA_DESTINO_PRELIMINAR_PROSESA_PISO_1 = 'PROSESA A PISO'
+
+
+def validar_destino_preliminar_prosesa_piso_1(almacen, ubicacion):
+    if str(almacen or '').strip() != 'PROSESA' or str(ubicacion or '').strip() != DESTINO_PRELIMINAR_PROSESA_PISO_1:
+        return False, 'Contenedor a Piso 1 debe usar el destino preliminar PROSESA A PISO.'
+    return True, ''
+
+
 ALMACENES_DESTINO_RECEPCION_SBH = {
     'CANOPY': [f'TK{numero:02d}' for numero in range(13, 19)],
     'CISTERNA': [f'CISTER{numero}' for numero in range(10, 62)] + [

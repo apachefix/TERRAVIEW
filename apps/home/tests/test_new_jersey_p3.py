@@ -29,6 +29,8 @@ from apps.home.models import (
     OPERACION_NEW_JERSEY,
     OPERACION_NEW_JERSEY_PROCESO,
     OPERACION_PLANTA_LOG,
+    PERFIL,
+    PERFIL_USUARIO,
     PLANIFICACION,
     SECUENCIA,
     SOCIONEGOCIO,
@@ -447,6 +449,35 @@ class NewJerseyProceso3Tests(TestCase):
             ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_3,
         ).exists())
 
+    def test_iniciar_p3_no_exige_cierre_global_p2_si_operacion_p2_completo(self):
+        self.p2.CI_CESTADO = 'EN PROCESO'
+        self.p2.CI_FFECHATERMINO = None
+        self.p2.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
+
+        resultado = self._iniciar()
+
+        self.assertTrue(resultado['created'])
+        self.p2.refresh_from_db()
+        self.assertEqual(self.p2.CI_CESTADO, 'EN PROCESO')
+        self.assertIsNone(self.p2.CI_FFECHATERMINO)
+        self.assertEqual(resultado['proceso'].ONJP_CTIPO,
+                         OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_3)
+
+    def test_iniciar_p3_sigue_exigiendo_p2_operativo_completo(self):
+        proceso_p2 = OPERACION_NEW_JERSEY_PROCESO.objects.get(
+            ONJ_NID=self.operacion,
+            ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
+        )
+        proceso_p2.ONJP_CESTADO = proceso_p2.Estado.EN_PROCESO
+        proceso_p2.save(update_fields=['ONJP_CESTADO'])
+
+        with self.assertRaisesMessage(ValueError, 'P2 debe estar completado'):
+            self._iniciar()
+        self.assertFalse(OPERACION_NEW_JERSEY_PROCESO.objects.filter(
+            ONJ_NID=self.operacion,
+            ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_3,
+        ).exists())
+
     def test_iniciar_crea_una_citacion_p3_sobrecupo_y_conserva_p1_p2(self):
         resultado = self._iniciar()
         repetido = self._iniciar('OTRA99')
@@ -482,6 +513,17 @@ class NewJerseyProceso3Tests(TestCase):
         self.assertEqual(self.p2.CI_NID_REF, self.p1.id)
         self.assertEqual(CITACION_ITEM.objects.filter(CI_NID=self.p1).count(), 1)
         self.assertFalse(CITACION_ITEM.objects.filter(CI_NID=self.p2).exists())
+
+    def test_iniciar_p3_sin_tk_p2_no_reutiliza_tk_p1(self):
+        detalle_p2 = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=self.p2)
+        detalle_p2.CDO_CESTANQUE_DESTINO = ''
+        detalle_p2.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        resultado = self._iniciar()
+        p3_nueva = resultado['citacion']
+        detalle_p3 = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=p3_nueva)
+        self.assertEqual(detalle_p3.CDO_CESTANQUE_DESTINO, '')
+        self.assertEqual(p3.leer_snapshot_p3(p3_nueva)['tk_destino'], '')
+        self.assertEqual(self.p1.detalle_operacional.CDO_CESTANQUE_DESTINO, 'TK08')
 
     def test_repara_item_p3_existente_sin_duplicar_y_carga_la_carpeta(self):
         resultado = self._iniciar()
@@ -728,7 +770,7 @@ class NewJerseyProceso3Tests(TestCase):
         )
         citacion_p3 = self._iniciar()['citacion']
 
-        with self.assertRaisesMessage(ValueError, 'otro proceso activo en patio'):
+        with self.assertRaisesMessage(ValueError, f'citación #{activa.id}'):
             p3.confirmar_camion_p3(citacion_p3.id, 'SDS45', self.usuario)
 
         self.assertFalse(CAMION_PATIO.objects.filter(CI_NID=citacion_p3).exists())
@@ -752,6 +794,153 @@ class NewJerseyProceso3Tests(TestCase):
         self.assertEqual(payload['tipo_resultado'], 'PROCESO_ACTIVO')
         self.assertEqual(payload['data']['camion_patio_id'], camion.id)
         self.assertEqual(payload['data']['citacion_id'], citacion.id)
+
+    def test_asistente_recepcion_empresa_2_ve_acceso_a_registrar_llegada_p3(self):
+        citacion = self._iniciar()['citacion']
+        asistente = get_user_model().objects.create_user('asistente_p3', password='test')
+        perfil = PERFIL.objects.create(
+            US_NID=self.usuario, PR_CCODIGO='ASISTENTE_RECEPCION',
+            PR_CNOMBRE='ASISTENTE RECEPCION',
+        )
+        PERFIL_USUARIO.objects.create(US_NID=asistente, PR_NID=perfil)
+        USERS_EMPRESA.objects.create(US_NID=asistente, EP_NID=self.empresa)
+        USERS_EMPRESA.objects.create(US_NID=asistente, EP_NID=self.empresa_catalogo)
+        self.client.force_login(asistente)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+
+        respuesta = self.client.get(reverse('recepcion_servicio_registro'), {'_empresa_id': 2})
+        self.assertEqual(respuesta.status_code, 200)
+        html = respuesta.content.decode('utf-8')
+        enlace_p3 = '<a href="/recepcion-servicio/registro/?_empresa_id=2">Registrar llegada P3</a>'
+        self.assertIn(enlace_p3, html)
+        self.assertIn('section=planificacion', html)
+        busqueda = self.client.get(reverse('recepcion_servicio_registro'), {
+            '_empresa_id': 2, 'tipo_busqueda': 'patente', 'busqueda': 'SDS45',
+        })
+        self.assertEqual(busqueda.status_code, 200)
+        self.assertEqual(busqueda.context['datos']['citacion_id'], citacion.id)
+        self.assertContains(busqueda, 'Confirmar camión New Jersey P3')
+
+        respuesta_empresa_1 = self.client.get(
+            reverse('recepcion_servicio_registro'), {'_empresa_id': 1},
+        )
+        self.assertEqual(respuesta_empresa_1.status_code, 200)
+        self.assertNotIn(enlace_p3, respuesta_empresa_1.content.decode('utf-8'))
+
+    def test_p3_programado_aparece_pendiente_ingreso_en_estado_camion(self):
+        citacion = self._iniciar()['citacion']
+        self.client.force_login(self.usuario)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            respuesta = self.client.get(
+                reverse('estado_camion_ajax'), {'patente': 'SDS45', '_empresa_id': 2},
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        datos = respuesta.json()['data']
+        self.assertEqual(datos['citacion_id'], citacion.id)
+        self.assertEqual(datos['estado_tarea'], 'P3 programado / pendiente ingreso')
+        self.assertFalse(datos['proceso_activo_planta'])
+        self.assertIn('/recepcion-servicio/registro/', datos['registro_url'])
+
+    def test_bandeja_new_jersey_etiqueta_p3_programado_sin_camion(self):
+        self._iniciar()
+        self.client.force_login(self.usuario)
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, 'obtener_lote_sap_new_jersey_p1', return_value={},
+        ):
+            respuesta = self.client.get(
+                reverse('planificacion_new_jersey_p2'),
+                {'_empresa_id': 2, 'estado': 'EN_PROCESO'},
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        html = respuesta.content.decode('utf-8')
+        self.assertIn('P3 programado', html)
+        self.assertNotIn('P3 iniciado</span>', html)
+
+    def test_operacion_p3_pendiente_no_usa_mensaje_generico_de_guardia(self):
+        citacion = self._iniciar()['citacion']
+        self.client.force_login(self.usuario)
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            respuesta = self.client.get(
+                reverse('operacion_planta_citacion', args=[citacion.id]),
+                {'_empresa_id': 2},
+            )
+        self.assertEqual(respuesta.status_code, 302)
+        mensajes = [str(mensaje) for mensaje in get_messages(respuesta.wsgi_request)]
+        self.assertTrue(any('llegada física del camión P3' in mensaje for mensaje in mensajes))
+        self.assertFalse(any('Guardia_Porteria' in mensaje for mensaje in mensajes))
+
+    def test_p1_activo_bloquea_p3_y_cierre_confirmado_libera_patente(self):
+        self.p1.CI_CESTADO = 'EN PROCESO'
+        self.p1.save(update_fields=['CI_CESTADO'])
+        camion_p1 = CAMION_PATIO.objects.create(
+            EP_NID=self.empresa, CI_NID=self.p1, CPA_CPATENTE='SDS45',
+            transporte_a_cargo='TERRAMAR',
+            CPA_CTRANSPORTISTA_DECLARADO=self.transportista.SN_CRAZONSOCIAL,
+            CPA_CNOMBRE_CONDUCTOR='Conductor P1',
+            CPA_CTIPO_DOCUMENTO=CAMION_PATIO.TIPO_DOCUMENTO_GUIA_DESPACHO,
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            US_GUARDIA_ID=self.usuario,
+        )
+        citacion_p3 = self._iniciar()['citacion']
+        with self.assertRaisesMessage(ValueError, f'citación #{self.p1.id}'):
+            p3.confirmar_camion_p3(citacion_p3.id, 'SDS45', self.usuario)
+        self.assertFalse(CAMION_PATIO.objects.filter(CI_NID=citacion_p3).exists())
+
+        OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, PL_NID=self.planificacion_origen,
+            CI_NID=self.p1, OPL_CPASO='Confirmar Salida',
+            OPL_CPERFIL_RESPONSABLE='GUARDIA PORTERIA',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        )
+        camion_p3, creado = p3.confirmar_camion_p3(citacion_p3.id, 'SDS45', self.usuario)
+        camion_p1.refresh_from_db()
+        self.assertTrue(creado)
+        self.assertEqual(camion_p1.CPA_CESTADO, CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA)
+        self.assertEqual(camion_p3.CI_NID_id, citacion_p3.id)
+        self.assertTrue(views.citacion_habilitada_operacion(citacion_p3))
+
+    def test_p3_confirmado_aparece_en_operacion_planta_e_indicador(self):
+        citacion = self._iniciar()['citacion']
+        romana = get_user_model().objects.create_user('romana_p3', password='test')
+        perfil = PERFIL.objects.create(
+            US_NID=self.usuario, PR_CCODIGO='OPERADOR_ROMANA',
+            PR_CNOMBRE='OPERADOR ROMANA',
+        )
+        PERFIL_USUARIO.objects.create(US_NID=romana, PR_NID=perfil)
+        USERS_EMPRESA.objects.create(US_NID=romana, EP_NID=self.empresa)
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(romana, 2))
+
+        p3.confirmar_camion_p3(citacion.id, 'SDS45', self.usuario)
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(romana, 2))
+        self.assertEqual(views._buscar_recepcion_servicio_new_jersey_p3('SDS45', 'patente'), [])
+        self.p1.CI_BHABILITADO = False
+        self.p1.save(update_fields=['CI_BHABILITADO'])
+        self.p2.CI_BHABILITADO = False
+        self.p2.save(update_fields=['CI_BHABILITADO'])
+        self.client.force_login(romana)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            listado = self.client.get(
+                reverse('cit_listall_recepciones'),
+                {'_empresa_id': 2, 'contexto': 'operacion_planta'},
+            )
+        self.assertEqual(listado.status_code, 200)
+        self.assertIn(citacion.id, [fila.id for fila in listado.context['object_list']])
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            detalle = self.client.get(
+                reverse('operacion_planta_citacion', args=[citacion.id]),
+                {'_empresa_id': 2},
+            )
+        self.assertEqual(detalle.status_code, 200)
+        self.assertEqual(detalle.context['citacion'].id, citacion.id)
     def test_recepcion_servicio_busca_p3_por_patente_y_guia(self):
         resultado = self._iniciar('sds 45')
         citacion = resultado['citacion']

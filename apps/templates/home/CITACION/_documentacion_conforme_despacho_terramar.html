@@ -1,0 +1,43 @@
+<div class="op-lab-panel mt-3 documentacion-terramar-conformidad">
+    <div class="op-lab-title"><i class="fas fa-check-double"></i> {% if citacion.CI_CTIPO == 'DESPACHO' %}DESPACHO CONFORME{% else %}RECEPCIÓN CONFORME{% endif %}</div>
+    {% if paso.documentacion_despacho_terramar.observacion_referencia %}
+    <div class="op-exit-reference"><strong>Referencia descarga</strong><br>{{ paso.documentacion_despacho_terramar.observacion_referencia }}</div>
+    {% endif %}
+    {% with revision=paso.documentacion_despacho_terramar.revision_conformidad %}
+    {% if paso.documentacion_despacho_terramar.completada and revision.recepcion_conforme != 'SI' %}
+    <div class="alert alert-info">Documentación registrada previamente. Solo falta la revisión de conformidad; se conservarán su usuario, fecha y duración.</div>
+    {% endif %}
+    <form class="form-conformidad-documentacion-terramar">
+        {% csrf_token %}
+        <label for="guia-documentacion-{{ citacion.id }}">GUÍA</label>
+        <input
+            id="guia-documentacion-{{ citacion.id }}"
+            type="text"
+            name="guia"
+            class="form-control mb-2 guia-documentacion-terramar"
+            maxlength="128"
+            value="{{ paso.documentacion_despacho_terramar.guia_numero }}"
+            {% if not paso.activo or not paso.puede_editar or revision.recepcion_conforme == 'SI' %}readonly{% endif %}
+        >
+        <label>Observación descarga</label>
+        <textarea name="observacion_descarga" class="form-control mb-2" rows="3" {% if not paso.activo or not paso.puede_editar or revision.recepcion_conforme == 'SI' %}readonly{% endif %}>{{ paso.documentacion_despacho_terramar.observacion_revision }}</textarea>
+        {% if paso.activo and paso.puede_editar and revision.recepcion_conforme != 'SI' %}
+        <button type="button" class="btn btn-outline-primary btn-sm mb-3 btn-observacion-documentacion-terramar">Guardar observación</button>
+        <div class="op-dashboard-muted">Sí: finalizar Documentación y derivar a Guardia Portería. No: guardar la revisión y mantener pendiente de resolución.</div>
+        <div class="op-auth-toggle">
+            <label class="op-auth-option op-conforme-si"><input class="documentacion-terramar-conforme-input" type="radio" name="recepcion_conforme" value="SI"><span>Sí</span></label>
+            <label class="op-auth-option op-conforme-no{% if revision.recepcion_conforme == 'NO' %} active{% endif %}"><input class="documentacion-terramar-conforme-input" type="radio" name="recepcion_conforme" value="NO" {% if revision.recepcion_conforme == 'NO' %}checked{% endif %}><span>No</span></label>
+        </div>
+        {% elif not paso.puede_editar %}
+        <div class="alert alert-light border">{{ paso.solo_lectura_msg }}</div>
+        {% endif %}
+    </form>
+    <div class="mt-2">Estado: {% if revision.recepcion_conforme == 'SI' %}<span class="badge badge-success">{% if citacion.CI_CTIPO == 'DESPACHO' %}Despacho{% else %}Recepción{% endif %} conforme: SÍ</span>{% elif revision.recepcion_conforme == 'NO' %}<span class="badge badge-warning">{% if citacion.CI_CTIPO == 'DESPACHO' %}Despacho{% else %}Recepción{% endif %} conforme: NO — pendiente de resolución</span>{% else %}Pendiente de revisión{% endif %}</div>
+    {% if revision.usuario %}<div class="small">Usuario: {{ revision.usuario }} · Fecha: {{ revision.fecha_hora }}</div>{% endif %}
+    {% if revision.historial %}
+    <details class="small mt-2"><summary>Historial de revisión</summary>
+        <ul>{% for anterior in revision.historial %}<li>{{ anterior.fecha_hora }} · {{ anterior.usuario }} · Conforme: {{ anterior.recepcion_conforme }}{% if anterior.observacion %} · {{ anterior.observacion }}{% endif %}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% endwith %}
+</div>

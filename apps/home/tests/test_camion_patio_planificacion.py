@@ -97,6 +97,7 @@ class RegistroDesdePlanificacionTests(SimpleTestCase):
         request = RequestFactory().post('/camiones-patio/registrar/', {
             '_empresa_id': '1', 'carga_desde_planificacion': '1', 'citacion_planificada_id': '38629',
             'planificacion_planificada_id': '1221', 'transporte_a_cargo': 'TERRAMAR', 'patente': 'JWRS50',
+            'bodega': 'T6',
             'conductor_id': '77',
             'rut_conductor': '26579766-0', 'telefono_conductor': '926483068', 'telefono_codigo_pais': '+56',
             'conductor': 'ALEXANDER YHONIZ', 'transportista': 'TRANSPORTES SAEZ LIMITADA', 'proveedor': 'Proveedor',
@@ -117,6 +118,7 @@ class RegistroDesdePlanificacionTests(SimpleTestCase):
         )
         create_camion = MagicMock(return_value=camion)
         asociar = MagicMock(return_value={})
+        sincronizar_bodega = MagicMock(return_value=True)
         with patch.object(views, 'usuario_puede_registrar_camion_patio', return_value=True), \
              patch.object(views, 'Verificar_empresa', return_value=1), \
              patch.object(views.EMPRESA.objects, 'filter', return_value=MagicMock(first=MagicMock(return_value=empresa))), \
@@ -130,6 +132,7 @@ class RegistroDesdePlanificacionTests(SimpleTestCase):
              patch.object(views.CITACION_RECEPCION_TERRAMAR_DETALLE.objects, 'filter', return_value=MagicMock(first=MagicMock(return_value=SimpleNamespace(RTD_CPATENTE='JWRS50')))), \
              patch.object(views.CAMION_PATIO.objects, 'create', create_camion), \
              patch.object(views.CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.objects, 'create'), \
+             patch.object(views, '_sincronizar_bodega_recepcion_terramar', sincronizar_bodega), \
              patch.object(views, '_asociar_camion_patio_a_citacion', asociar), \
              patch.object(views, 'registrar_log_camion_no_planificado'), \
              patch.object(views, 'notificar_camion_patio_nuevo', return_value=0), \
@@ -144,6 +147,8 @@ class RegistroDesdePlanificacionTests(SimpleTestCase):
             'TRANSPORTES SAEZ LIMITADA',
         )
         self.assertEqual(guardado['CPA_CRUT_CONDUCTOR'], '26579766-0')
+        self.assertEqual(guardado['CPA_CBODEGA'], 'T6')
+        sincronizar_bodega.assert_called_once_with(citacion, 'T6', request.user)
         asociar.assert_not_called()
 
 
@@ -224,6 +229,7 @@ class RegistroRutRecepcionTerramarTests(TestCase):
             'conductor_id': str(self.conductor.id),
             'conductor': 'CONDUCTOR TERRAMAR',
             'patente': 'RSZK21',
+            'bodega': 'T1',
             'rut_conductor': '12.345.678-5',
             'telefono_codigo_pais': '+56',
             'telefono_conductor': '912345678',
@@ -270,8 +276,9 @@ class RegistroRutRecepcionTerramarTests(TestCase):
         camion = CAMION_PATIO.objects.get(CPA_CPATENTE='RSZK21')
         self.assertEqual(camion.CON_NID_id, self.conductor.id)
         self.assertEqual(camion.CPA_CNOMBRE_CONDUCTOR, 'CONDUCTOR TERRAMAR')
-        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '12345678-5')
+        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '12.345.678-5')
         self.assertEqual(camion.CPA_CTELEFONO_CONDUCTOR, '912345678')
+        self.assertEqual(camion.CPA_CBODEGA, 'T1')
         self.assertEqual(
             camion.CPA_CTRANSPORTISTA_DECLARADO,
             'TRANSPORTES SAEZ LIMITADA',
@@ -281,9 +288,9 @@ class RegistroRutRecepcionTerramarTests(TestCase):
         recarga = views._datos_precarga_camion_patio(
             CAMION_PATIO.objects.get(pk=camion.pk)
         )
-        self.assertEqual(recarga['rut_conductor'], '12345678-5')
+        self.assertEqual(recarga['rut_conductor'], '12.345.678-5')
 
-    def test_despacho_terramar_conserva_rut_maestro(self):
+    def test_despacho_terramar_persiste_documento_del_formulario(self):
         datos = self.datos(
             es_despacho='1',
             patente='DESP10',
@@ -293,12 +300,33 @@ class RegistroRutRecepcionTerramarTests(TestCase):
             proveedor='',
             cliente='',
             insumo_declarado_guia='',
+            bodega='',
         )
         response, _ = self.registrar(datos)
         self.assertEqual(response.status_code, 302)
         camion = CAMION_PATIO.objects.get(CPA_CPATENTE='DESP10')
         self.assertEqual(camion.CON_NID_id, self.conductor.id)
-        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '11684951-8')
+        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '12.345.678-5')
+        self.assertIsNone(camion.CPA_CBODEGA)
+
+    def test_recepcion_terramar_rechaza_bodega_vacia_en_backend(self):
+        respuesta_error = HttpResponse(status=400)
+        response, parches = self.registrar(
+            self.datos(bodega=''),
+            render_error=respuesta_error,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(CAMION_PATIO.objects.count(), 0)
+        parches[4].assert_called_once()
+        self.assertEqual(
+            parches[4].call_args.args[1],
+            'Debe ingresar la bodega para registrar una recepción de Terramar.',
+        )
+
+    def test_regla_bodega_no_afecta_despacho_ni_empresa_dos(self):
+        self.assertEqual(views._normalizar_bodega_camion_patio(1, True, ''), '')
+        self.assertEqual(views._normalizar_bodega_camion_patio(2, False, ''), '')
 
     def test_conductor_no_registrado_conserva_ingreso_manual(self):
         datos = self.datos(
@@ -315,20 +343,23 @@ class RegistroRutRecepcionTerramarTests(TestCase):
         camion = CAMION_PATIO.objects.get(CPA_CPATENTE='MANU10')
         self.assertIsNone(camion.CON_NID_id)
         self.assertEqual(camion.CPA_CNOMBRE_CONDUCTOR, 'CHOFER MANUAL')
-        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '12345678-5')
+        self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '12.345.678-5')
         self.assertEqual(camion.CPA_CTELEFONO_CONDUCTOR, '923456789')
 
     def test_backend_rechaza_rut_invalido_y_no_crea_camion(self):
         respuesta_error = HttpResponse(status=400)
         response, parches = self.registrar(
-            self.datos(rut_conductor='11684958-8'),
+            self.datos(rut_conductor='55555-5'),
             render_error=respuesta_error,
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(CAMION_PATIO.objects.count(), 0)
         error_mock = parches[4]
         error_mock.assert_called_once()
-        self.assertEqual(error_mock.call_args.args[1], 'El RUT del conductor no es válido.')
+        self.assertEqual(
+            error_mock.call_args.args[1],
+            'Documento del conductor no permitido.',
+        )
 
 
 class CampoRutRecepcionTerramarUITests(TestCase):
@@ -391,13 +422,15 @@ class CampoRutRecepcionTerramarUITests(TestCase):
         self.assertNotIn('readonly', campo)
         self.assertNotIn('disabled', self.campo_transportista(response))
 
-    def test_html_despacho_y_empresa_dos_conservan_bloqueo(self):
+    def test_html_despacho_y_empresa_dos_dejan_documento_editable(self):
         despacho = self.render_registro(1, method='post')
         empresa_dos = self.render_registro(2)
         self.assertEqual(despacho.status_code, 400)
         self.assertEqual(empresa_dos.status_code, 200)
-        self.assertIn('disabled', self.campo_rut(despacho))
-        self.assertIn('disabled', self.campo_rut(empresa_dos))
+        self.assertNotIn('disabled', self.campo_rut(despacho))
+        self.assertNotIn('readonly', self.campo_rut(despacho))
+        self.assertNotIn('disabled', self.campo_rut(empresa_dos))
+        self.assertNotIn('readonly', self.campo_rut(empresa_dos))
 
     def test_javascript_mantiene_rut_y_transportista_habilitados(self):
         contenido = (
@@ -407,7 +440,7 @@ class CampoRutRecepcionTerramarUITests(TestCase):
         self.assertIn('Number(PATIO_EMPRESA_ID) === 1', contenido)
         self.assertNotIn('PATIO_EMPRESA_ID === 1 &&', contenido)
         self.assertIn("const recepcionTerramar = esRecepcionTerramarPatio();", contenido)
-        self.assertIn(".prop('disabled', terramar && !recepcionTerramar)", contenido)
+        self.assertIn(".prop('disabled', bloquearDatosManual)", contenido)
         self.assertIn(".prop('readonly', false)", contenido)
         self.assertIn("$('#patio_rut_conductor').val(item.rut || '')", contenido)
         self.assertIn("$('#patio_rut_conductor').val(m.conductor_rut||'')", contenido)
@@ -419,3 +452,19 @@ class CampoRutRecepcionTerramarUITests(TestCase):
             contenido.count('asegurarCamposRecepcionTerramarPatio();'),
             3,
         )
+
+    def test_bodega_solo_se_renderiza_para_empresa_uno_y_js_la_exige_en_recepcion(self):
+        terramar = self.render_registro(1)
+        empresa_dos = self.render_registro(2)
+
+        self.assertContains(terramar, 'id="patio_bodega"')
+        self.assertNotContains(empresa_dos, 'id="patio_bodega"')
+        contenido = (
+            Path(__file__).resolve().parents[3]
+            / 'apps/templates/home/CAMION_PATIO/registrar.html'
+        ).read_text(encoding='utf-8')
+        self.assertIn(
+            "Number(PATIO_EMPRESA_ID) === 1 && !esDespachoPatio()",
+            contenido,
+        )
+        self.assertIn(".prop('required', requerida)", contenido)

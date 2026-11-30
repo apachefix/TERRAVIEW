@@ -40,17 +40,19 @@ class PlaListoneEditReceptionModalScrollTests(SimpleTestCase):
         self.assertLess(body_end, footer_start)
         self.assertIn("Guardar cambios", modal_markup[footer_start:])
     def test_terramar_badge_uses_real_flow_label(self):
-        terramar_label = (
-            '{% if es_recepcion_terramar %}Enviado a Asistente_bodega'
-            '{% else %}Enviado a Asistente_C_D{% endif %}'
+        etiqueta_backend = (
+            "Enviado a {{ object.53.destino_revision_display|default:"
+            "'siguiente responsable' }}"
         )
-        self.assertEqual(self.template.count(terramar_label), 2)
-        primero_condicional = self.template.index(terramar_label)
-        primero_cd = self.template.index('Enviado a Asistente_C_D</span>')
-        self.assertGreater(primero_condicional, primero_cd)
+        self.assertEqual(self.template.count(etiqueta_backend), 2)
+        self.assertNotIn(
+            '{% if es_recepcion_terramar %}Enviado a Asistente_bodega',
+            self.template,
+        )
 
     def test_non_terramar_badges_keep_asistente_cd_label(self):
-        self.assertGreaterEqual(
-            self.template.count('Enviado a Asistente_C_D</span>'),
-            2,
+        self.assertIn(
+            'object.53.destino_revision_display',
+            self.template,
         )
+        self.assertIn('response.responsable_preoperacional_label', self.template)

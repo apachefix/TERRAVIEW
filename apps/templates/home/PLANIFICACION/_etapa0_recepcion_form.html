@@ -256,6 +256,14 @@
                                 <label class="required-label">Proveedor</label>
                                 <select class="form-control" id="proveedor" name="proveedor" required{% if not es_ingreso_mercaderia_sbh %} disabled{% endif %}>
                                     <option value="">Proveedor desde Pedido SAP</option>
+                                    {% if es_ingreso_mercaderia_sbh %}
+                                    {% for proveedor in proveedores_recepcion_sbh %}
+                                    <option value="maestro:{{ proveedor.id }}"
+                                            data-cardcode="{{ proveedor.SN_CCODIGO_SAP|default:'' }}">
+                                        {{ proveedor.SN_CRAZONSOCIAL }}
+                                    </option>
+                                    {% endfor %}
+                                    {% endif %}
                                 </select>
                                 <input type="hidden" id="proveedor_codigo" name="proveedor_codigo">
                                 {% if es_ingreso_mercaderia_sbh %}
@@ -267,20 +275,14 @@
                         {% if es_recepcion_sbh %}
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
-                                <label>Gu&iacute;a</label>
-                                <input type="text" class="form-control" id="guia" name="guia" readonly>
-                            </div>
-                        </div>
-                        <div class="col-lg-4 col-md-6">
-                            <div class="form-group">
                                 <label>CDA</label>
-                                <input type="text" class="form-control" id="cda" name="cda" readonly>
+                                <input type="text" class="form-control" id="cda" name="cda">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>DI</label>
-                                <input type="text" class="form-control" id="di" name="di" readonly>
+                                <input type="text" class="form-control" id="di" name="di">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
@@ -292,37 +294,37 @@
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>Nave / Naviera</label>
-                                <input type="text" class="form-control" id="nave_naviera" name="nave_naviera" readonly>
+                                <input type="text" class="form-control" id="nave_naviera" name="nave_naviera">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>Booking</label>
-                                <input type="text" class="form-control" id="booking" name="booking" readonly>
+                                <input type="text" class="form-control" id="booking" name="booking">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>Contenedor</label>
-                                <input type="text" class="form-control" id="contenedor" name="contenedor" readonly>
+                                <input type="text" class="form-control" id="contenedor" name="contenedor">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>Fecha producci&oacute;n</label>
-                                <input type="text" class="form-control" id="fecha_produccion" name="fecha_produccion" readonly>
+                                <input type="text" class="form-control" id="fecha_produccion" name="fecha_produccion">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>Fecha vencimiento</label>
-                                <input type="text" class="form-control" id="fecha_vencimiento" name="fecha_vencimiento" readonly>
+                                <input type="text" class="form-control" id="fecha_vencimiento" name="fecha_vencimiento">
                             </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label>SUI</label>
-                                <input type="text" class="form-control" id="sui" name="sui" readonly>
+                                <input type="text" class="form-control" id="sui" name="sui">
                             </div>
                         </div>
                         {% else %}
@@ -428,10 +430,11 @@
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
-                                <label class="required-label">Estanque destino</label>
+                                <label class="required-label" id="recepcion_sbh_destino_label">Estanque destino</label>
                                 <select class="form-control" id="recepcion_sbh_estanque_destino" name="estanque_destino" required disabled>
                                     <option value="">Seleccione estanque</option>
                                 </select>
+                                <small class="form-text text-muted d-none" id="recepcion_sbh_destino_ayuda">Destino intermedio; el estanque final se selecciona en Piso 2.</small>
                             </div>
                         </div>
                         {% else %}

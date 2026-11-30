@@ -1,0 +1,84 @@
+{% extends "layouts/base.html" %}
+{% block title %}Traslado entre bodegas{% endblock %}
+{% block content %}
+<section class="pcoded-main-container"><div class="pcoded-content">
+  <div class="page-header"><div class="page-block"><div class="page-header-title"><h4>Traslado entre bodegas</h4></div>
+    <ul class="breadcrumb"><li class="breadcrumb-item"><a href="{% url 'home' %}">Inicio</a></li><li class="breadcrumb-item">Planificaciones</li><li class="breadcrumb-item">Traslado entre bodegas</li></ul>
+  </div></div>
+  {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+  {% if request.GET.creada %}<div class="alert alert-success">Traslado #{{ request.GET.creada }} planificado correctamente.</div>{% endif %}
+  <div class="card"><div class="card-header d-flex justify-content-between align-items-center">
+    <h5 class="mb-0">Planificaciones de traslado</h5>
+    {% if puede_planificar %}<button class="btn btn-primary" data-toggle="modal" data-target="#modalTraslado"><i class="fas fa-plus mr-1"></i> Planificaci&oacute;n</button>{% endif %}
+  </div><div class="card-body table-responsive">
+    <table class="table table-hover"><thead><tr><th>Acci&oacute;n</th><th>Patente</th><th>Citaci&oacute;n</th><th>Origen</th><th>Destino</th><th>Insumo</th><th>Fecha</th><th>Estado</th></tr></thead>
+    <tbody>{% for d in detalles %}<tr>
+      <td><a class="btn btn-sm btn-outline-primary" href="{% url 'traslado_bodegas_operacion' d.CI_NID_id %}?_empresa_id=1">Abrir</a></td>
+      <td>{{ d.TBD_CPATENTE }}</td><td>#{{ d.CI_NID_id }}</td><td>{{ d.origen_nombre }}</td><td>{{ d.destino_nombre }}</td>
+      <td>{{ d.insumo_display }}</td><td>{{ d.CI_NID.CI_FFECHACITACION|date:"d/m/Y H:i" }}</td><td>{{ d.get_TBD_CESTADO_display }}</td>
+    </tr>{% empty %}<tr><td colspan="8" class="text-center text-muted py-4">No existen traslados planificados.</td></tr>{% endfor %}</tbody></table>
+  </div></div>
+</div></section>
+
+{% if puede_planificar %}<div class="modal fade" id="modalTraslado" tabindex="-1" role="dialog" aria-labelledby="tituloTraslado" aria-hidden="true"><div class="modal-dialog modal-lg" role="document"><div class="modal-content">
+  <form method="post" action="{% url 'traslado_bodegas_registro' %}">{% csrf_token %}<input type="hidden" name="_empresa_id" value="1"><input type="hidden" name="idempotencia" value="{{ idempotencia }}">
+  <div class="modal-header"><h5 class="modal-title" id="tituloTraslado">Planificar traslado entre bodegas</h5><button type="button" class="close" data-dismiss="modal" aria-label="Cerrar"><span aria-hidden="true">&times;</span></button></div>
+  <div class="modal-body"><div class="form-row">
+    <div class="form-group col-md-6"><label for="origen">Bodega de origen *</label><input required type="text" maxlength="256" class="form-control" id="origen" name="origen" placeholder="Ej.: T1 o Bodega San Vicente"></div>
+    <div class="form-group col-md-6"><label for="destino">Bodega de destino *</label><input required type="text" maxlength="256" class="form-control" id="destino" name="destino" placeholder="Ej.: Bodega externa Coronel"><small id="errorUbicacion" class="text-danger d-none">Origen y destino deben ser distintos.</small></div>
+    <div class="form-group col-md-6"><label for="origen_ambito">Ubicaci&oacute;n origen *</label><select required class="form-control" id="origen_ambito" name="origen_ambito"><option value="">Seleccione</option><option value="PLANTA">Planta</option><option value="EXTERNO">Externa</option></select></div>
+    <div class="form-group col-md-6"><label for="destino_ambito">Ubicaci&oacute;n destino *</label><select required class="form-control" id="destino_ambito" name="destino_ambito"><option value="">Seleccione</option><option value="PLANTA">Planta</option><option value="EXTERNO">Externa</option></select></div>
+    <div class="form-group col-md-6"><label for="fecha">Fecha llegada *</label><input required type="date" class="form-control" id="fecha" name="fecha"></div>
+    <div class="form-group col-md-6"><label for="hora">Hora citaci&oacute;n *</label><input required type="time" class="form-control" id="hora" name="hora"></div>
+    <div class="form-group col-md-6"><label for="contenedor">Contenedor</label><input type="text" maxlength="128" class="form-control" id="contenedor" name="contenedor"></div>
+    <div class="form-group col-md-6"><label for="insumo_item_id">Insumo *</label><select required class="form-control" id="insumo_item_id" name="insumo_item_id"><option value="">Seleccione insumo</option>{% for insumo in insumos_recepcion_terramar %}<option value="{{ insumo.id }}" data-codigo="{{ insumo.IT_CCODIGO }}" data-nombre="{{ insumo.IT_CNOMBRE }}">{{ insumo.IT_CCODIGO }} &mdash; {{ insumo.IT_CNOMBRE }}</option>{% endfor %}</select></div>
+    <div class="form-group col-md-6"><label for="conductor">Conductor *</label><select required class="form-control" id="conductor" name="conductor"><option value="">Seleccione</option>{% for c in conductores %}<option value="{{ c.id }}" data-telefono="{{ c.CON_CTELEFONO|default:'' }}">{{ c.CON_CNOMBRE }} {{ c.CON_CAPELLIDO }} &middot; {{ c.CON_CRUT }}</option>{% endfor %}</select></div>
+    <div class="form-group col-md-6"><label for="celular">Celular conductor *</label><input required type="text" maxlength="64" class="form-control" id="celular" name="celular"></div>
+    <div class="form-group col-md-6"><label for="patente">Patente cami&oacute;n *</label><input required type="text" maxlength="10" class="form-control text-uppercase" id="patente" name="patente"></div>
+    <div class="form-group col-md-6"><label for="transportista_busqueda">Empresa transporte *</label><select required class="form-control" id="transportista_busqueda"><option value=""></option></select><input type="hidden" id="transportista" name="transportista" value=""></div>
+    <div class="form-group col-md-12"><label for="tarifa">Secuencia Tarifa *</label><select required class="form-control" id="tarifa" name="tarifa"><option value="">Seleccione transportista</option>{% for t in tarifas %}<option value="{{ t.id }}" data-transportista="{{ t.SN_NID_id }}">{{ t.TAR_CNOMBRETARIFA }} &middot; {{ t.RUT_NID.RUT_CNOMBRE }} &middot; {{ t.TAR_NVALOR }} {{ t.TAR_CDIVISA }}</option>{% endfor %}</select></div>
+    <div class="form-group col-md-12"><label for="observacion">Observaci&oacute;n</label><textarea class="form-control" id="observacion" name="observacion" rows="3"></textarea></div>
+  </div></div><div class="modal-footer"><button type="button" class="btn btn-light" data-dismiss="modal">Cancelar</button><button id="guardarTraslado" type="submit" class="btn btn-primary">Crear planificaci&oacute;n</button></div>
+  </form></div></div></div>{% endif %}
+{% endblock content %}
+{% block javascripts %}
+<script>
+(function () {
+  const origen = document.getElementById('origen'), destino = document.getElementById('destino');
+  const transportistaId = document.getElementById('transportista'), tarifa = document.getElementById('tarifa');
+  const conductor = document.getElementById('conductor'), celular = document.getElementById('celular');
+  function normalizarUbicacion(valor) { return String(valor || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es'); }
+  function validarUbicacion() { if (!origen || !destino) return; const a = normalizarUbicacion(origen.value), b = normalizarUbicacion(destino.value); const igual = a && b && a === b; document.getElementById('errorUbicacion').classList.toggle('d-none', !igual); document.getElementById('guardarTraslado').disabled = Boolean(igual); }
+  function filtrarTarifas() { if (!tarifa) return; const sn = String(transportistaId.value || ''); tarifa.value = ''; Array.from(tarifa.options).forEach((o, i) => { if (!i) { o.hidden = false; o.textContent = sn ? 'Seleccione secuencia tarifa' : 'Seleccione transportista'; return; } o.hidden = o.dataset.transportista !== sn; }); tarifa.disabled = !sn; }
+  if (origen) {
+    origen.addEventListener('input', validarUbicacion);
+    destino.addEventListener('input', validarUbicacion);
+    conductor.addEventListener('change', () => { const o = conductor.options[conductor.selectedIndex]; celular.value = o ? (o.dataset.telefono || '') : ''; });
+    filtrarTarifas();
+  }
+  if (window.jQuery && jQuery.fn.select2) {
+    const buscador = jQuery('#transportista_busqueda');
+    buscador.select2({
+      width: '100%',
+      dropdownParent: jQuery('#modalTraslado'),
+            placeholder: 'Escriba razón social, RUT o código',
+      allowClear: true,
+      minimumInputLength: 2,
+      ajax: {
+        url: '{% url "ajax_transportistas_ingreso_camion" %}',
+        dataType: 'json',
+        delay: 250,
+        data: function (params) { return {q: params.term || '', _empresa_id: 1, estricto_empresa: '1'}; },
+        processResults: function (data) { return {results: data.results || []}; }
+      }
+    }).on('select2:select', function (event) {
+      transportistaId.value = String((event.params.data || {}).socionegocio_id || '');
+      filtrarTarifas();
+    }).on('select2:clear', function () {
+      transportistaId.value = '';
+      filtrarTarifas();
+    });
+  }
+})();
+</script>
+{% endblock javascripts %}

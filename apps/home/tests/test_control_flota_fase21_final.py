@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 from datetime import date, timedelta
+from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -184,14 +185,14 @@ class AjusteFinalFase21Tests(TestCase):
         self.assertContains(response, 'inhabilitado o genérico')
         self.assertFalse(CONDUCTOR.objects.filter(EP_NID=self.sbh, CON_CRUT='19455116-9').exists())
 
-    def test_rut_diferente_y_vacio_crean_normalmente(self):
+    def test_documento_diferente_se_guarda_y_vacio_se_rechaza(self):
         self._historico(self.terramar, self.transporte_a, '19455116-9')
         response = self._post_alta(self.terramar, self._datos(self.transporte_b, '247362584', 'Distinto'))
         self.assertEqual(response.status_code, 302)
         response = self._post_alta(self.terramar, self._datos(self.transporte_b, '', 'SinRut'))
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(CONDUCTOR.objects.filter(CON_CNOMBRE='Distinto', CON_CRUT='24736258-4').exists())
-        self.assertTrue(CONDUCTOR.objects.filter(CON_CNOMBRE='SinRut', CON_CRUT='').exists())
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(CONDUCTOR.objects.filter(CON_CNOMBRE='Distinto', CON_CRUT='247362584').exists())
+        self.assertFalse(CONDUCTOR.objects.filter(CON_CNOMBRE='SinRut').exists())
 
     def test_ajax_respeta_empresa_activa_y_reporta_duplicados_historicos(self):
         for rut in ('194551169', '19.455.116-9'):
@@ -204,6 +205,41 @@ class AjusteFinalFase21Tests(TestCase):
         response = self.client.get('/api/conductor/validar-rut/?rut=19455116-9&_empresa_id=2')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()['existe'])
+
+    def test_documentos_internacionales_se_guardan_igual_en_ambas_empresas(self):
+        documentos = ('19455116-5', '15525911-K', '38.504.699', '123.456.789-09')
+        for empresa, transporte in ((self.terramar, self.transporte_a), (self.sbh, self.transporte_sbh)):
+            for indice, documento in enumerate(documentos):
+                with self.subTest(empresa=empresa.pk, documento=documento):
+                    nombre = f'Doc{empresa.pk}{indice}'
+                    response = self._post_alta(empresa, self._datos(transporte, documento, nombre))
+                    self.assertEqual(response.status_code, 302)
+                    conductor = CONDUCTOR.objects.get(CON_CRUT=documento)
+                    if empresa == self.terramar:
+                        self.assertEqual(conductor.CON_CNOMBRE, nombre)
+                    else:
+                        self.assertTrue(CONDUCTOR_EMPRESA.objects.filter(
+                            CON_NID=conductor, EP_NID=empresa, CEM_BHABILITADO=True,
+                        ).exists())
+
+    def test_documentos_evidentemente_invalidos_no_crean_conductor(self):
+        for empresa, transporte in ((self.terramar, self.transporte_a), (self.sbh, self.transporte_sbh)):
+            for indice, documento in enumerate(('000000', '11111-1', '55555-5', '99999999', '111111111', '12345')):
+                with self.subTest(empresa=empresa.pk, documento=documento):
+                    nombre = f'Invalido{empresa.pk}{indice}'
+                    response = self._post_alta(empresa, self._datos(transporte, documento, nombre))
+                    self.assertEqual(response.status_code, 200)
+                    self.assertFalse(CONDUCTOR.objects.filter(CON_CNOMBRE=nombre).exists())
+
+    def test_api_documento_no_verifica_digito_y_detecta_formato_equivalente(self):
+        self._historico(self.sbh, self.transporte_sbh, '19.455.116-5')
+        self._activar(self.sbh)
+        response = self.client.get('/api/conductor/validar-rut/?rut=19455116-5&_empresa_id=2')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['valido'])
+        self.assertTrue(response.json()['existe'])
+        response = self.client.get('/api/conductor/validar-rut/?rut=55555-5&_empresa_id=2')
+        self.assertFalse(response.json()['valido'])
 
     def test_control_masivo_solo_se_renderiza_completo_para_permiso_existente(self):
         self._historico(self.terramar, self.transporte_a, '19455116-9')

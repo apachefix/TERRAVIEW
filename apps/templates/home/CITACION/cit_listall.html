@@ -1,4 +1,5 @@
 {% extends "layouts/base.html" %}
+{% load permission_filters %}
 
 {% block title %} Citaciones {% endblock %} 
 
@@ -15,6 +16,40 @@
     <style>
         #basic-btn td {
             text-align: center;
+        }
+        .tabla-operacion-estanque-sbh th,
+        .tabla-operacion-estanque-sbh td {
+            vertical-align: middle !important;
+        }
+        .tabla-operacion-estanque-sbh .col-acciones {
+            width: 105px;
+            min-width: 95px;
+            white-space: nowrap;
+        }
+        .tabla-operacion-estanque-sbh .col-citacion,
+        .tabla-operacion-estanque-sbh .col-patente {
+            width: 110px;
+            min-width: 100px;
+            white-space: nowrap;
+        }
+        .tabla-operacion-estanque-sbh .col-ingrediente {
+            min-width: 210px;
+            white-space: normal;
+            text-align: left;
+        }
+        .tabla-operacion-estanque-sbh .col-estanque {
+            width: 140px;
+            min-width: 120px;
+            white-space: nowrap;
+        }
+        .tabla-operacion-estanque-sbh .col-fecha {
+            width: 120px;
+            min-width: 115px;
+            white-space: nowrap;
+        }
+        .tabla-operacion-estanque-sbh .col-estado {
+            min-width: 170px;
+            white-space: normal;
         }
         .select2-container--open {
             z-index: 9999 !important;
@@ -174,13 +209,13 @@
                     <div class="row align-items-center">
                         <div class="col-md-12">
                             <div class="page-header-title">
-                                <h5 class="m-b-10">{% if contexto_operacion_terminadas %}Bandeja Operaciones Terminadas{% elif tipo_citacion_actual == 'DESPACHO' or request.path == '/cit_listall_despachos/' %}Lista de citaciones - Despacho{% else %}Lista de citaciones - Recepci&oacute;n{% endif %}</h5>
+                                <h5 class="m-b-10">{% if contexto_operacion_terminadas %}Bandeja Operaciones Terminadas{% elif contexto_operacion_planta %}Operaci&oacute;n Planta{% elif tipo_citacion_actual == 'DESPACHO' or request.path == '/cit_listall_despachos/' %}Lista de citaciones - Despacho{% else %}Lista de citaciones - Recepci&oacute;n{% endif %}</h5>
                             </div>
                             <ul class="breadcrumb">
                                 <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
                                 <li class="breadcrumb-item"><a href="/">TERRAVIEW</a></li>
                                 <li class="breadcrumb-item"><a href="{% if request.path == '/cit_listall_despachos/' %}{% url 'cit_listall_despachos' %}{% else %}{% url 'cit_listall_recepciones' %}{% endif %}">Citaciones</a></li>
-                                <li class="breadcrumb-item">{% if tipo_citacion_actual == 'DESPACHO' or request.path == '/cit_listall_despachos/' %}Despacho{% else %}Recepci&oacute;n{% endif %}</li>
+                                <li class="breadcrumb-item">{% if contexto_operacion_planta %}Operaci&oacute;n Planta{% elif tipo_citacion_actual == 'DESPACHO' or request.path == '/cit_listall_despachos/' %}Despacho{% else %}Recepci&oacute;n{% endif %}</li>
                                 
                             </ul>
                         </div>
@@ -262,13 +297,19 @@
                             {% if contexto_operacion_terminadas %}<h4 class="mb-2">OPERACIONES TERMINADAS</h4>{% endif %}
                             <div class="operacion-tipo-selector">
                                 <a class="btn {% if tipo_citacion_actual == 'RECEPCION' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-                                   href="{% url 'cit_listall_recepciones' %}?contexto={{ contexto_operacion_valor }}&tipo=RECEPCION&empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}">
+                                   href="{{ tab_urls.RECEPCION }}">
                                     <i class="fas fa-truck-loading mr-1"></i> Recepci&oacute;n
                                 </a>
                                 <a class="btn {% if tipo_citacion_actual == 'DESPACHO' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-                                   href="{% url 'cit_listall_recepciones' %}?contexto={{ contexto_operacion_valor }}&tipo=DESPACHO&empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}">
+                                   href="{{ tab_urls.DESPACHO }}">
                                     <i class="fas fa-shipping-fast mr-1"></i> Despacho
                                 </a>
+                                {% if puede_ver_servicio_operacion %}
+                                <a class="btn {% if tipo_citacion_actual == 'SERVICIO' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+                                   href="{{ tab_urls.SERVICIO }}">
+                                    <i class="fas fa-concierge-bell mr-1"></i> Servicio
+                                </a>
+                                {% endif %}
                             </div>
                             {% else %}
                             <h5>Opciones de exportaci&oacute;n</h5>
@@ -290,10 +331,20 @@
                         </div>
                         <div class="card-body">
                             <div class="dt-responsive table-responsive">
-                                <table id="basic-btn" class="table table-striped table-bordered nowrap">
+                                <table id="basic-btn" class="table table-striped table-bordered nowrap{% if listado_operacional_estanque_sbh %} tabla-operacion-estanque-sbh{% endif %}">
                                     <thead>
                                         <tr>
-                                            <th>ACCIONES</th>
+                                            <th{% if listado_operacional_estanque_sbh %} class="col-acciones"{% endif %}>ACCIONES</th>
+                                            {% if contexto_operacion_planta %}
+                                            <th{% if listado_operacional_estanque_sbh %} class="col-patente"{% endif %}>PATENTE</th>
+                                            {% endif %}
+                                            {% if listado_operacional_estanque_sbh %}
+                                            <th class="col-citacion">NÚMERO CITACIÓN</th>
+                                            <th class="col-ingrediente">INGREDIENTE</th>
+                                            <th class="col-estanque">ESTANQUE DESTINO</th>
+                                            <th class="col-fecha">FECHA CITACIÓN</th>
+                                            <th class="col-estado">ESTADO / ETAPA ACTUAL</th>
+                                            {% else %}
                                             <th>NÚMERO CITACION</th>
                                             <th>NÚMERO PLANIFICACION</th>
                                             <th>TIPO DOCUMENTO</th>
@@ -311,11 +362,14 @@
                                                 <th>CLIENTE</th>
                                             {% endif %}
                                             <th>CONDUCTOR</th>
+                                            {% if not contexto_operacion_planta %}
                                             <th>PATENTE</th>
+                                            {% endif %}
                                             <th>TRANSPORTISTA</th>
                                             {% if request.user.is_superuser == True %}
                                                 <th>TARIFA</th>
                                                 <th>DIVISA</th>
+                                            {% endif %}
                                             {% endif %}
                                         </tr>
                                     </thead>
@@ -328,7 +382,7 @@
                                                         <i class="fas fa-history"></i> Ver historial
                                                     </a>
                                                     {% elif contexto_operacion_planta and object.operacion_planta_habilitada %}
-                                                    <a class="btn btn-success {% if object.requiere_accion_usuario %}btn-operacion-alerta{% endif %}" href="{% url 'operacion_planta_citacion' object.pk %}?empresa_id={{ empresa_activa_id }}" title="{% if object.requiere_accion_usuario %}Pendiente para usted: {{ object.nombre_paso_activo }}{% else %}Gestionar operacion{% endif %}">
+                                                    <a class="btn btn-success {% if object.requiere_accion_usuario %}btn-operacion-alerta{% endif %}" href="{% url 'operacion_planta_citacion' object.pk %}?{% if tipo_citacion_actual == 'SERVICIO' %}_empresa_id{% else %}empresa_id{% endif %}={{ empresa_activa_id }}" title="{% if object.requiere_accion_usuario %}Pendiente para usted: {{ object.nombre_paso_activo }}{% else %}Gestionar operacion{% endif %}">
                                                         <i class="fas {% if tipo_citacion_actual == 'DESPACHO' %}fa-shipping-fast{% else %}fa-truck-loading{% endif %}"></i> Operaci&oacute;n
                                                     </a>
                                                     {% elif guardia_ingreso %}
@@ -336,13 +390,16 @@
                                                         <i class="fas fa-truck"></i> Ingreso
                                                     </a>
                                                     {% elif acceso_operacion_planta and object.operacion_planta_habilitada %}
-                                                    <a class="btn btn-success {% if object.requiere_accion_usuario %}btn-operacion-alerta{% endif %}" href="{% url 'operacion_planta_citacion' object.pk %}?empresa_id={{ empresa_activa_id }}" title="{% if object.requiere_accion_usuario %}Pendiente para usted: {{ object.nombre_paso_activo }}{% else %}Gestionar operacion{% endif %}">
+                                                    <a class="btn btn-success {% if object.requiere_accion_usuario %}btn-operacion-alerta{% endif %}" href="{% url 'operacion_planta_citacion' object.pk %}?{% if tipo_citacion_actual == 'SERVICIO' %}_empresa_id{% else %}empresa_id{% endif %}={{ empresa_activa_id }}" title="{% if object.requiere_accion_usuario %}Pendiente para usted: {{ object.nombre_paso_activo }}{% else %}Gestionar operacion{% endif %}">
                                                         <i class="fas {% if tipo_citacion_actual == 'DESPACHO' %}fa-shipping-fast{% else %}fa-truck-loading{% endif %}"></i> Operaci&oacute;n
                                                     </a>
                                                     {% else %}
                                                     <a class="btn btn-primary" href="{% url 'cit_listone' object.pk %}" title="Ver citacion">
                                                         <i class="fas fa-eye"></i>
                                                     </a>
+                                                    {% endif %}
+                                                    {% if request.user|puede_archivar_citacion_forzada:object.EP_NID_id %}
+                                                    <a class="btn btn-outline-warning" href="{% url 'archivar_citacion_forzada' object.pk %}" title="Archivar citación">Archivar citación</a>
                                                     {% endif %}
                                                     {% if permiso_borrar and not contexto_operacion_terminadas %}
                                                     <a class="btn btn-danger delete_citacion" data-href="{% url 'cit_delete' object.pk %}" id="delete_citacion">
@@ -356,6 +413,16 @@
                                                         <i class="fas fa-exchange-alt"></i>
                                                     </a> {% endcomment %}
                                                 </td>
+                                                {% if contexto_operacion_planta %}
+                                                <td{% if listado_operacional_estanque_sbh %} class="col-patente"{% endif %}>{% if listado_operacional_estanque_sbh %}{{ object.patente_operacional }}{% else %}{{ object.operacion_patente|default:'Sin información' }}{% endif %}</td>
+                                                {% endif %}
+                                                {% if listado_operacional_estanque_sbh %}
+                                                <td class="col-citacion">{{ object.pk }}</td>
+                                                <td class="col-ingrediente">{{ object.ingrediente_operacional }}</td>
+                                                <td class="col-estanque">{{ object.estanque_destino }}</td>
+                                                <td class="col-fecha">{{ object.CI_FFECHACITACION|date:'d/m/Y' }}</td>
+                                                <td class="col-estado">{{ object.operacion_estado_visible|default:object.ETAPA_ACTUAL.ET_CCODIGO|default:'Sin registrar' }}</td>
+                                                {% else %}
                                                 <td>{{ object.pk }}</td>
                                                 <td>{{ object.PL_NID.id }}</td>
                                                 <td>{{ object.CI_CTIPODOCUMENTO|default:"" }}</td>
@@ -379,12 +446,15 @@
                                                     <td>{{ object.SN_NID.SN_CRAZONSOCIAL|default:'-' }}</td>
                                                 {% endif %}
                                                 <td>{{ object.operacion_conductor|default:'Sin información' }}</td>
+                                                {% if not contexto_operacion_planta %}
                                                 <td>{{ object.operacion_patente|default:'Sin información' }}</td>
+                                                {% endif %}
                                                
                                                 <td>{{ object.operacion_transportista|default:'Sin información' }}</td>
                                                 {% if request.user.is_superuser == True %}
                                                     <td>$ {{ object.CI_NVALORTARIFA|custom_number_format|default:'-' }}</td>
                                                     <td>{{ object.TAR_NID.TAR_CDIVISA|default:'-' }}</td>
+                                                {% endif %}
                                                 {% endif %}
                                             </tr>
                                         {% endfor %}
@@ -537,7 +607,15 @@
             setTimeout(function () {
                 if (!$.fn.DataTable.isDataTable('#basic-btn')) {
                     $('#basic-btn').DataTable({
+                        {% if tipo_citacion_actual == 'SERVICIO' %}
+                        dom: 'Bfrtip',
+                        buttons: ['copyHtml5', 'csvHtml5', 'excelHtml5', 'print'].map(function (tipo) {
+                            return {extend: tipo, exportOptions: {columns: function (indice) { return indice !== 0; }}};
+                        }),
+                        columnDefs: [{targets: 0, orderable: false, searchable: false}],
+                        {% else %}
                         dom: 'frtip',
+                        {% endif %}
                         aaSorting: []
                     });
                 }

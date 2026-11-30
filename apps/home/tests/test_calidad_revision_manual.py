@@ -130,6 +130,9 @@ class CalidadRevisionManualTests(TestCase):
         return {
             'empresa_id': citacion.EP_NID_id,
             'numero_guia': citacion.CI_CNUMERODOCUMENTO,
+            'producto': 'Producto de prueba',
+            'proveedor': 'Proveedor de prueba',
+            'fecha_referencia': timezone.localdate(citacion.CI_FFECHACITACION).isoformat(),
             'estado': estado,
             'origen': 'EXCEL_CALIDAD',
             'observacion': 'Resultado informado por bot',
@@ -147,8 +150,11 @@ class CalidadRevisionManualTests(TestCase):
 
     def crear_rechazo_revisable(self, guia='GUIA-REV-MANUAL'):
         citacion = self.crear_proceso(guia=guia)
-        response = self.post_bot(citacion, 'RECHAZADO', f'bot-{guia}')
-        self.assertEqual(response.status_code, 200)
+        # Estado historico creado por un Bot anterior al cierre manual exclusivo.
+        RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).update(
+            RCO_CESTADO=RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION,
+            RCO_CORIGEN=RESULTADO_CALIDAD_OPERACION.Origen.EXCEL_CALIDAD,
+        )
         return citacion
 
     def resolver_manual(self, citacion, usuario=None, decision='APROBADO', comentario='Revision conforme'):
@@ -165,17 +171,18 @@ class CalidadRevisionManualTests(TestCase):
                 },
             )
 
-    def test_bot_aprobado_sbh_mantiene_flujo_y_callback_sap(self):
+    def test_bot_aprobado_sbh_no_decide_ni_agenda_sap(self):
         citacion = self.crear_proceso(guia='GUIA-BOT-APROBADO')
         with self.captureOnCommitCallbacks(execute=False) as callbacks:
             response = self.post_bot(citacion, 'APROBADO', 'bot-aprobado-sbh')
 
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.APROBADO)
-        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['codigo'], 'CALIDAD_MANUAL_REQUERIDA')
+        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.PENDIENTE)
+        self.assertEqual(callbacks, [])
 
-    def test_bot_rechazado_sbh_queda_pendiente_revision_sin_efectos_terminales(self):
+    def test_bot_rechazado_sbh_no_decide_ni_crea_estado_intermedio(self):
         citacion = self.crear_proceso(guia='GUIA-BOT-RECHAZADO')
         with patch.object(
             calidad_service,
@@ -187,29 +194,17 @@ class CalidadRevisionManualTests(TestCase):
         citacion.refresh_from_db()
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
         evento = EVENTO_INTEGRACION_CALIDAD.objects.get(EIC_CID_EVENTO='bot-rechazado-sbh')
-        historial = resultado.historial.order_by('-id').first()
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json()['estado_actual'],
-            resultado.Estado.RECHAZADO_PENDIENTE_REVISION,
-        )
-        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
-        self.assertEqual(resultado.RCO_CORIGEN, resultado.Origen.EXCEL_CALIDAD)
-        self.assertEqual(resultado.RCO_CRESPONSABLE_SISTEMA, 'BOT_CALIDAD_EXCEL')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['codigo'], 'CALIDAD_MANUAL_REQUERIDA')
+        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.PENDIENTE)
         self.assertFalse(resultado.RCO_BAUTORIZA_SALIDA)
         self.assertFalse(resultado.RCO_BCIERRE_AUTOMATICO)
         self.assertIsNone(resultado.RCO_FCIERRE)
         self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
         self.assertIsNone(citacion.CI_FFECHATERMINO)
         self.assertEqual(evento.EIC_CESTADO_SOLICITADO, resultado.Estado.RECHAZADO)
-        self.assertEqual(evento.EIC_CRESULTADO, 'PENDIENTE_REVISION_MANUAL')
-        self.assertEqual(historial.RCH_CESTADO_ANTERIOR, resultado.Estado.PENDIENTE)
-        self.assertEqual(
-            historial.RCH_CESTADO_NUEVO,
-            resultado.Estado.RECHAZADO_PENDIENTE_REVISION,
-        )
-        self.assertEqual(historial.RCH_CORIGEN, resultado.Origen.EXCEL_CALIDAD)
-        self.assertEqual(historial.RCH_COBSERVACION, 'Resultado informado por bot')
+        self.assertEqual(evento.EIC_CRESULTADO, 'CALIDAD_MANUAL_REQUERIDA')
+        self.assertFalse(resultado.historial.exclude(RCH_CEVENTO='CALIDAD_INICIO').exists())
         self.assertFalse(
             OPERACION_PLANTA_LOG.objects.filter(
                 CI_NID=citacion,
@@ -245,17 +240,11 @@ class CalidadRevisionManualTests(TestCase):
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
         self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
 
-    def test_calidad_aprueba_manual_con_historial_y_callback_sap_post_commit(self):
+    def test_ruta_historica_revision_no_aprueba_sbh_sin_sap(self):
         citacion = self.crear_rechazo_revisable('GUIA-APROBACION-MANUAL')
         with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch.object(
-            calidad_service,
-            'get_goods_receipt_draft_guide_status',
-            return_value={'sent': False, 'docentry': None},
-        ), patch.object(
-            calidad_service,
-            '_crear_borrador_sap_recepcion_interno_post_commit',
-            return_value={'success': True},
-        ) as crear_draft:
+            calidad_service, '_crear_borrador_sap_recepcion_interno_post_commit',
+        ) as crear_draft, patch('apps.home.views.usuario_puede_paso_operacion', return_value=True):
             with self.captureOnCommitCallbacks(execute=True) as callbacks:
                 response = self.resolver_manual(
                     citacion,
@@ -263,43 +252,33 @@ class CalidadRevisionManualTests(TestCase):
                 )
 
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
-        historial = resultado.historial.order_by('-id').first()
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.APROBADO)
-        self.assertEqual(resultado.RCO_CORIGEN, resultado.Origen.REVISION_MANUAL)
-        self.assertEqual(resultado.RCO_COBSERVACION, 'Aprobado luego de revision humana')
-        self.assertEqual(historial.RCH_CESTADO_ANTERIOR, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
-        self.assertEqual(historial.RCH_CESTADO_NUEVO, resultado.Estado.APROBADO)
-        self.assertEqual(historial.RCH_CORIGEN, resultado.Origen.REVISION_MANUAL)
-        self.assertEqual(historial.RCH_COBSERVACION, 'Aprobado luego de revision humana')
-        self.assertEqual(historial.US_NID, self.calidad)
-        self.assertEqual(len(callbacks), 1)
-        crear_draft.assert_called_once()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
+        self.assertEqual(callbacks, [])
+        crear_draft.assert_not_called()
 
-    def test_doble_aprobacion_manual_no_duplica_historial_ni_callback(self):
+    def test_doble_post_ruta_historica_no_modifica_calidad(self):
         citacion = self.crear_rechazo_revisable('GUIA-DOBLE-APROBACION')
-        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+            'apps.home.views.usuario_puede_paso_operacion', return_value=True,
+        ):
             with self.captureOnCommitCallbacks(execute=False) as callbacks_primera:
                 primera = self.resolver_manual(citacion, comentario='Primera decision')
             with self.captureOnCommitCallbacks(execute=False) as callbacks_segunda:
                 segunda = self.resolver_manual(citacion, comentario='Segunda decision')
 
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
-        self.assertEqual(primera.status_code, 200)
+        self.assertEqual(primera.status_code, 409)
         self.assertEqual(segunda.status_code, 409)
-        self.assertEqual(len(callbacks_primera), 1)
+        self.assertEqual(callbacks_primera, [])
         self.assertEqual(callbacks_segunda, [])
-        self.assertEqual(
-            resultado.historial.filter(
-                RCH_CESTADO_ANTERIOR=resultado.Estado.RECHAZADO_PENDIENTE_REVISION,
-                RCH_CESTADO_NUEVO=resultado.Estado.APROBADO,
-            ).count(),
-            1,
-        )
+        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
 
-    def test_calidad_confirma_rechazo_terminal_sin_sap(self):
+    def test_ruta_historica_tampoco_confirma_rechazo_sbh(self):
         citacion = self.crear_rechazo_revisable('GUIA-RECHAZO-DEFINITIVO')
-        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch.object(
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+            'apps.home.views.usuario_puede_paso_operacion', return_value=True,
+        ), patch.object(
             calidad_service,
             '_crear_borrador_sap_recepcion_interno_post_commit',
         ) as crear_draft:
@@ -312,39 +291,27 @@ class CalidadRevisionManualTests(TestCase):
 
         citacion.refresh_from_db()
         resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
-        historial = resultado.historial.order_by('-id').first()
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO)
-        self.assertTrue(resultado.RCO_BAUTORIZA_SALIDA)
-        self.assertTrue(resultado.RCO_BCIERRE_AUTOMATICO)
-        self.assertIsNotNone(resultado.RCO_FCIERRE)
-        self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
-        self.assertIsNotNone(citacion.CI_FFECHATERMINO)
-        self.assertEqual(historial.RCH_CEVENTO, 'CALIDAD_REVISION_MANUAL_RECHAZADA')
-        self.assertTrue(
-            OPERACION_PLANTA_LOG.objects.filter(
-                CI_NID=citacion,
-                OPL_CPASO='CALIDAD_SALIDA_AUTORIZADA',
-            ).exists()
-        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO_PENDIENTE_REVISION)
+        self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, OPL_CPASO='CALIDAD_SALIDA_AUTORIZADA',
+        ).exists())
         self.assertEqual(callbacks, [])
         crear_draft.assert_not_called()
 
-    def test_rechazo_sin_evento_bot_conserva_comportamiento_terminal(self):
+    def test_rechazo_bot_directo_sbh_esta_bloqueado(self):
         citacion = self.crear_proceso(guia='GUIA-SIN-EVENTO-BOT')
-        registro, cambiado = procesar_resultado_calidad(
-            citacion,
-            RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
-            RESULTADO_CALIDAD_OPERACION.Origen.EXCEL_CALIDAD,
-            observacion='Rechazo sin evento persistido',
-            usuario=self.calidad,
-            responsable_sistema='BOT_CALIDAD_EXCEL',
-        )
-
-        citacion.refresh_from_db()
-        self.assertTrue(cambiado)
-        self.assertEqual(registro.RCO_CESTADO, registro.Estado.RECHAZADO)
-        self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+        with self.assertRaisesMessage(ValueError, 'se decide manualmente'):
+            procesar_resultado_calidad(
+                citacion,
+                RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
+                RESULTADO_CALIDAD_OPERACION.Origen.EXCEL_CALIDAD,
+                observacion='Rechazo sin evento persistido',
+                usuario=self.calidad,
+                responsable_sistema='BOT_CALIDAD_EXCEL',
+            )
+        self.assertEqual(RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion).RCO_CESTADO, 'PENDIENTE')
 
     def test_estado_intermedio_no_se_puede_forzar_sin_rechazo_bot(self):
         citacion = self.crear_proceso(guia='GUIA-INTERMEDIO-FORZADO')
@@ -384,6 +351,12 @@ class CalidadRevisionManualTests(TestCase):
 
                 citacion.refresh_from_db()
                 resultado = RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=citacion)
+                if tipo == 'RECEPCION':
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.PENDIENTE)
+                    self.assertEqual(callbacks, [])
+                    crear_draft.assert_not_called()
+                    continue
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(resultado.RCO_CESTADO, resultado.Estado.RECHAZADO)
                 self.assertNotEqual(

@@ -33,9 +33,9 @@ class RecepcionSbhBlContenedorTests(SimpleTestCase):
             'Booking': 'BOOK1',
         }
 
-    @patch('apps.home.sap_di_api._rows')
-    def test_consultar_pedido_separa_bl_y_contenedor(self, rows):
-        rows.return_value = [self.sap_row]
+    @patch('apps.home.sap_di_api._first_row')
+    def test_consultar_pedido_separa_bl_y_contenedor(self, first_row):
+        first_row.return_value = self.sap_row
 
         resultado = sap_di_api.consultar_pedido_sap('456', 'ITEM01', 'P001')
 
@@ -43,7 +43,7 @@ class RecepcionSbhBlContenedorTests(SimpleTestCase):
         self.assertEqual(resultado['contenedor'], 'CONT123')
         self.assertEqual(resultado['bl'], 'BL9988')
         self.assertEqual(resultado['bl_contenedor'], 'CONT123')
-        sql, params = rows.call_args.args
+        sql, params = first_row.call_args.args
         self.assertIn('T1."U_NXContenedor" AS "Contenedor"', sql)
         self.assertIn('T1."U_BL" AS "BL"', sql)
         self.assertIn('AND T0."CardCode" = ?', sql)
@@ -84,6 +84,13 @@ class RecepcionSbhBlContenedorTests(SimpleTestCase):
         defaults = update_or_create.call_args.kwargs['defaults']
         self.assertEqual(defaults['CDO_CBL'], '')
 
+        views.guardar_detalle_operacional_citacion(
+            citacion,
+            {'guia': 'GUIA-REGISTRADA-EN-ETAPA-POSTERIOR'},
+        )
+        defaults = update_or_create.call_args.kwargs['defaults']
+        self.assertEqual(defaults['CDO_CGUIA'], 'GUIA-REGISTRADA-EN-ETAPA-POSTERIOR')
+
     @patch('apps.home.views.consultar_pedido_sap')
     def test_endpoint_buscar_opor_no_mezcla_bl_contenedor(self, consultar):
         consultar.return_value = {
@@ -110,22 +117,28 @@ class RecepcionSbhBlContenedorTests(SimpleTestCase):
         self.assertEqual(data['data'][0]['bl'], 'BL9988')
         self.assertEqual(data['data'][0]['bl_contenedor'], 'CONT123')
 
-    def test_modal_sbh_bl_es_readonly_solo_cuando_sap_trae_valor(self):
+    def test_partial_recepcion_oculta_guia_y_deja_editables_sugerencias_sap(self):
         template = Path(
-            'apps/templates/home/PLANIFICACION/pla_addone.html'
+            'apps/templates/home/PLANIFICACION/_etapa0_recepcion_form.html'
+        ).read_text(encoding='utf-8')
+        script = Path(
+            'apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html'
         ).read_text(encoding='utf-8')
 
-        for field_id in (
-            'guia', 'cda', 'di', 'nave_naviera', 'booking',
-            'contenedor', 'fecha_produccion', 'fecha_vencimiento', 'sui',
-        ):
-            self.assertIn(f'id="{field_id}" name="{field_id}" readonly', template)
-        self.assertIn("setValue('contenedor', item.contenedor || '');", template)
-        self.assertIn('id="bl" name="bl">', template)
-        self.assertIn('actualizarBlRecepcionSbh(item.bl);', template)
-        self.assertIn('if (!ES_RECEPCION_SBH) return;', template)
-        self.assertIn("$('#bl').val(bl).prop('readonly', bl.length > 0);", template)
-        self.assertGreaterEqual(template.count("actualizarBlRecepcionSbh('');"), 2)
+        self.assertNotIn('id="guia"', template)
+        self.assertNotIn('name="guia"', template)
+        for field_id in ('bl', 'nave_naviera', 'booking', 'contenedor'):
+            self.assertIn(f'id="{field_id}" name="{field_id}"', template)
+            self.assertNotIn(f'id="{field_id}" name="{field_id}" readonly', template)
+        self.assertIn("setValue('contenedor', item.contenedor || '');", script)
+        self.assertIn("setValue('nave_naviera', item.nave_naviera || '');", script)
+        self.assertIn("setValue('booking', item.booking || '');", script)
+        self.assertIn('actualizarBlRecepcionSbh(item.bl);', script)
+        self.assertIn("$('#bl').val(bl);", script)
+        self.assertNotIn("setValue('guia'", script)
+        self.assertNotIn('citacion.guia =', script)
+        self.assertIn('delete citacion.guia;', script)
+        self.assertNotIn('esRecepcionEstanqueSbhSeleccionada', script)
         self.assertEqual(
             CITACION_DETALLE_OPERACIONAL._meta.get_field('CDO_CBL_CONTENEDOR').column,
             'CDO_CBL_CONTENEDOR',

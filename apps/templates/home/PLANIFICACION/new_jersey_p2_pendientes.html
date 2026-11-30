@@ -21,7 +21,7 @@
           <td>{% if fila.p2 %}<a href="{% url 'operacion_planta_citacion' fila.p2.id %}?_empresa_id={{ empresa_activa_id }}">#{{ fila.p2.id }}</a>{% else %}—{% endif %}</td>
           <td>{% if fila.p3 %}#{{ fila.p3.id }}{% else %}Pendiente{% endif %}</td>
           <td>{{ fila.guia|default:'—' }}</td><td>{{ fila.contenedor|default:'—' }}</td><td>{{ fila.item_code|default:'—' }}</td>
-          <td>{{ fila.producto|default:'—' }}</td><td>{{ fila.operacion.ONJ_CMODALIDAD }}</td><td>{{ fila.estado_fila }}<br><small class="text-muted">{{ fila.operacion.ONJ_CESTADO }}</small></td>
+          <td>{{ fila.producto|default:'—' }}</td><td>{{ fila.operacion.ONJ_CMODALIDAD }}</td><td>{{ fila.estado_visible }}<br><small class="text-muted">{{ fila.operacion.ONJ_CESTADO }}</small></td>
           <td>{{ fila.proveedor|default:'—' }}</td><td>{{ fila.pedido_sap|default:'—' }}</td><td>{{ fila.lote_sap|default:'—' }}</td>
           <td>{{ fila.tk_destino|default:'—' }}</td><td>{{ fila.empresa_transporte|default:'—' }}</td><td>{{ fila.patente_esperada|default:'—' }}</td>
           <td>
@@ -34,8 +34,12 @@
               <a class="btn btn-outline-primary btn-sm" href="{% url 'operacion_planta_citacion' fila.p2.id %}?_empresa_id={{ empresa_activa_id }}">Ver P2</a>
             {% elif fila.tipo_proceso == 'P3' and not fila.p3 %}
               <button class="btn btn-success btn-sm" type="button" data-toggle="modal" data-target="#iniciarP3{{ fila.operacion.id }}">Iniciar P3</button>
+            {% elif fila.p3_pendiente_ingreso %}
+              <span class="badge badge-warning">P3 programado · pendiente ingreso</span>
+            {% elif fila.estado_p3 == 'COMPLETADO' %}
+              <span class="badge badge-success">P3 completado</span>
             {% else %}
-              <span class="badge badge-info">P3 iniciado</span>
+              <span class="badge badge-info">P3 en operación</span>
             {% endif %}
           </td>
         </tr>

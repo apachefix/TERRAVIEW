@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
+from django.http import HttpResponse
 from django.test import RequestFactory, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.template.loader import render_to_string
@@ -22,8 +24,10 @@ from apps.home.models import (
     CITACION_ITEM,
     CITACION_PROSESA_RELACION,
     DATO_OPERACION,
+    ETAPA_LOG,
     DETALLE_SECUENCIA,
     EMPRESA,
+    ESTANQUE_RESERVA,
     ETAPA,
     ITEM,
     OPERACION_PLANTA_LOG,
@@ -74,6 +78,18 @@ from apps.home.views import (
 
 
 class RecepcionProsesaTestCase(TestCase):
+    @staticmethod
+    def _template_etapa0_recepcion():
+        directorio = Path(views.__file__).resolve().parents[1] / 'templates' / 'home' / 'PLANIFICACION'
+        return '\n'.join(
+            (directorio / nombre).read_text(encoding='utf-8')
+            for nombre in (
+                'pla_addone.html',
+                '_etapa0_recepcion_form.html',
+                '_etapa0_recepcion_scripts.html',
+            )
+        )
+
     @classmethod
     def setUpTestData(cls):
         User = get_user_model()
@@ -379,6 +395,418 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertNotIn('ASISTENTE C D', [perfil for _, perfiles in pasos_2 for perfil in perfiles])
         self.assertNotIn(PASO_BORRADOR_SAP, [paso for paso, _ in pasos_1 + pasos_2])
 
+    def test_listado_planificaciones_usa_subtipos_reales_sin_cambiar_tipo(self):
+        self.usuario.is_superuser = True
+        self.usuario.save(update_fields=['is_superuser'])
+        USERS_EMPRESA.objects.create(US_NID=self.usuario, EP_NID=self.empresa)
+        self.client.force_login(self.usuario)
+        session = self.client.session
+        session['empresa_id'] = self.empresa.id
+        session.save()
+        response = self.client.get(reverse('pla_listall'), {
+            '_empresa_id': 2, 'tipo': 'RECEPCION', 'flujo': 'INGRESO_MERCADERIA',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'RECEPCIÓN - BODEGA EXTERNA / PROSESA PISO 1 / PROSESA PISO 2')
+        self.assertEqual(self.planificacion.PL_CTIPOCUPO, 'RECEPCION')
+
+    def _log_piso_1(self, paso, estado=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO):
+        return OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa,
+            PL_NID=self.planificacion, CI_NID=self.origen,
+            OPL_CPASO=paso, OPL_CPERFIL_RESPONSABLE='ASISTENTE C D',
+            OPL_CESTADO=estado,
+        )
+
+    def test_piso_1_nuevo_exige_muestra_antes_del_deposito(self):
+        self._log_piso_1('Pesaje Entrada')
+        _, pasos = obtener_pasos_operacion_citacion(self.origen)
+        self.assertEqual([paso for paso, _ in pasos], [
+            'Pesaje Entrada', 'Toma de muestra', PASO_PROSESA_DEPOSITAR_PISO_1,
+            'Pesaje Salida', 'Autorizar Salida', 'Confirmar Salida',
+        ])
+        with patch('apps.home.views.obtener_boton_operacional_desde_etapa_tecnica', return_value='Pesaje Entrada'):
+            activo, responsables, _ = views.obtener_paso_activo_operacion(self.origen)
+        self.assertEqual((activo, responsables), ('Toma de muestra', ['ASISTENTE C D']))
+        with self.assertRaisesRegex(ValueError, 'completar Toma de muestra'):
+            views._iniciar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.origen, OPL_CPASO=views.EVENTO_PROSESA_PISO_1_SALIDA_TEMPORAL,
+        ).exists())
+
+        nombre_flujo, _ = obtener_pasos_operacion_citacion(self.origen)
+        config = views._config_accion_toma_muestra(nombre_flujo, self.origen)
+        self.assertEqual(config['accion_label'], 'Toma de muestra')
+        self.assertTrue(config['mide_tiempo_toma_muestra'])
+        metadata = views._registrar_toma_muestra_accion(
+            self.origen, self.usuario, nombre_flujo, 'Muestra tomada',
+        )
+        self.assertEqual(metadata['usuario'], self.usuario.username)
+        self.assertTrue(metadata['fecha_iso'])
+        final = views._finalizar_tiempo_toma_muestra(self.origen, self.usuario, nombre_flujo)
+        self.assertTrue(final['finalizada'])
+        self._log_piso_1('Toma de muestra')
+        activo, responsables, _ = views.obtener_paso_activo_operacion(self.origen)
+        self.assertEqual((activo, responsables), (PASO_PROSESA_DEPOSITAR_PISO_1, ['ASISTENTE C D']))
+        inicio, creado = views._iniciar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
+        self.assertTrue(creado)
+        self.assertTrue(inicio['iniciada'])
+        self.assertFalse(views.usa_orden_historico_prosesa_piso_1(self.origen))
+        self.assertIn('Toma de muestra', [paso for paso, _ in obtener_pasos_operacion_citacion(self.origen)[1]])
+        views._finalizar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[0], 'Pesaje Salida')
+        self._log_piso_1('Pesaje Salida')
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[:2], ('Autorizar Salida', ['ASISTENTE RECEPCION']))
+
+    def test_piso_1_historico_con_deposito_iniciado_no_exige_muestra_retroactiva(self):
+        self._log_piso_1('Pesaje Entrada')
+        self._log_piso_1(
+            views.EVENTO_PROSESA_PISO_1_SALIDA_TEMPORAL,
+            OPERACION_PLANTA_LOG.ESTADO_PENDIENTE,
+        )
+        self.assertTrue(views.usa_orden_historico_prosesa_piso_1(self.origen))
+        self.assertEqual(
+            [paso for paso, _ in obtener_pasos_operacion_citacion(self.origen)[1]],
+            ['Pesaje Entrada', PASO_PROSESA_DEPOSITAR_PISO_1, 'Pesaje Salida', 'Autorizar Salida', 'Confirmar Salida'],
+        )
+        views._validar_salida_temporal_prosesa_piso_1(self.origen)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[0], PASO_PROSESA_DEPOSITAR_PISO_1)
+
+    def _post_autorizar_piso_1(self, datos, autorizado=True):
+        request = RequestFactory().post('/operacion-planta/autorizar-salida/', datos)
+        request.user = self.usuario
+        with (
+            patch('apps.home.views.usuario_es_operacion_planta', return_value=True),
+            patch('apps.home.views._obtener_citacion_operacion_planta_ajax', return_value=(self.origen, None)),
+            patch('apps.home.views._usuario_tiene_acceso_empresa', return_value=True),
+            patch('apps.home.views.usuario_puede_paso_operacion', return_value=autorizado),
+            patch('apps.home.views.obtener_boton_operacional_desde_etapa_tecnica', return_value='Pesaje Entrada'),
+        ):
+            return views.ajax_operacion_planta_autorizar_salida(request, self.origen.id)
+
+    def _preparar_autorizar_piso_1(self):
+        for paso in ('Pesaje Entrada', 'Toma de muestra', PASO_PROSESA_DEPOSITAR_PISO_1, 'Pesaje Salida'):
+            self._log_piso_1(paso)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[:2], ('Autorizar Salida', ['ASISTENTE RECEPCION']))
+
+    def test_piso_1_autorizar_salida_exige_ticket_firma_y_conformidad(self):
+        self._preparar_autorizar_piso_1()
+        self.assertEqual(self._post_autorizar_piso_1({'ticket_validado': '1'}).status_code, 409)
+        ticket = self._crear_ticket_prosesa(self.origen, 'SAL', 12000, 'PISO1')
+        with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
+            self.assertEqual(self._post_autorizar_piso_1({}).status_code, 409)
+            self.assertEqual(self._post_autorizar_piso_1({'ticket_validado': '1'}).status_code, 409)
+            conforme = self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI'})
+            self.assertEqual(conforme.status_code, 200)
+            self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.origen, OPL_CPASO='Autorizar Salida').exists())
+            autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
+        self.assertEqual(autorizado.status_code, 200, autorizado.content)
+        metadata = views._leer_metadata_autorizar_salida(self.origen)
+        self.assertEqual(metadata['ticket_validacion']['ticket_dato_id'], ticket.id)
+        self.assertEqual(metadata['ticket_validacion']['usuario_id'], self.usuario.id)
+        self.assertEqual(metadata['recepcion_conforme'], 'SI')
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[:2], ('Confirmar Salida', ['GUARDIA PORTERIA']))
+        self.assertEqual(CAMION_PATIO.objects.get(CI_NID=self.origen).CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        self.assertEqual(self.origen.CI_CESTADO, 'EN PROCESO')
+
+    def test_piso_1_no_conforme_exige_observacion_y_guardia_no_autoriza(self):
+        self._preparar_autorizar_piso_1()
+        ticket = self._crear_ticket_prosesa(self.origen, 'SAL', 12000, 'PISO1')
+        self.assertEqual(self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'NO'}).status_code, 409)
+        self.assertEqual(self._post_autorizar_piso_1({'ticket_validado': '1'}, autorizado=False).status_code, 403)
+        with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
+            guardado = self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'NO', 'observacion_descarga': 'Diferencia de peso'})
+            self.assertEqual(guardado.status_code, 200, guardado.content)
+            autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
+        self.assertEqual(autorizado.status_code, 200, autorizado.content)
+        self.assertEqual(views._leer_metadata_autorizar_salida(self.origen)['observacion_descarga'], 'Diferencia de peso')
+
+    def test_piso_1_pesaje_historico_conserva_confirmar_salida_sin_log_ficticio(self):
+        self._preparar_autorizar_piso_1()
+        pesaje = OPERACION_PLANTA_LOG.objects.get(CI_NID=self.origen, OPL_CPASO='Pesaje Salida')
+        OPERACION_PLANTA_LOG.objects.filter(pk=pesaje.pk).update(
+            OPL_FFECHAREGISTRO=views.CORTE_AUTORIZAR_SALIDA_PROSESA_PISO_1 - views.timedelta(seconds=1),
+        )
+        self.assertTrue(views.usa_salida_historica_prosesa_piso_1(self.origen))
+        self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[:2], ('Confirmar Salida', ['GUARDIA PORTERIA']))
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.origen, OPL_CPASO='Autorizar Salida').exists())
+
+    def test_piso_1_autorizacion_cambia_indicador_y_muestra_ticket(self):
+        asistente = self._usuario_operacional('recepcion_autoriza_piso1', 'ASISTENTE_RECEPCION')
+        guardia = self._usuario_operacional('guardia_confirma_piso1', 'GUARDIA_PORTERIA')
+        self._preparar_autorizar_piso_1()
+        ticket = self._crear_ticket_prosesa(self.origen, 'SAL', 12000, 'PISO1')
+        parametros = {'operacion_habilitada': True, 'etapa_preoperacional': ''}
+        self.assertTrue(views.requiere_accion_operacion_planta(self.origen, asistente, 2, **parametros))
+        self.assertFalse(views.requiere_accion_operacion_planta(self.origen, guardia, 2, **parametros))
+        self._iniciar_sesion_operacional(asistente)
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
+            panel = self.client.get(reverse('operacion_planta_citacion', args=[self.origen.id]), {'_empresa_id': 2})
+        self.assertEqual(panel.status_code, 200)
+        self.assertContains(panel, 'He revisado y valido el Ticket de Pesaje de Salida.')
+        self.assertContains(panel, f'{self.origen.id}-SAL')
+        self.assertContains(panel, reverse('ajax_operacion_planta_descargar_ticket_pesaje'))
+        with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
+            self.assertEqual(self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI'}).status_code, 200)
+            self.assertEqual(self._post_autorizar_piso_1({'ticket_validado': '1'}).status_code, 200)
+        self.assertFalse(views.requiere_accion_operacion_planta(self.origen, asistente, 2, **parametros))
+        self.assertTrue(views.requiere_accion_operacion_planta(self.origen, guardia, 2, **parametros))
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            antes = self.client.post(reverse('operacion_planta_guardar_paso', args=[self.origen.id]), {
+                '_empresa_id': 2, 'paso': 'Confirmar Salida',
+            })
+        self.assertEqual(antes.status_code, 403)
+        self._iniciar_sesion_operacional(guardia)
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            cierre = self.client.post(reverse('operacion_planta_guardar_paso', args=[self.origen.id]), {
+                '_empresa_id': 2, 'paso': 'Confirmar Salida',
+            })
+        self.assertEqual(cierre.status_code, 200, cierre.content)
+        camion = CAMION_PATIO.objects.get(CI_NID=self.origen)
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA)
+        self.origen.refresh_from_db()
+        self.assertEqual(self.origen.CI_CESTADO, views.ESTADO_PROSESA_ESPERANDO_RETIRO)
+
+    def test_piso_1_endpoints_comunes_y_post_de_deposito_bloqueado(self):
+        self._log_piso_1('Pesaje Entrada')
+        request_deposito = RequestFactory().post('/operacion-planta/iniciar-ciclo/', {})
+        request_deposito.user = self.usuario
+        parches = (
+            patch('apps.home.views.Verificar_empresa', return_value=2),
+            patch('apps.home.views.usuario_puede_acceder_operacion_planta_empresa', return_value=True),
+            patch('apps.home.views.usuario_es_operacion_planta', return_value=True),
+            patch('apps.home.views.usuario_puede_paso_operacion', return_value=True),
+            patch('apps.home.views.citacion_habilitada_operacion', return_value=True),
+        )
+        with parches[0], parches[1], parches[2], parches[3], parches[4]:
+            bloqueado = views.ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa(
+                request_deposito, self.origen.id,
+            )
+            self.assertEqual(bloqueado.status_code, 400)
+            self.assertIn('Toma de muestra', json.loads(bloqueado.content)['message'])
+            request_salto = RequestFactory().post(
+                '/operacion-planta/guardar-paso/',
+                {'paso': PASO_PROSESA_DEPOSITAR_PISO_1},
+            )
+            request_salto.user = self.usuario
+            salto = views.OPERACION_PLANTA_GUARDAR_PASO(request_salto, self.origen.id)
+            self.assertEqual(salto.status_code, 409)
+            self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+                CI_NID=self.origen, OPL_CPASO=PASO_PROSESA_DEPOSITAR_PISO_1,
+            ).exists())
+
+            request_accion = RequestFactory().post('/operacion-planta/muestra/', {'observacion': 'Muestra tomada'})
+            request_accion.user = self.usuario
+            accion = views.ajax_operacion_planta_registrar_accion_toma_muestra(
+                request_accion, self.origen.id,
+            )
+            self.assertEqual(accion.status_code, 200)
+            self.assertTrue(json.loads(accion.content)['success'])
+
+            request_finalizar = RequestFactory().post(
+                '/operacion-planta/guardar-paso/',
+                {'paso': 'Toma de muestra', 'observacion': 'Finalizada'},
+            )
+            request_finalizar.user = self.usuario
+            finalizada = views.OPERACION_PLANTA_GUARDAR_PASO(
+                request_finalizar, self.origen.id,
+            )
+            self.assertEqual(finalizada.status_code, 200)
+            self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
+                CI_NID=self.origen, OPL_CPASO='Toma de muestra',
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            ).exists())
+            self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[0], PASO_PROSESA_DEPOSITAR_PISO_1)
+
+            permitido = views.ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa(
+                request_deposito, self.origen.id,
+            )
+            self.assertEqual(permitido.status_code, 200)
+            self.assertTrue(json.loads(permitido.content)['success'])
+
+    def test_piso_2_no_recibe_toma_de_muestra(self):
+        self.assertEqual(obtener_pasos_operacion_citacion(self.retiro)[1], PASOS_RECEPCION_PROSESA_PISO_2)
+
+    def test_piso_1_indicador_sigue_solo_el_paso_activo(self):
+        asistente = self._usuario_operacional('cd_muestra_piso1', 'ASISTENTE_C_D')
+        romana = self._usuario_operacional('romana_muestra_piso1', 'OPERADOR_ROMANA')
+        self._log_piso_1('Pesaje Entrada')
+        parametros = {'operacion_habilitada': True, 'etapa_preoperacional': ''}
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            self.origen, asistente, self.empresa.id, **parametros,
+        ))
+        self.assertEqual(self.origen.nombre_paso_activo, 'Toma de muestra')
+        self.assertFalse(views.requiere_accion_operacion_planta(
+            self.origen, romana, self.empresa.id, **parametros,
+        ))
+        self._log_piso_1('Toma de muestra')
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            self.origen, asistente, self.empresa.id, **parametros,
+        ))
+        self.assertEqual(self.origen.nombre_paso_activo, PASO_PROSESA_DEPOSITAR_PISO_1)
+
+    def test_piso_1_fuera_temporal_sigue_activo_y_retorno_deriva_a_romana(self):
+        asistente = self._usuario_operacional('cd_retorno_piso1', 'ASISTENTE_C_D')
+        porteria = self._usuario_operacional('porteria_retorno_piso1', 'GUARDIA_PORTERIA')
+        romana = self._usuario_operacional('romana_retorno_piso1', 'OPERADOR_ROMANA')
+        self._log_piso_1('Pesaje Entrada')
+        self._log_piso_1('Toma de muestra')
+        self._log_piso_1('Habilitar Operacion Planta')
+        views.SYSLOGGER.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(),
+            LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+            LOG_CADD1=str(self.origen.id),
+        )
+        camion = CAMION_PATIO.objects.get(CI_NID=self.origen)
+        cantidad_camiones = CAMION_PATIO.objects.filter(CI_NID=self.origen).count()
+        salida, creada = views._iniciar_salida_temporal_prosesa_piso_1(self.origen, asistente)
+        self.assertTrue(creada)
+        self.assertEqual(salida['camion_patio_id'], camion.id)
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_FUERA_TEMPORAL)
+        self.assertEqual(camion.CI_NID_id, self.origen.id)
+        self.assertEqual(views._camion_patio_activo_por_patente('PISO1', 2).id, camion.id)
+        self.assertEqual(
+            views.obtener_paso_activo_operacion(self.origen)[:2],
+            (PASO_PROSESA_DEPOSITAR_PISO_1, ['GUARDIA PORTERIA']),
+        )
+
+        self._iniciar_sesion_operacional(porteria)
+        estado = self.client.get(reverse('estado_camion_ajax'), {
+            'patente': 'PISO1', '_empresa_id': 2,
+        }).json()
+        self.assertEqual(estado['tipo_resultado'], 'PROCESO_ACTIVO')
+        datos = estado['data']
+        self.assertEqual(datos['citacion_id'], self.origen.id)
+        self.assertEqual(datos['camion_patio_id'], camion.id)
+        self.assertEqual(datos['estado_actual'], 'Salida temporal a PROSESA Piso 1')
+        self.assertEqual(datos['destino'], 'PROSESA Piso 1')
+        self.assertEqual(datos['responsable_actual'], 'GUARDIA PORTERIA')
+        self.assertEqual(datos['proxima_accion'], 'Registrar retorno a planta')
+        self.assertTrue(datos['puede_registrar_retorno'])
+        self.assertTrue(datos['fecha_salida_bodega_externa'])
+        self.assertEqual(datos['autorizado_por'], asistente.username)
+        self.assertTrue(datos['timer_activo'])
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            panel = self.client.get(reverse('operacion_planta_citacion', args=[self.origen.id]), {
+                '_empresa_id': 2,
+            })
+        self.assertEqual(panel.status_code, 200)
+        self.assertContains(panel, 'REGISTRAR RETORNO A PLANTA')
+        parametros = {'operacion_habilitada': True, 'etapa_preoperacional': ''}
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            self.origen, porteria, 2, **parametros,
+        ))
+        self.assertFalse(views.requiere_accion_operacion_planta(
+            self.origen, asistente, 2, **parametros,
+        ))
+        self.assertFalse(views.requiere_accion_operacion_planta(
+            self.origen, romana, 2, **parametros,
+        ))
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(porteria, 2))
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(asistente, 2))
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(romana, 2))
+
+        self._iniciar_sesion_operacional(romana)
+        ticket = self.client.get(reverse('ajax_operacion_planta_obtener_ticket_pesaje'), {
+            'citacion_id': self.origen.id, 'paso_nombre': 'Pesaje Salida', '_empresa_id': 2,
+        })
+        self.assertEqual(ticket.status_code, 409)
+        self.assertIn('retorno a planta', ticket.json()['msg'])
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            pesaje = self.client.post(reverse('operacion_planta_guardar_paso', args=[self.origen.id]), {
+                '_empresa_id': 2, 'paso': 'Pesaje Salida',
+            })
+            self.assertEqual(pesaje.status_code, 409)
+            self.assertIn('retorno a planta', pesaje.json()['message'])
+            ruta_retorno = reverse('ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa', args=[self.origen.id])
+            self._iniciar_sesion_operacional(asistente)
+            self.assertEqual(self.client.post(ruta_retorno, {'_empresa_id': 2}).status_code, 403)
+            self._iniciar_sesion_operacional(porteria)
+            retorno = self.client.post(ruta_retorno, {
+                '_empresa_id': 2, 'observacion': 'Camion reingresado',
+            })
+        self.assertEqual(retorno.status_code, 200, retorno.content)
+        self.assertTrue(retorno.json()['ciclo_bodega_externa']['finalizada'])
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        self.assertEqual(camion.CI_NID_id, self.origen.id)
+        self.assertEqual(CAMION_PATIO.objects.filter(CI_NID=self.origen).count(), cantidad_camiones)
+        self.assertEqual(
+            views.obtener_paso_activo_operacion(self.origen)[:2],
+            ('Pesaje Salida', ['OPERADOR ROMANA']),
+        )
+        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.origen,
+            OPL_CPASO=views.EVENTO_PROSESA_PISO_1_RETORNO_PLANTA,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            US_NID=porteria,
+        ).exists())
+        estado_retorno = self.client.get(reverse('estado_camion_ajax'), {
+            'patente': 'PISO1', '_empresa_id': 2,
+        }).json()['data']
+        self.assertTrue(estado_retorno['ingreso_reingreso'])
+        self.assertFalse(estado_retorno['puede_registrar_retorno'])
+        self.assertEqual(estado_retorno['proxima_accion'], 'Registrar Pesaje Salida')
+        self.assertFalse(views.requiere_accion_operacion_planta(
+            self.origen, porteria, 2, **parametros,
+        ))
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            self.origen, romana, 2, **parametros,
+        ))
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(porteria, 2))
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(romana, 2))
+        self.assertEqual(views._camion_patio_activo_por_patente('PISO1', 2).id, camion.id)
+        views._cerrar_operacion_prosesa(self.origen, timezone.now())
+        self.assertIsNone(views._camion_patio_activo_por_patente('PISO1', 2))
+
+    def test_piso_1_fuera_temporal_impide_registrar_otra_vez_la_patente(self):
+        self._log_piso_1('Pesaje Entrada')
+        self._log_piso_1('Toma de muestra')
+        views._iniciar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
+        cantidad = CAMION_PATIO.objects.filter(EP_NID=self.empresa, CPA_CPATENTE='PISO1').count()
+        registrar = get_user_model().objects.create_superuser(
+            'registrar_patio_piso1', 'registrar_patio_piso1@example.com', 'test',
+        )
+        USERS_EMPRESA.objects.create(US_NID=registrar, EP_NID=self.empresa)
+        self._iniciar_sesion_operacional(registrar)
+        datos = {
+            '_empresa_id': '2', 'tipo_recepcion': 'NACIONAL',
+            'transporte_a_cargo': 'CLIENTE', 'conductor_nombre_manual': 'Conductor prueba',
+            'empresa_transporte': 'Transporte prueba', 'patente': 'PISO1',
+            'rut_conductor': '19455116-9', 'telefono_codigo_pais': '+56',
+            'telefono_conductor': '912345678', 'proveedor': 'Proveedor prueba',
+            'cliente': 'Cliente prueba', 'tipo_documento': 'GD',
+            'numero_guia': '1234', 'insumo_declarado_guia': 'Aceite',
+            'fecha_vencimiento_producto': '01/08/2027',
+            'archivos_documentos': SimpleUploadedFile(
+                'ingreso.pdf', b'%PDF-1.4\nprueba', content_type='application/pdf',
+            ),
+        }
+        with patch('apps.home.views._render_camiones_patio_registrar', return_value=HttpResponse(status=409)), patch(
+            'apps.home.views.messages.error',
+        ) as mensaje_error:
+            respuesta = self.client.post(reverse('camiones_patio_registrar'), datos)
+        self.assertEqual(respuesta.status_code, 409, (respuesta.get('Location'), mensaje_error.call_args))
+        self.assertIn('sigue ocupada', mensaje_error.call_args.args[1])
+        self.assertEqual(
+            CAMION_PATIO.objects.filter(EP_NID=self.empresa, CPA_CPATENTE='PISO1').count(), cantidad,
+        )
+        views._finalizar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
+        datos['archivos_documentos'] = SimpleUploadedFile(
+            'ingreso-2.pdf', b'%PDF-1.4\nprueba', content_type='application/pdf',
+        )
+        with patch('apps.home.views._render_camiones_patio_registrar', return_value=HttpResponse(status=409)), patch(
+            'apps.home.views.messages.error',
+        ) as mensaje_error:
+            respuesta = self.client.post(reverse('camiones_patio_registrar'), datos)
+        self.assertEqual(respuesta.status_code, 409)
+        self.assertIn('sigue ocupada', mensaje_error.call_args.args[1])
+        self.assertEqual(
+            CAMION_PATIO.objects.filter(EP_NID=self.empresa, CPA_CPATENTE='PISO1').count(), cantidad,
+        )
+
     def test_piso_2_hereda_snapshot_operacional_sin_datos_de_camion(self):
         item = preparar_item_prosesa_piso_2_desde_origen({}, self.origen)
         self.assertEqual(item['guia'], 'GUIA-PROSESA-1')
@@ -388,6 +816,153 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(item['tipo_carga'], 'CONTENEDOR')
         self.assertNotIn('patente', item)
         self.assertNotIn('conductor', item)
+        self.assertEqual(item['estanque_destino'], '')
+        self.assertEqual(item['destino_preliminar_piso_1'], 'PROSE_G2')
+
+    def test_piso_1_solo_admite_destino_preliminar_y_no_reserva_tanque(self):
+        invalido = self._respuesta_creacion_items([
+            self._item_creacion_piso_1(estanque_destino='PROSE_T3')
+        ])
+        self.assertEqual(invalido.status_code, 400)
+        valido = self._respuesta_creacion_items([self._item_creacion_piso_1()])
+        self.assertEqual(valido.status_code, 200, valido.content)
+        citacion_id = json.loads(valido.content)['citaciones'][0]
+        detalle = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID_id=citacion_id)
+        self.assertEqual(detalle.CDO_CESTANQUE_DESTINO, 'PROSESA_PISO')
+        self.assertFalse(ESTANQUE_RESERVA.objects.filter(CI_NID_id=citacion_id).exists())
+
+    def test_piso_2_elige_tanque_real_y_conserva_destino_piso_1(self):
+        self._habilitar_origen_para_retiro()
+        detalle_origen = self.origen.detalle_operacional
+        detalle_origen.CDO_CESTANQUE_DESTINO = 'PROSESA_PISO'
+        detalle_origen.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        respuesta = self._respuesta_creacion_piso_2('GUIA-PROSESA-1')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        retiro_id = json.loads(respuesta.content)['citaciones'][0]
+        self.assertEqual(
+            CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID_id=retiro_id).CDO_CESTANQUE_DESTINO,
+            'PROSE_G2',
+        )
+        detalle_origen.refresh_from_db()
+        self.assertEqual(detalle_origen.CDO_CESTANQUE_DESTINO, 'PROSESA_PISO')
+
+    def test_piso_2_exige_estanque_final_real(self):
+        self._habilitar_origen_para_retiro()
+        detalle_origen = self.origen.detalle_operacional
+        detalle_origen.CDO_CESTANQUE_DESTINO = 'PROSESA_PISO'
+        detalle_origen.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        sin_estanque = self._respuesta_creacion_piso_2(
+            'GUIA-PROSESA-1', estanque_destino='',
+        )
+        self.assertEqual(sin_estanque.status_code, 400)
+        self.assertFalse(CITACION_PROSESA_RELACION.objects.filter(CI_NID_ORIGEN=self.origen).exists())
+        destino_intermedio = self._respuesta_creacion_piso_2(
+            'GUIA-PROSESA-1', estanque_destino='PROSESA_PISO',
+        )
+        self.assertEqual(destino_intermedio.status_code, 400)
+
+    def _preparar_asignacion_piso_1(self):
+        etapa_cd = ETAPA.objects.create(
+            US_NID=self.usuario,
+            EP_NID=self.empresa,
+            ET_CTIPO='OPERACION',
+            ET_CCODIGO='ETAPA_CD_PROSESA_PISO_TEST',
+            ET_CNOMBRE='Asignación Piso 1',
+            ET_NCANTIDADMAXIMA=1,
+            ET_BHABILITADO=True,
+        )
+        DETALLE_SECUENCIA.objects.create(
+            US_NID=self.usuario,
+            EP_NID=self.empresa,
+            SC_NID=self.secuencia_piso_1,
+            ET_NID=etapa_cd,
+            SE_NPASO=3,
+            SE_BOBLIGATORIO=True,
+            SE_BHABILITADO=True,
+        )
+        self.origen.CI_BHABILITADO = True
+        self.origen.save(update_fields=['CI_BHABILITADO'])
+        ETAPA_LOG.objects.create(
+            CI_NID=self.origen,
+            EP_NID=self.empresa,
+            SC_NID=self.secuencia_piso_1,
+            ET_NID=etapa_cd,
+            US_INICIO_ID=self.usuario,
+            EL_FFECHAINICIO=timezone.now(),
+        )
+        views.guardar_dato_operacion_codigo(
+            self.origen,
+            views.CAMPO_PESO_INFORMADO_GUIA,
+            '15000',
+            self.usuario,
+            etiqueta='Peso informado guía',
+            etapa=etapa_cd,
+        )
+
+    def test_asignacion_piso_1_no_reserva_y_rechaza_tanque_real(self):
+        self._preparar_asignacion_piso_1()
+        def guardar(estanque):
+            request = RequestFactory().post(
+                f'/pla-citacion-estanque/{self.origen.pk}/',
+                {'estanque': estanque, 'peso_informado': '15000', 'documentos_revisados': '1'},
+            )
+            request.user = self.usuario
+            with patch('apps.home.views.Verificar_empresa', return_value=2), patch(
+                'apps.home.views.usuario_es_asistente_cd', return_value=True,
+            ):
+                return views.PLANIFICACION_CITACION_ESTANQUE(request, self.origen.pk)
+
+        with patch('apps.home.views.reservar_estanque_citacion') as reservar:
+            rechazado = guardar('PROSE_T3')
+            self.assertEqual(rechazado.status_code, 400)
+            aceptado = guardar('PROSESA_PISO')
+            self.assertEqual(aceptado.status_code, 200, aceptado.content)
+            reservar.assert_not_called()
+        self.origen.detalle_operacional.refresh_from_db()
+        self.assertEqual(self.origen.detalle_operacional.CDO_CESTANQUE_DESTINO, 'PROSESA_PISO')
+        self.assertFalse(ESTANQUE_RESERVA.objects.filter(CI_NID=self.origen).exists())
+
+    def test_modal_piso_1_ofrece_solo_destino_preliminar(self):
+        self._preparar_asignacion_piso_1()
+        request = RequestFactory().get(f'/pla-citacion-estanque/{self.origen.pk}/')
+        request.user = self.usuario
+        with patch('apps.home.views.Verificar_empresa', return_value=2), patch(
+            'apps.home.views.usuario_es_asistente_cd', return_value=True,
+        ):
+            response = views.PLANIFICACION_CITACION_ESTANQUE(request, self.origen.pk)
+        self.assertEqual(response.status_code, 200, response.content)
+        payload = json.loads(response.content)
+        self.assertEqual(
+            [(opcion['valor'], opcion['texto']) for opcion in payload['opciones_estanque']],
+            [('PROSESA_PISO', 'PROSESA A PISO')],
+        )
+        self.assertEqual(payload['estanque_destino'], 'PROSESA_PISO')
+
+    def test_frontend_separa_destino_preliminar_y_tanque_final(self):
+        template = self._template_etapa0_recepcion()
+        self.assertIn("? ['PROSESA_PISO'] : ESTANQUES_RECEPCION_SBH[almacen]", template)
+        self.assertIn("estanque.val('PROSESA_PISO')", template)
+        self.assertIn("piso1 ? 'Destino preliminar' : piso2 ? 'Estanque final'", template)
+        self.assertIn("$('#recepcion_sbh_almacen_destino').prop('disabled', piso1 || piso2)", template)
+        self.assertIn("estanque_destino: citacion.estanque_destino", template)
+        self.assertIn('Destino intermedio; el estanque final se selecciona en Piso 2.', template)
+
+    @override_settings(SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED=True)
+    def test_preview_piso_1_expone_error_preciso_sin_post_sap(self):
+        self._preparar_asignacion_piso_1()
+        request = RequestFactory().post(
+            f'/pla-citacion-estanque/{self.origen.pk}/', {'preview_sap': '1'},
+        )
+        request.user = self.usuario
+        with patch('apps.home.views.Verificar_empresa', return_value=2), patch(
+            'apps.home.views.usuario_es_asistente_cd', return_value=True,
+        ), patch(
+            'apps.home.views.build_purchase_delivery_note_prosesa_contenedor_piso_1',
+            return_value={'errors': ['Falta WarehouseCode intermedio B_TRANSI'], 'payload': {}},
+        ):
+            response = views.PLANIFICACION_CITACION_ESTANQUE(request, self.origen.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['message'], 'Falta WarehouseCode intermedio B_TRANSI')
 
     def test_cierre_piso_1_espera_retiro_y_cierra_solo_camion(self):
         fecha = timezone.now()
@@ -745,17 +1320,19 @@ class RecepcionProsesaTestCase(TestCase):
             'docentry': '6726',
             'cantidad_disponible': '28',
             'almacen_destino': 'PROSESA',
-            'estanque_destino': 'PROSE_G2',
+            'estanque_destino': 'PROSESA_PISO',
         }
         item.update(extra)
         return item
 
-    def _respuesta_creacion_items(self, items):
+    def _respuesta_creacion_items(self, items, planificacion_existente_id=None):
         request = RequestFactory().post(
             '/crear-planificacion-citacion/',
             {
                 'flujo': 'INGRESO_MERCADERIA',
                 'citaciones_json': json.dumps(items),
+                **({'planificacion_existente_id': str(planificacion_existente_id)}
+                   if planificacion_existente_id else {}),
             },
         )
         request.user = self.usuario
@@ -892,7 +1469,7 @@ class RecepcionProsesaTestCase(TestCase):
                     '01092027',
                     'SUI-PISO1',
                     'PROSESA',
-                    'PROSE_G2',
+                    'PROSESA_PISO',
                     '',
                 )
             },
@@ -907,10 +1484,7 @@ class RecepcionProsesaTestCase(TestCase):
         )
 
     def test_frontend_piso_1_no_exige_guia_ni_patente(self):
-        template = (
-            Path(views.__file__).resolve().parents[1]
-            / 'templates' / 'home' / 'PLANIFICACION' / 'pla_addone.html'
-        ).read_text(encoding='utf-8')
+        template = self._template_etapa0_recepcion()
         self.assertIn(
             'No corresponde ingresar guía ni patente en esta etapa.',
             template,
@@ -947,13 +1521,15 @@ class RecepcionProsesaTestCase(TestCase):
 
     def _respuesta_creacion_piso_2(
         self, guia_marker, cantidad=1, patente='HGH43',
-        empresa_transporte=None, transportista_id=None,
+        empresa_transporte=None, transportista_id=None, estanque_destino='PROSE_G2',
     ):
         item = {
             'fecha_llegada': '2026-09-17',
             'tipo_operacion': 'RECEPCION',
             'flujo': 'INGRESO_MERCADERIA',
             'secuencia_id': str(self.secuencia_piso_2.id),
+            'almacen_destino': 'PROSESA',
+            'estanque_destino': estanque_destino,
             'patente_retiro_prosesa': patente,
             'empresa_transporte_retiro_prosesa': (
                 self.transportista.SN_CRAZONSOCIAL
@@ -1198,7 +1774,8 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(datos['docentry'], '6880')
         self.assertEqual(datos['contenedor'], 'TLLU3391353')
         self.assertEqual(datos['almacen_destino'], 'PROSESA')
-        self.assertEqual(datos['estanque_destino'], 'PROSE_T3')
+        self.assertEqual(datos['estanque_destino'], '')
+        self.assertEqual(datos['destino_preliminar_piso_1'], 'PROSE_T3')
         self.assertEqual(datos['bl'], 'BL-REAL')
         self.assertEqual(datos['booking'], 'BOOKING-REAL')
         self.assertEqual(datos['nave_naviera'], 'NAVIERA-REAL')
@@ -1269,6 +1846,7 @@ class RecepcionProsesaTestCase(TestCase):
             'flujo': 'INGRESO_MERCADERIA',
             'secuencia_id': str(self.secuencia_piso_2.id),
             **datos,
+            'estanque_destino': 'PROSE_T3',
             'guia_origen_prosesa': '57950',
             'patente_retiro_prosesa': 'HGH43',
             'empresa_transporte_retiro_prosesa': self.transportista.SN_CRAZONSOCIAL,
@@ -1304,6 +1882,38 @@ class RecepcionProsesaTestCase(TestCase):
         relacion = CITACION_PROSESA_RELACION.objects.get(CI_NID_ORIGEN=self.origen)
         self.assertEqual(relacion.CI_NID_RETIRO, retiro)
 
+    def test_agregar_piso_2_en_carpeta_existente_de_piso_1(self):
+        self._preparar_caso_38724()
+        self._crear_dato_texto(self.origen, CAMPO_PROSESA_BASE_LINE_SAP, '1')
+        fecha = timezone.datetime(2026, 9, 17, tzinfo=timezone.get_current_timezone())
+        carpeta = PLANIFICACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, CAL_NID=self.calendario,
+            PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=fecha, PL_NCANTIDADCUPOS=10,
+        )
+        CITACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, PL_NID=carpeta,
+            SC_NID=self.secuencia_piso_1, CI_FFECHACITACION=fecha,
+            CI_NCUPO=1, CI_CTIPO='RECEPCION', CI_CESTADO='PENDIENTE',
+        )
+        datos = self._cargar_origen_por_endpoint('57950').json()['datos']
+        item = {
+            'fecha_llegada': '2026-09-17', 'tipo_operacion': 'RECEPCION',
+            'secuencia_id': str(self.secuencia_piso_2.id), **datos,
+            'estanque_destino': 'PROSE_T3', 'guia_origen_prosesa': '57950',
+            'patente_retiro_prosesa': 'HGH43',
+            'empresa_transporte_retiro_prosesa': self.transportista.SN_CRAZONSOCIAL,
+            'empresa_transporte_retiro_prosesa_id': str(self.transportista.id),
+        }
+        with patch('apps.home.views.usuario_es_planificador', return_value=True):
+            response = self._respuesta_creacion_items([item], carpeta.pk)
+        self.assertEqual(response.status_code, 200, response.content)
+        retiro = CITACION.objects.get(pk=json.loads(response.content)['citaciones'][0])
+        self.assertEqual(retiro.PL_NID_id, carpeta.pk)
+        self.assertEqual(retiro.SC_NID_id, self.secuencia_piso_2.pk)
+        self.assertEqual(retiro.detalle_operacional.CDO_CDOCENTRY, '6880')
+        self.assertEqual(CITACION_PROSESA_RELACION.objects.get(CI_NID_ORIGEN=self.origen).CI_NID_RETIRO_id,
+                         retiro.pk)
+
     def test_creacion_piso_2_ignora_campos_arbitrarios_del_frontend(self):
         self._preparar_caso_38724()
         self._crear_dato_texto(
@@ -1328,7 +1938,7 @@ class RecepcionProsesaTestCase(TestCase):
             'proveedor_sap': 'FAKE',
             'contenedor': 'FAKE',
             'almacen_destino': 'SBH',
-            'estanque_destino': 'SBH_FAKE',
+            'estanque_destino': 'PROSE_T3',
         }
         response = self._respuesta_creacion_items([item])
         self.assertEqual(response.status_code, 200)
@@ -1357,10 +1967,7 @@ class RecepcionProsesaTestCase(TestCase):
         )
 
     def test_frontend_piso_2_carga_snapshot_y_muestra_error_backend(self):
-        template = (
-            Path(views.__file__).resolve().parents[1]
-            / 'templates' / 'home' / 'PLANIFICACION' / 'pla_addone.html'
-        ).read_text(encoding='utf-8')
+        template = self._template_etapa0_recepcion()
         self.assertIn('Cargar datos desde Piso 1', template)
         self.assertIn('prosesa_piso_2_cargar_origen', template)
         self.assertIn('mostrarSnapshotProsesaPiso2', template)
@@ -1370,10 +1977,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertNotIn('Ocurri\u00f3 un error al guardar la planificaci\u00f3n.', template)
 
     def test_frontend_piso_2_solicita_camion_planificado(self):
-        template = (
-            Path(views.__file__).resolve().parents[1]
-            / 'templates' / 'home' / 'PLANIFICACION' / 'pla_addone.html'
-        ).read_text(encoding='utf-8')
+        template = self._template_etapa0_recepcion()
         self.assertIn('id="prosesa_piso2_patente_retiro"', template)
         self.assertIn('id="prosesa_piso2_empresa_transporte"', template)
         self.assertIn("url: '{% url \"ajax_transportistas_ingreso_camion\" %}'", template)

@@ -428,20 +428,13 @@ class SapRecepcionEstanqueSbhLoteEndpointTests(TestCase):
                 patch.object(views, 'obtener_pasos_operacion_citacion', return_value=('ESTANQUE SBH', [])), \
                 patch.object(views, 'obtener_paso_activo_operacion', return_value=('Autorizar Salida', [], set())), \
                 patch.object(views, 'usuario_puede_actualizar_borrador_sap_recepcion', return_value=True), \
-                patch.object(views, 'obtener_lote_recepcion_sap', return_value=lote), \
+                patch.object(views, 'obtener_lote_recepcion_sap', return_value=lote) as lote_mock, \
                 patch.object(views, 'send_goods_receipt_draft_update_to_sap', return_value={'success': True}) as actualizar_mock:
             response = views.ajax_operacion_planta_actualizar_sap_recepcion(request, 38779)
-        return response, actualizar_mock
+        return response, actualizar_mock, lote_mock
 
-    def test_actualizar_sin_lote_es_rechazado_por_backend(self):
-        response, actualizar_mock = self.ejecutar_update_final('')
-
-        self.assertEqual(response.status_code, 409)
-        self.assertIn('Genere el Lote SAP', json.loads(response.content)['message'])
-        actualizar_mock.assert_not_called()
-
-    def test_actualizar_con_lote_utiliza_servicio_existente(self):
-        response, actualizar_mock = self.ejecutar_update_final('LOTE-MP-950105-7-001')
+    def test_actualizar_sin_lote_utiliza_servicio_existente(self):
+        response, actualizar_mock, lote_mock = self.ejecutar_update_final('')
 
         self.assertEqual(response.status_code, 200)
         actualizar_mock.assert_called_once_with(
@@ -449,8 +442,20 @@ class SapRecepcionEstanqueSbhLoteEndpointTests(TestCase):
             self.user,
             allow_retry=False,
         )
+        lote_mock.assert_not_called()
 
-    def test_genera_y_persiste_lote_con_draft_y_pesaje_salida(self):
+    def test_actualizar_con_lote_utiliza_servicio_existente(self):
+        response, actualizar_mock, lote_mock = self.ejecutar_update_final('LOTE-MP-950105-7-001')
+
+        self.assertEqual(response.status_code, 200)
+        actualizar_mock.assert_called_once_with(
+            self.citacion,
+            self.user,
+            allow_retry=False,
+        )
+        lote_mock.assert_not_called()
+
+    def test_accion_generar_lote_es_rechazada_sin_generar_ni_persistir(self):
         response, generar_mock, guardar_mock, actualizar_mock = self.ejecutar_endpoint(
             draft_status={'sent': True, 'docentry': 3249, 'item_code': '950105'},
             update_status={
@@ -461,48 +466,19 @@ class SapRecepcionEstanqueSbhLoteEndpointTests(TestCase):
         )
         payload = json.loads(response.content)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload['lote'], 'LOTE-MP-950105-7-001')
-        self.assertFalse(payload['reused'])
-        generar_mock.assert_called_once_with('950105')
-        guardar_mock.assert_called_once_with(
-            self.citacion,
-            self.user,
-            'LOTE-MP-950105-7-001',
-        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('no utiliza Lote SAP', payload['message'])
+        generar_mock.assert_not_called()
+        guardar_mock.assert_not_called()
         actualizar_mock.assert_not_called()
 
-    def test_segundo_click_reutiliza_lote_existente(self):
+    def test_metadata_historica_no_rehabilita_generacion_de_lote(self):
         existente = SimpleNamespace(DO_CVALOR='LOTE-MP-950105-7-001')
         response, generar_mock, guardar_mock, _ = self.ejecutar_endpoint(lote_existente=existente)
         payload = json.loads(response.content)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(payload['reused'])
-        self.assertEqual(payload['lote'], 'LOTE-MP-950105-7-001')
-        generar_mock.assert_not_called()
-        guardar_mock.assert_not_called()
-
-    def test_sin_pesaje_salida_bloquea_generacion(self):
-        response, generar_mock, guardar_mock, _ = self.ejecutar_endpoint(
-            draft_status={'sent': True, 'docentry': 3249, 'item_code': '950105'},
-            update_status={'updated': False, 'peso_salida_kg': None},
-        )
-        payload = json.loads(response.content)
-
         self.assertEqual(response.status_code, 409)
-        self.assertIn('Pesaje Salida', payload['message'])
-        generar_mock.assert_not_called()
-        guardar_mock.assert_not_called()
-
-    def test_sin_draft_con_docentry_bloquea_generacion(self):
-        response, generar_mock, guardar_mock, _ = self.ejecutar_endpoint(
-            draft_status={'sent': False, 'docentry': ''},
-        )
-        payload = json.loads(response.content)
-
-        self.assertEqual(response.status_code, 409)
-        self.assertIn('Draft SAP con DocEntry', payload['message'])
+        self.assertIn('no utiliza Lote SAP', payload['message'])
         generar_mock.assert_not_called()
         guardar_mock.assert_not_called()
 
@@ -553,18 +529,29 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
             'docnum': 13188,
             'item_code': '600030',
             'request_json': {
+                'DocType': 'dDocument_Items',
+                'CardCode': 'P77424780',
+                'FolioPrefixString': 'GUIA',
+                'FolioNumber': 56474,
+                'U_HCO_BL': 'BL-7788',
                 'DocumentLines': [{
                     'LineNum': 0,
                     'ItemCode': '600030',
                     'WarehouseCode': 'TK10',
+                    'U_CDA': 'CDA-1',
+                    'U_DI': 'DI-1',
+                    'U_HCO_NAVIERAS': 'NAVIERA',
+                    'U_HCO_FVEN': '2026-05-15',
+                    'U_NXFlote': '2027-05-15',
+                    'U_SUI': '8525554',
                 }],
             },
         }
 
-    @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
+    @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=True)
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_update_status', return_value={})
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_guide_status')
-    def test_payload_estanque_sbh_incluye_lote_y_cantidad_sap_normalizada(
+    def test_payload_estanque_sbh_omite_lote_e_incluye_cantidad_warehouse_y_udf(
         self,
         draft_status_mock,
         _status_mock,
@@ -581,22 +568,23 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
         linea = preview['payload']['DocumentLines'][0]
         self.assertEqual(linea['Quantity'], 27.3)
         self.assertEqual(linea['WarehouseCode'], 'TK10')
-        self.assertEqual(
-            linea['BatchNumbers'],
-            [{
-                'BatchNumber': 'LOTE-MP-600030-8-001',
-                'Quantity': 27.3,
-                'BaseLineNumber': 0,
-                'ItemCode': '600030',
-            }],
-        )
-        self.assertTrue(preview['source_data']['lote_enviado'])
-        self.assertEqual(preview['source_data']['modo_lote'], 'AUTOMATICO_TERRAVIEW')
+        self.assertNotIn('BatchNumbers', linea)
+        self.assertEqual(linea['U_CDA'], 'CDA-1')
+        self.assertEqual(linea['U_DI'], 'DI-1')
+        self.assertEqual(linea['U_HCO_NAVIERAS'], 'NAVIERA')
+        self.assertEqual(linea['U_HCO_FVEN'], '2026-05-15')
+        self.assertEqual(linea['U_NXFlote'], '2027-05-15')
+        self.assertEqual(linea['U_SUI'], '8525554')
+        self.assertEqual(preview['payload']['CardCode'], 'P77424780')
+        self.assertEqual(preview['payload']['FolioNumber'], 56474)
+        self.assertEqual(preview['payload']['U_HCO_BL'], 'BL-7788')
+        self.assertFalse(preview['source_data']['lote_enviado'])
+        self.assertEqual(preview['source_data']['modo_lote'], 'NO_APLICA')
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_update_status', return_value={})
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_guide_status')
-    def test_payload_estanque_sbh_rechaza_actualizacion_sin_lote(
+    def test_payload_estanque_sbh_permite_actualizacion_sin_lote(
         self,
         draft_status_mock,
         _status_mock,
@@ -609,8 +597,9 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
             '',
         )
 
-        self.assertFalse(preview['payload'])
-        self.assertIn('No se pudo obtener lote SAP', preview['errors'][0])
+        self.assertTrue(preview['payload'])
+        self.assertFalse(preview['errors'])
+        self.assertNotIn('BatchNumbers', preview['payload']['DocumentLines'][0])
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
     @patch.object(sap_recepcion, 'generar_lote_recepcion_sap')
@@ -618,12 +607,12 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
     @patch.object(sap_recepcion, 'get_exit_weight_from_citation', return_value=Decimal('27300'))
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_update_status', return_value={})
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_guide_status')
-    def test_preview_reutiliza_lote_persistido_sin_generar_otro(
+    def test_preview_ignora_lote_historico_y_no_genera_otro(
         self,
         draft_status_mock,
         _status_mock,
         _peso_mock,
-        _lote_mock,
+        lote_mock,
         generar_mock,
     ):
         draft_status_mock.return_value = self.draft_status
@@ -631,10 +620,8 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
         preview = sap_recepcion.build_goods_receipt_draft_update_preview(self.citacion)
 
         generar_mock.assert_not_called()
-        self.assertEqual(
-            preview['payload']['DocumentLines'][0]['BatchNumbers'][0]['BatchNumber'],
-            'LOTE-MP-600030-8-001',
-        )
+        lote_mock.assert_not_called()
+        self.assertNotIn('BatchNumbers', preview['payload']['DocumentLines'][0])
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
     @patch.object(sap_recepcion, '_parse_log_json')
@@ -642,7 +629,7 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
     @patch.object(sap_recepcion, 'obtener_lote_recepcion_sap', return_value='')
     @patch.object(sap_recepcion, 'get_exit_weight_from_citation', return_value=Decimal('27300'))
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_guide_status')
-    def test_update_antiguo_sin_lote_queda_incompleto_y_recuperable(
+    def test_update_exitoso_sin_lote_queda_completo(
         self,
         draft_status_mock,
         _peso_mock,
@@ -670,10 +657,11 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
 
         estado = sap_recepcion.get_goods_receipt_draft_update_status(self.citacion)
 
-        self.assertFalse(estado['updated'])
+        self.assertTrue(estado['updated'])
         self.assertFalse(estado['is_error'])
-        self.assertEqual(estado['estado'], 'PENDIENTE_LOTE')
-        self.assertIn('mismo Borrador SAP', estado['resumen_mensaje'])
+        self.assertEqual(estado['estado'], 'OK')
+        self.assertIn('peso real de salida', estado['resumen_mensaje'])
+        self.assertEqual(estado['modo_lote'], 'NO_APLICA')
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
     @patch.object(sap_recepcion, '_parse_log_json')
@@ -685,7 +673,7 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
     )
     @patch.object(sap_recepcion, 'get_exit_weight_from_citation', return_value=Decimal('27300'))
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_guide_status')
-    def test_update_ok_con_lote_persistido_habilita_continuar(
+    def test_update_ok_ignora_metadata_historica_de_lote(
         self,
         draft_status_mock,
         _peso_mock,
@@ -725,7 +713,9 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
         self.assertTrue(estado['updated'])
         self.assertFalse(estado['is_error'])
         self.assertEqual(estado['estado'], 'OK')
-        self.assertTrue(estado['lote_enviado'])
+        self.assertFalse(estado['lote_enviado'])
+        self.assertEqual(estado['lote'], '')
+        self.assertEqual(estado['modo_lote'], 'NO_APLICA')
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=False)
     @patch.object(sap_recepcion, '_extract_sap_error', return_value={'status_code': 500, 'error': 'rechazo'})
@@ -736,7 +726,7 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
     @patch.object(sap_recepcion, 'load_config')
     @patch.object(sap_recepcion, 'build_goods_receipt_draft_update_preview')
     @patch.object(sap_recepcion, 'get_goods_receipt_draft_update_status')
-    def test_falla_sap_conserva_lote_y_permita_reintentar_mismo_draft(
+    def test_falla_sap_sin_lote_permite_reintentar_mismo_draft(
         self,
         status_mock,
         preview_mock,
@@ -759,10 +749,7 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
                     'LineNum': 0,
                     'ItemCode': '600030',
                     'Quantity': 27.3,
-                    'BatchNumbers': [{
-                        'BatchNumber': 'LOTE-MP-600030-8-001',
-                        'Quantity': 27.3,
-                    }],
+                    'WarehouseCode': 'TK10',
                 }],
             },
             'errors': [],
@@ -770,12 +757,12 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
                 'draft_docentry': 3540,
                 'draft_docnum': 13188,
                 'item_code': '600030',
-                'lote': 'LOTE-MP-600030-8-001',
+                'lote': '',
                 'peso_salida_kg': 27300,
                 'cantidad_sap': 27.3,
                 'unidad_sap': 'MT',
-                'lote_enviado': True,
-                'modo_lote': 'AUTOMATICO_TERRAVIEW',
+                'lote_enviado': False,
+                'modo_lote': 'NO_APLICA',
             },
         }
         config_mock.return_value = SimpleNamespace(company_db='SBO_TST_SBH_USD')
@@ -802,11 +789,9 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
             [3540, 3540],
         )
         generar_mock.assert_not_called()
-        self.assertEqual(guardar_mock.call_count, 2)
-        for call in guardar_mock.call_args_list:
-            self.assertEqual(call.args[2], 'LOTE-MP-600030-8-001')
+        guardar_mock.assert_not_called()
 
-    def test_template_muestra_lote_antes_de_actualizar_y_bloquea_sin_lote(self):
+    def test_template_oculta_lote_y_muestra_preview_antes_de_actualizar(self):
         template = Path(
             'apps/templates/home/CITACION/operacion_planta.html'
         ).read_text(encoding='utf-8')
@@ -819,15 +804,48 @@ class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
         )
         seccion = template[inicio:fin]
 
+        self.assertIn('{% if paso.sin_lote_sap_recepcion %}', seccion)
+        self.assertIn('datos operacionales confirmados', seccion)
         self.assertLess(
-            seccion.index('sap-info-section-title">Lote SAP'),
+            seccion.index('btn-preview-update-sap-recepcion'),
             seccion.index('btn-actualizar-sap-recepcion'),
         )
-        self.assertIn(
-            'Genere el Lote SAP antes de actualizar el borrador.',
-            seccion,
+        self.assertIn('PREVISUALIZAR BORRADOR SAP', seccion)
+
+    @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True)
+    def test_preview_endpoint_estanque_sbh_es_read_only_y_usa_builder_real(self):
+        factory = RequestFactory()
+        request = factory.post(
+            '/operacion-planta/38782/sap-recepcion-preview-update/',
+            {'empresa_id': 2, '_empresa_id': 2},
         )
-        self.assertIn(
-            'and not paso.lote_sap_recepcion %}disabled aria-disabled="true"',
-            seccion,
-        )
+        request.user = self.usuario
+        preview = {
+            'payload': {
+                'CardCode': 'P77424780',
+                'FolioNumber': 56474,
+                'DocumentLines': [{
+                    'LineNum': 0,
+                    'ItemCode': '600030',
+                    'Quantity': 27.3,
+                    'WarehouseCode': 'TK10',
+                }],
+            },
+            'errors': [],
+        }
+        with patch.object(views, 'usuario_es_operacion_planta', return_value=True), \
+                patch.object(views, '_obtener_citacion_operacion_planta_ajax', return_value=(self.citacion, None)), \
+                patch.object(views, 'preview_recepcion_estanque_sbh_habilitado', return_value=True), \
+                patch.object(views, 'obtener_pasos_operacion_citacion', return_value=('ESTANQUE SBH', [])), \
+                patch.object(views, 'obtener_paso_activo_operacion', return_value=('Autorizar Salida', [], set())), \
+                patch.object(views, 'usuario_puede_actualizar_borrador_sap_recepcion', return_value=True), \
+                patch.object(views, 'build_goods_receipt_draft_update_preview', return_value=preview) as builder:
+            response = views.ajax_operacion_planta_preview_update_sap_recepcion(
+                request, self.citacion.pk,
+            )
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(payload['read_only'])
+        self.assertEqual(payload['preview']['payload'], preview['payload'])
+        builder.assert_called_once_with(self.citacion)

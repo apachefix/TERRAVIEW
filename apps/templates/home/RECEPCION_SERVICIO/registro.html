@@ -1,5 +1,6 @@
 {% extends "layouts/base.html" %}
-{% block title %}Recepción Servicio{% endblock %}
+{% load permission_filters %}
+{% block title %}Servicios · Recepción{% endblock %}
 
 {% block stylesheets %}
 <style>
@@ -126,11 +127,12 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
     <div class="page-header recepcion-servicio-header">
         <div class="page-block">
             <div>
-                <h4>Recepción Servicio</h4>
+                <h4>Servicios · Recepción</h4>
                 <p class="servicio-subtitulo">Registro de camiones asociados a servicios planificados.</p>
                 <ul class="breadcrumb">
                     <li class="breadcrumb-item"><a href="{% url 'home' %}">Inicio</a></li>
-                    <li class="breadcrumb-item">Recepción Servicio</li>
+                    <li class="breadcrumb-item">Servicios</li>
+                    <li class="breadcrumb-item">Recepción</li>
                     <li class="breadcrumb-item">{% if solo_planificacion %}Planificación{% else %}Registro de camión{% endif %}</li>
                 </ul>
             </div>
@@ -157,7 +159,7 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
                     <select id="servicio-estado" name="estado" class="form-control form-control-sm mr-2">
                         <option value="PENDIENTES" {% if filtro_estado == 'PENDIENTES' %}selected{% endif %}>Pendientes</option>
                         <option value="ACTIVOS" {% if filtro_estado == 'ACTIVOS' %}selected{% endif %}>Activos</option>
-                        <option value="COMPLETADOS" {% if filtro_estado == 'COMPLETADOS' %}selected{% endif %}>Completados</option>
+                        <option value="COMPLETADOS" {% if filtro_estado == 'COMPLETADOS' %}selected{% endif %}>Finalizados</option>
                         <option value="TODOS" {% if filtro_estado == 'TODOS' %}selected{% endif %}>Todos</option>
                     </select>
                     <button class="btn btn-sm btn-outline-primary" type="submit">Filtrar</button>
@@ -177,7 +179,10 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
                         <td>{{ servicio.detalle.RSD_CPATENTE }}</td>
                         <td>{{ servicio.detalle.RSD_CNOMBRE_CHOFER }}</td>
                         <td><span class="badge {% if servicio.estado == 'COMPLETADA' %}badge-success{% elif servicio.estado == 'ACTIVA' %}badge-primary{% else %}badge-warning{% endif %}">{{ servicio.estado }}</span></td>
-                        <td>{% if servicio.estado == 'ACTIVA' %}<a class="btn btn-sm btn-outline-primary" href="{% url 'operacion_planta_citacion' servicio.detalle.CI_NID_id %}?_empresa_id={{ empresa_id }}">Operación Planta</a>{% else %}-{% endif %}</td>
+                        <td>
+                            {% if servicio.estado == 'ACTIVA' %}<a class="btn btn-sm btn-outline-primary" href="{% url 'operacion_planta_citacion' servicio.detalle.CI_NID_id %}?_empresa_id={{ empresa_id }}">Operación Planta</a>{% endif %}
+                            {% if not servicio.detalle.CI_NID.CI_BARCHIVADO and request.user|puede_archivar_citacion_forzada:servicio.detalle.CI_NID.EP_NID_id %}<a class="btn btn-sm btn-outline-warning" href="{% url 'archivar_citacion_forzada' servicio.detalle.CI_NID_id %}" title="Archivar citación">Archivar citación</a>{% elif servicio.estado != 'ACTIVA' %}-{% endif %}
+                        </td>
                     </tr>
                     {% empty %}<tr><td colspan="9" class="text-center text-muted py-4">No hay recepciones de servicio para el filtro seleccionado.</td></tr>{% endfor %}
                     </tbody>
@@ -208,10 +213,11 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
                                 </div>
                                 <div class="form-group col-md-8">
                                     <label for="servicio-proveedor">Proveedor *</label>
-                                    <select id="servicio-proveedor" name="proveedor_id" class="form-control" required>
+                                    <select id="servicio-proveedor" name="proveedor_cardcode" class="form-control" required>
                                         <option value="">Seleccione</option>
-                                        {% for proveedor in proveedores_servicio %}<option value="{{ proveedor.id }}" {% if form_data.proveedor_id == proveedor.id|stringformat:'s' %}selected{% endif %}>{{ proveedor.SN_CRAZONSOCIAL }} · {{ proveedor.SN_CRUT }}</option>{% endfor %}
+                                        {% if proveedor_cardcode_seleccionado %}<option value="{{ proveedor_cardcode_seleccionado }}" selected>{% if proveedor_preseleccionado %}{{ proveedor_preseleccionado.SN_CRAZONSOCIAL }} · {{ proveedor_preseleccionado.SN_CRUT }}{% else %}{{ proveedor_cardcode_seleccionado }}{% endif %}</option>{% endif %}
                                     </select>
+                                    <small id="servicio-proveedor-error" class="text-danger d-none" role="alert">No fue posible consultar proveedores SAP.</small>
                                 </div>
                                 <div class="form-group col-md-4">
                                     <label for="servicio-patente-plan">Patente camión *</label>
@@ -382,6 +388,10 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
 {% block javascripts %}
 <script>
 (function () {
+    var filtroEstado = document.getElementById('servicio-estado');
+    if (filtroEstado) filtroEstado.addEventListener('change', function () {
+        if (this.form) this.form.submit();
+    });
     var patentePlanificacion = document.getElementById('servicio-patente-plan');
     if (patentePlanificacion) patentePlanificacion.addEventListener('blur', function () {
         this.value = String(this.value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -394,6 +404,28 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
         this.value = String(this.value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     });
     if (!window.jQuery || !jQuery.fn.select2) return;
+    var proveedor = jQuery('#servicio-proveedor');
+    if (proveedor.is('select')) proveedor.select2({
+        width: '100%',
+        dropdownParent: jQuery('#modalNuevaPlanificacionServicio'),
+        placeholder: 'Busque por código, razón social o RUT',
+        minimumInputLength: 2,
+        language: {
+            errorLoading: function () { return 'No fue posible consultar proveedores SAP.'; },
+            inputTooShort: function () { return 'Escriba para buscar proveedores SAP.'; }
+        },
+        ajax: {
+            url: '{% url "api_sap_recepcion_servicio_proveedores" %}',
+            dataType: 'json',
+            delay: 250,
+            data: function (params) { return {q: params.term || '', _empresa_id: '{{ empresa_id }}'}; },
+            processResults: function (data) {
+                jQuery('#servicio-proveedor-error').addClass('d-none');
+                return {results: data.results || []};
+            },
+            error: function () { jQuery('#servicio-proveedor-error').removeClass('d-none'); }
+        }
+    });
     var transporte = jQuery('#servicio_empresa_transporte');
     if (!transporte.is('select')) return;
     transporte.select2({

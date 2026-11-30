@@ -152,11 +152,11 @@ class RecepcionSbhDraftPorCalidadTests(TestCase):
         )
         return citacion
 
-    def test_aprobado_crea_draft_solo_despues_del_commit_para_todos_los_origenes(self):
+    def test_cierre_directo_sbh_no_agenda_draft_ni_decide_calidad(self):
         for origen in RESULTADO_CALIDAD_OPERACION.Origen.values:
             with self.subTest(origen=origen):
                 citacion = self._crear_citacion(self.empresa_2)
-                with patch.object(
+                with self.assertRaisesMessage(ValueError, 'se decide manualmente'), patch.object(
                     calidad_service,
                     'get_goods_receipt_draft_guide_status',
                     return_value={'sent': False, 'docentry': None},
@@ -166,47 +166,26 @@ class RecepcionSbhDraftPorCalidadTests(TestCase):
                     return_value={'success': True},
                 ) as crear_draft:
                     with self.captureOnCommitCallbacks(execute=False) as callbacks:
-                        registro, cambiado = calidad_service.procesar_resultado_calidad(
+                        calidad_service.procesar_resultado_calidad(
                             citacion,
                             RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
                             origen,
                             usuario=self.user,
                         )
-                        crear_draft.assert_not_called()
-
-                    self.assertTrue(cambiado)
-                    self.assertEqual(registro.RCO_CESTADO, RESULTADO_CALIDAD_OPERACION.Estado.APROBADO)
-                    self.assertEqual(len(callbacks), 1)
-                    callbacks[0]()
-                    crear_draft.assert_called_once()
-
-    def test_estados_no_aprobados_no_crean_draft(self):
-        casos = (
-            RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE,
-            RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
-            RESULTADO_CALIDAD_OPERACION.Estado.APRUEBA_CLIENTE,
-        )
-        for estado in casos:
-            with self.subTest(estado=estado):
-                citacion = self._crear_citacion(self.empresa_2)
-                with patch.object(
-                    calidad_service,
-                    '_crear_borrador_sap_recepcion_interno_post_commit',
-                ) as crear_draft:
-                    with self.captureOnCommitCallbacks(execute=True) as callbacks:
-                        if estado == RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE:
-                            registro, _ = calidad_service.asegurar_calidad_iniciada(citacion, self.user)
-                        else:
-                            registro, _ = calidad_service.procesar_resultado_calidad(
-                                citacion,
-                                estado,
-                                RESULTADO_CALIDAD_OPERACION.Origen.MANUAL_PRUEBA,
-                                usuario=self.user,
-                            )
-
-                    self.assertEqual(registro.RCO_CESTADO, estado)
                     self.assertEqual(callbacks, [])
                     crear_draft.assert_not_called()
+                self.assertFalse(RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).exists())
+
+    def test_inicio_pendiente_no_crea_draft(self):
+        citacion = self._crear_citacion(self.empresa_2)
+        with patch.object(
+            calidad_service, '_crear_borrador_sap_recepcion_interno_post_commit',
+        ) as crear_draft:
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                registro, _ = calidad_service.asegurar_calidad_iniciada(citacion, self.user)
+        self.assertEqual(registro.RCO_CESTADO, RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE)
+        self.assertEqual(callbacks, [])
+        crear_draft.assert_not_called()
 
     def test_otros_flujos_empresas_y_despachos_no_crean_draft(self):
         casos = (
@@ -237,7 +216,7 @@ class RecepcionSbhDraftPorCalidadTests(TestCase):
                     crear_draft.assert_not_called()
                     enviar_sap_recepcion.assert_not_called()
 
-    def test_draft_existente_no_duplica_envio(self):
+    def test_servicio_manual_no_agenda_draft_si_ya_existe(self):
         citacion = self._crear_citacion(self.empresa_2)
         with patch.object(
             calidad_service,
@@ -251,13 +230,15 @@ class RecepcionSbhDraftPorCalidadTests(TestCase):
                 calidad_service.procesar_resultado_calidad(
                     citacion,
                     RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
-                    RESULTADO_CALIDAD_OPERACION.Origen.MANUAL_PRUEBA,
+                    RESULTADO_CALIDAD_OPERACION.Origen.OPERACION_PLANTA,
                     usuario=self.user,
+                    responsable_sistema='MANUAL_CALIDAD',
+                    enviar_draft_post_commit=False,
                 )
 
         crear_draft.assert_not_called()
 
-    def test_repetir_aprobado_permita_reintento_controlado_tras_fallo(self):
+    def test_repetir_aprobado_manual_no_agenda_envio_post_commit(self):
         citacion = self._crear_citacion(self.empresa_2)
         with patch.object(
             calidad_service,
@@ -272,17 +253,21 @@ class RecepcionSbhDraftPorCalidadTests(TestCase):
                 _, primer_cambio = calidad_service.procesar_resultado_calidad(
                     citacion,
                     RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
-                    RESULTADO_CALIDAD_OPERACION.Origen.MANUAL_PRUEBA,
+                    RESULTADO_CALIDAD_OPERACION.Origen.OPERACION_PLANTA,
                     usuario=self.user,
+                    responsable_sistema='MANUAL_CALIDAD',
+                    enviar_draft_post_commit=False,
                 )
             with self.captureOnCommitCallbacks(execute=True):
                 _, segundo_cambio = calidad_service.procesar_resultado_calidad(
                     citacion,
                     RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
-                    RESULTADO_CALIDAD_OPERACION.Origen.MANUAL_PRUEBA,
+                    RESULTADO_CALIDAD_OPERACION.Origen.OPERACION_PLANTA,
                     usuario=self.user,
+                    responsable_sistema='MANUAL_CALIDAD',
+                    enviar_draft_post_commit=False,
                 )
 
         self.assertTrue(primer_cambio)
         self.assertFalse(segundo_cambio)
-        self.assertEqual(crear_draft.call_count, 2)
+        crear_draft.assert_not_called()

@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import time
+from datetime import time, timedelta
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -19,11 +19,11 @@ from apps.home.sap_solicitud_new_jersey_p2 import LOG_SOLICITUD
 from apps.home.sap_recepcion_new_jersey import LOG_PURCHASE_DELIVERY_NOTE_NEW_JERSEY_P1
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient
 from apps.home.models import (
-    CALENDARIO, CAMION_PATIO, CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL,
+    CALENDARIO, CAMION, CAMION_PATIO, CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL,
     DATO_OPERACION, DETALLE_SECUENCIA, EMPRESA, ETAPA, ETAPA_LOG, OPERACION_NEW_JERSEY,
     OPERACION_NEW_JERSEY_PROCESO, OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO,
     PERMISO, PLANIFICACION, RESULTADO_CALIDAD_OPERACION, USERS_EMPRESA, VISTA,
-    SECUENCIA, EVENTO_INTEGRACION_CALIDAD, RESULTADO_CALIDAD_HISTORIAL,
+    SECUENCIA, EVENTO_INTEGRACION_CALIDAD, RESULTADO_CALIDAD_HISTORIAL, NOTIFICACION,
 )
 
 
@@ -110,6 +110,268 @@ class NewJerseyProceso2Tests(TestCase):
             }),
         )
 
+    def _usuario_calidad_p2(self):
+        perfil = PERFIL.objects.create(
+            US_NID=self.user, PR_CCODIGO='CALIDAD', PR_CNOMBRE='CALIDAD', PR_BHABILITADO=True,
+        )
+        usuario = get_user_model().objects.create_user(
+            f'nj_calidad_indicador_{get_user_model().objects.count()}', password='test',
+        )
+        PERFIL_USUARIO.objects.create(US_NID=usuario, PR_NID=perfil, PE_BHABILITADO=True)
+        USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.empresa)
+        return usuario
+
+    def _p2_con_calidad_pendiente_y_descarga_activa(self):
+        p1, operacion, proceso = self.preparar()
+        p2.activar_p2(proceso.id, self.user)
+        citacion = proceso.CI_NID
+        p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_TOMA, 'iniciar')
+        p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_TOMA, 'completar')
+        asegurar_calidad_iniciada(citacion, self.user)
+        return p1, operacion, proceso, citacion
+
+    def test_calidad_p2_pendiente_marca_listado_y_banner_sin_cambiar_paso_principal(self):
+        _, _, _, citacion = self._p2_con_calidad_pendiente_y_descarga_activa()
+        calidad = self._usuario_calidad_p2()
+        contexto = views.construir_contexto_permisos_operacion_planta(calidad, 2)
+        avisos_antes = NOTIFICACION.objects.count()
+        self.assertEqual(p2.paso_actual_p2(citacion), p2.PASO_DESCARGA)
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            citacion, calidad, 2, permisos_contexto=contexto,
+        ))
+        self.assertFalse(citacion.paso_activo_usuario)
+        self.assertEqual(citacion.nombre_paso_activo, p2.PASO_DESCARGA)
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(calidad, 2, permisos_contexto=contexto))
+        self.client.force_login(calidad)
+        respuesta = self.client.get(reverse('cit_listall_recepciones'), {
+            'contexto': 'operacion_planta', 'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(respuesta.status_code, 200)
+        fila = next(item for item in respuesta.context['object_list'] if item.id == citacion.id)
+        self.assertTrue(fila.requiere_accion_usuario)
+        self.assertTrue(respuesta.context['operacion_planta_tiene_pendiente'])
+        asistente = get_user_model().objects.create_user('nj_asistente_sin_calidad', password='test')
+        perfil_asistente = PERFIL.objects.create(
+            US_NID=self.user, PR_CCODIGO='ASISTENTE_CD', PR_CNOMBRE='ASISTENTE C D', PR_BHABILITADO=True,
+        )
+        PERFIL_USUARIO.objects.create(US_NID=asistente, PR_NID=perfil_asistente, PE_BHABILITADO=True)
+        USERS_EMPRESA.objects.create(US_NID=asistente, EP_NID=self.empresa)
+        self.assertFalse(views.usuario_tiene_accion_calidad_pendiente(citacion, asistente, 2))
+        maesc = get_user_model().objects.create_user('nj_maesc_sin_calidad', password='test')
+        perfil_maesc = PERFIL.objects.create(
+            US_NID=self.user, PR_CCODIGO='MAESC', PR_CNOMBRE='MAESC', PR_BHABILITADO=True,
+        )
+        PERFIL_USUARIO.objects.create(US_NID=maesc, PR_NID=perfil_maesc, PE_BHABILITADO=True)
+        USERS_EMPRESA.objects.create(US_NID=maesc, EP_NID=self.empresa)
+        self.assertFalse(views.usuario_tiene_accion_calidad_pendiente(citacion, maesc, 2))
+        self.assertEqual(NOTIFICACION.objects.count(), avisos_antes)
+
+    def test_decision_p2_quita_pendiente_calidad_sin_bloquear_descarga(self):
+        for decision in ('APROBADO', 'RECHAZADO'):
+            with self.subTest(decision=decision):
+                _, _, _, citacion = self._p2_con_calidad_pendiente_y_descarga_activa()
+                calidad = self._usuario_calidad_p2()
+                self.client.force_login(calidad)
+                with patch.object(views, 'Verificar_empresa', return_value=2), patch(
+                    'requests.post', side_effect=AssertionError('SAP POST prohibido'),
+                ):
+                    respuesta = self.client.post(
+                        reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                        {'_empresa_id': 2, 'resultado_calidad': decision,
+                         'comentario': 'Motivo de rechazo' if decision == 'RECHAZADO' else ''},
+                    )
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                citacion.refresh_from_db()
+                contexto = views.construir_contexto_permisos_operacion_planta(calidad, 2)
+                self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+                self.assertIsNone(citacion.CI_FFECHATERMINO)
+                self.assertFalse(views.requiere_accion_operacion_planta(
+                    citacion, calidad, 2, permisos_contexto=contexto,
+                ))
+                self.assertFalse(views.usuario_tiene_acciones_operacion_planta(calidad, 2, permisos_contexto=contexto))
+                self.assertEqual(p2.paso_actual_p2(citacion), p2.PASO_DESCARGA)
+
+    def test_p2_cerrado_con_calidad_pendiente_sigue_en_banner(self):
+        citacion, _, _, _ = self._p2_cerrado_con_calidad_pendiente()
+        calidad = self._usuario_calidad_p2()
+        contexto = views.construir_contexto_permisos_operacion_planta(calidad, 2)
+        self.assertTrue(views.requiere_accion_operacion_planta(
+            citacion, calidad, 2, operacion_terminada=True, permisos_contexto=contexto,
+        ))
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(calidad, 2, permisos_contexto=contexto))
+
+    def test_p2_operativo_completo_calidad_pendiente_sigue_en_bandeja_activa(self):
+        citacion, proceso, operacion, _ = self._p2_cerrado_con_calidad_pendiente()
+        calidad = self._usuario_calidad_p2()
+        self.assertFalse(p2.puede_cerrar_new_jersey_p2(citacion, proceso=proceso))
+        self.assertEqual(
+            views.obtener_etapa_actual_operacional_citacion(citacion),
+            'P2 completado / Calidad pendiente',
+        )
+        self.client.force_login(calidad)
+        parametros = {'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2}
+        activa = self.client.get(reverse('cit_listall_recepciones'), {
+            **parametros, 'contexto': 'operacion_planta',
+        })
+        self.assertEqual(activa.status_code, 200)
+        fila = next(item for item in activa.context['object_list'] if item.id == citacion.id)
+        self.assertTrue(fila.requiere_accion_usuario)
+        self.assertEqual(fila.operacion_estado_visible, 'P2 completado / Calidad pendiente')
+        self.assertTrue(activa.context['operacion_planta_tiene_pendiente'])
+        terminadas = self.client.get(reverse('cit_listall_recepciones'), {
+            **parametros, 'contexto': 'operacion_planta_terminadas',
+        })
+        self.assertEqual(terminadas.status_code, 200)
+        self.assertNotIn(citacion.id, [fila.id for fila in terminadas.context['object_list']])
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            detalle = self.client.get(
+                reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2',
+            )
+        self.assertEqual(detalle.status_code, 200)
+        html = detalle.content.decode()
+        self.assertIn('Proceso operacional P2 completado. Pendiente decisión de Calidad.', html)
+        self.assertIn('P2 completado / Calidad pendiente', html)
+        self.assertIn('data-resultado="APROBADO"', html)
+        self.assertIn('data-resultado="RECHAZADO"', html)
+        self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
+
+    def test_calidad_resuelta_antes_de_descarga_cierra_solo_al_completar_p2(self):
+        for decision in ('APROBADO', 'RECHAZADO'):
+            with self.subTest(decision=decision):
+                _, operacion, proceso, citacion = self._p2_con_calidad_pendiente_y_descarga_activa()
+                calidad = self._usuario_calidad_p2()
+                self.client.force_login(calidad)
+                with patch.object(views, 'Verificar_empresa', return_value=2), patch(
+                    'requests.post', side_effect=AssertionError('SAP POST prohibido'),
+                ):
+                    respuesta = self.client.post(
+                        reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                        {'_empresa_id': 2, 'resultado_calidad': decision,
+                         'comentario': 'Motivo' if decision == 'RECHAZADO' else ''},
+                    )
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                citacion.refresh_from_db()
+                self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+                self.assertIsNone(citacion.CI_FFECHATERMINO)
+                self.simular_solicitud_sap_creada(citacion)
+                p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_DESCARGA, 'iniciar')
+                p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_DESCARGA, 'completar')
+                citacion.refresh_from_db()
+                proceso.refresh_from_db()
+                operacion.refresh_from_db()
+                self.assertEqual(proceso.ONJP_CESTADO, proceso.Estado.COMPLETADO)
+                self.assertTrue(p2.puede_cerrar_new_jersey_p2(citacion, proceso=proceso))
+                self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+                self.assertIsNotNone(citacion.CI_FFECHATERMINO)
+                self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
+                self.assertFalse(OPERACION_NEW_JERSEY_PROCESO.objects.filter(
+                    ONJ_NID=operacion,
+                    ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_3,
+                ).exists())
+
+    def test_decision_final_mueve_p2_de_activas_a_terminadas(self):
+        for decision in ('APROBADO', 'RECHAZADO'):
+            with self.subTest(decision=decision):
+                citacion, _, _, _ = self._p2_cerrado_con_calidad_pendiente()
+                calidad = self._usuario_calidad_p2()
+                self.client.force_login(calidad)
+                with patch.object(views, 'Verificar_empresa', return_value=2), patch(
+                    'requests.post', side_effect=AssertionError('SAP POST prohibido'),
+                ):
+                    respuesta = self.client.post(
+                        reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                        {'_empresa_id': 2, 'resultado_calidad': decision,
+                         'comentario': 'Motivo' if decision == 'RECHAZADO' else ''},
+                    )
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                citacion.refresh_from_db()
+                self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+                self.assertIsNotNone(citacion.CI_FFECHATERMINO)
+                parametros = {'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2}
+                activa = self.client.get(reverse('cit_listall_recepciones'), {
+                    **parametros, 'contexto': 'operacion_planta',
+                })
+                terminadas = self.client.get(reverse('cit_listall_recepciones'), {
+                    **parametros, 'contexto': 'operacion_planta_terminadas',
+                })
+                self.assertEqual(activa.status_code, 200)
+                self.assertEqual(terminadas.status_code, 200)
+                self.assertNotIn(citacion.id, [fila.id for fila in activa.context['object_list']])
+                self.assertIn(citacion.id, [fila.id for fila in terminadas.context['object_list']])
+                self.assertFalse(views.usuario_tiene_acciones_operacion_planta(calidad, 2))
+
+    def test_p2_historico_terminado_con_calidad_pendiente_se_ve_activo(self):
+        citacion, _, _, _ = self._p2_cerrado_con_calidad_pendiente()
+        fecha_prematura = timezone.now() - timedelta(days=1)
+        citacion.CI_CESTADO = 'TERMINADO'
+        citacion.CI_FFECHATERMINO = fecha_prematura
+        citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
+        calidad = self._usuario_calidad_p2()
+        self.client.force_login(calidad)
+        parametros = {
+            'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+            'contexto': 'operacion_planta',
+        }
+        activa = self.client.get(reverse('cit_listall_recepciones'), parametros)
+        self.assertEqual(activa.status_code, 200)
+        self.assertIn(citacion.id, [fila.id for fila in activa.context['object_list']])
+        self.assertTrue(activa.context['operacion_planta_tiene_pendiente'])
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch(
+            'requests.post', side_effect=AssertionError('SAP POST prohibido'),
+        ):
+            respuesta = self.client.post(
+                reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                {'_empresa_id': 2, 'resultado_calidad': 'APROBADO'},
+            )
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        citacion.refresh_from_db()
+        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertGreater(citacion.CI_FFECHATERMINO, fecha_prematura)
+
+    def test_panel_p2_reutiliza_datos_calidad_con_patente_y_estanque_vigente(self):
+        p1, operacion, proceso, citacion = self._p2_con_calidad_pendiente_y_descarga_activa()
+        camion = CAMION.objects.create(EP_NID=self.empresa, US_NID=self.user, CAM_CPATENTE='KGFF17')
+        p1.CA_NID = camion
+        p1.save(update_fields=['CA_NID'])
+        detalle = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=citacion)
+        detalle.CDO_CESTANQUE_DESTINO = 'TK09'
+        detalle.CDO_CBL = 'BL-REAL'
+        detalle.CDO_CPRODUCTOR = 'PROVEEDOR REAL'
+        detalle.save(update_fields=['CDO_CESTANQUE_DESTINO', 'CDO_CBL', 'CDO_CPRODUCTOR'])
+        citacion.refresh_from_db()
+        datos = views.datos_para_calidad_new_jersey_p2(citacion, p1, operacion, {'tk_destino': 'PATIO_LF'})
+        self.assertEqual(datos['patente'], 'KGFF17')
+        self.assertEqual(datos['estanque'], 'TK09')
+        self.assertEqual(datos['proveedor'], 'PROVEEDOR REAL')
+        self.client.force_login(self.user)
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            respuesta = self.client.get(reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2')
+        self.assertEqual(respuesta.status_code, 200)
+        html = respuesta.content.decode()
+        self.assertIn('DATOS PARA CALIDAD', html)
+        self.assertIn('KGFF17', html)
+        self.assertIn('TK09', html)
+        self.assertIn('BL-REAL', html)
+        self.assertIn('data-calidad-campo="contenedor"', html)
+        self.assertIn('Sin información', html)
+        self.assertEqual(html.count('class="btn btn-outline-primary btn-sm btn-copiar-datos-calidad"'), 1)
+
+    def test_panel_p2_sin_datos_muestra_sin_informacion(self):
+        _, _, proceso, citacion = self._p2_con_calidad_pendiente_y_descarga_activa()
+        detalle = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=citacion)
+        detalle.CDO_CESTANQUE_DESTINO = ''
+        detalle.CDO_CPRODUCTOR = ''
+        detalle.CDO_CBL = ''
+        detalle.save(update_fields=['CDO_CESTANQUE_DESTINO', 'CDO_CPRODUCTOR', 'CDO_CBL'])
+        self.client.force_login(self.user)
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            respuesta = self.client.get(reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2')
+        self.assertEqual(respuesta.status_code, 200)
+        html = respuesta.content.decode()
+        self.assertIn('data-calidad-campo="estanque" data-copy-value="Sin informaci&oacute;n"', html)
+        self.assertIn('data-calidad-campo="proveedor" data-copy-value="Sin informaci&oacute;n"', html)
+        self.assertIn('data-calidad-campo="bl" data-copy-value="Sin informaci&oacute;n"', html)
+
     def test_preparacion_unica_hereda_datos_y_no_crea_camion(self):
         p1, operacion, proceso = self.preparar()
         nuevamente, creado = p2.preparar_p2_desde_cierre_p1(p1, self.user, '65688')
@@ -139,6 +401,24 @@ class NewJerseyProceso2Tests(TestCase):
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_2)
         self.assertFalse(views.citacion_habilitada_operacion(citacion))
         self.assertEqual(views.obtener_etapa_actual_operacional_citacion(citacion), 'Pendiente de activar P2')
+
+    def test_preparacion_p2_no_usa_patio_fisico_como_destino_sap(self):
+        p1, operacion = self.crear_p1_cerrado()
+        detalle_p1 = p1.detalle_operacional
+        detalle_p1.CDO_CESTANQUE_DESTINO = 'PATIO_LF'
+        detalle_p1.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        operacion.ONJ_CTK_DESTINO = 'PATIO_LF'
+        operacion.save(update_fields=['ONJ_CTK_DESTINO'])
+
+        proceso, creado = p2.preparar_p2_desde_cierre_p1(p1, self.user, p1.CI_CNUMERODOCUMENTO)
+
+        self.assertTrue(creado)
+        self.assertEqual(proceso.CI_NID.detalle_operacional.CDO_CESTANQUE_DESTINO, '')
+        self.assertEqual(detalle_p1.CDO_CESTANQUE_DESTINO, 'PATIO_LF')
+        snapshot = DATO_OPERACION.objects.get(
+            CI_NID=proceso.CI_NID, CAMP_NID__CA_CCODIGO=p2.CAMPO_SNAPSHOT_P2,
+        )
+        self.assertEqual(json.loads(snapshot.DO_CVALOR)['tk_destino'], 'PATIO_LF')
 
     def test_baseline_ausente_no_se_inventa(self):
         _, _, proceso = self.preparar(base_line='')
@@ -202,7 +482,8 @@ class NewJerseyProceso2Tests(TestCase):
         operacion.refresh_from_db()
         citacion.refresh_from_db()
         self.assertEqual(proceso.ONJP_CESTADO, proceso.Estado.COMPLETADO)
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+        self.assertIsNone(citacion.CI_FFECHATERMINO)
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
         self.assertFalse(OPERACION_NEW_JERSEY_PROCESO.objects.filter(
             ONJ_NID=operacion, ONJP_CTIPO=proceso.TipoProceso.PROCESO_3,
@@ -232,7 +513,7 @@ class NewJerseyProceso2Tests(TestCase):
         self.assertNotIn('Pesaje', [paso for paso, _ in views.obtener_pasos_operacion_citacion(citacion)[1]])
         request = RequestFactory().get('/operacion-planta/%s/?_empresa_id=2' % citacion.id)
         request.user = self.user
-        with patch.object(views, 'obtener_datos_operacion_citacion', return_value=(None, [])), patch.object(
+        with patch.object(views, 'obtener_datos_operacion_citacion', return_value=({}, [])), patch.object(
             views, 'documentos_revision_camion', return_value=[],
         ), patch.object(views, 'render', return_value=HttpResponse('ok')) as render:
             views._render_operacion_new_jersey_p2(request, citacion, 2)
@@ -408,7 +689,8 @@ class NewJerseyProceso2Tests(TestCase):
         citacion.refresh_from_db()
         proceso.refresh_from_db()
         operacion.refresh_from_db()
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+        self.assertIsNone(citacion.CI_FFECHATERMINO)
         self.assertEqual(proceso.ONJP_CESTADO, proceso.Estado.COMPLETADO)
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
         return citacion, proceso, operacion, calidad
@@ -417,6 +699,8 @@ class NewJerseyProceso2Tests(TestCase):
         data = {
             'empresa_id': 2, 'numero_guia': '65688', 'estado': estado,
             'origen': 'EXCEL_CALIDAD', 'observacion': 'Resultado laboratorio',
+            'producto': 'Producto NJ', 'proveedor': 'Proveedor NJ',
+            'fecha_referencia': timezone.localdate().isoformat(),
             'id_evento': id_evento,
         }
         with override_settings(TERRAVIEW_CALIDAD_API_KEY='clave-test'), patch(
@@ -428,43 +712,46 @@ class NewJerseyProceso2Tests(TestCase):
                 HTTP_X_TERRAVIEW_API_KEY='clave-test',
             )
 
-    def test_bot_aprueba_calidad_despues_de_cerrar_p2_sin_sap(self):
+    def test_calidad_manual_aprueba_despues_de_cerrar_p2_sin_sap(self):
         citacion, proceso, operacion, calidad = self._p2_cerrado_con_calidad_pendiente()
-        # Reproduce el registro real #38732, creado con guia vacia antes del ajuste.
-        calidad.RCO_CNUMERO_GUIA = ''
-        calidad.save(update_fields=['RCO_CNUMERO_GUIA'])
-        with self.captureOnCommitCallbacks(execute=False) as callbacks, patch(
+        self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.PENDIENTE)
+        self.assertEqual(self._evento_bot('APROBADO', 'nj-p2-bot-no-decide').status_code, 409)
+        self.client.force_login(self.user)
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch(
             'requests.post', side_effect=AssertionError('SAP POST prohibido')
         ):
-            respuesta = self._evento_bot('APROBADO', 'nj-p2-aprobado')
-        self.assertEqual(callbacks, [])
+            respuesta = self.client.post(
+                reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                {'resultado_calidad': 'APROBADO', 'comentario': 'Conforme', '_empresa_id': '2'},
+            )
         self.assertEqual(respuesta.status_code, 200, respuesta.content[:300])
-        self.assertEqual(respuesta.json()['citacion'], citacion.id)
         calidad.refresh_from_db()
         self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.APROBADO)
-        self.assertEqual(calidad.RCO_CNUMERO_GUIA, '65688')
+        self.assertEqual(calidad.RCO_CORIGEN, calidad.Origen.MANUAL_CALIDAD)
+        self.assertEqual(calidad.RCO_COBSERVACION, 'Conforme')
         self.assertFalse(calidad.temporizador_activo)
-        self.assertIsNotNone(calidad.RCO_FDETENCION_TEMPORIZADOR)
         citacion.refresh_from_db()
         operacion.refresh_from_db()
         self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertIsNotNone(citacion.CI_FFECHATERMINO)
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
         self.assertTrue(RESULTADO_CALIDAD_HISTORIAL.objects.filter(
-            CI_NID=citacion, RCH_CEVENTO='CALIDAD_APROBADA',
+            CI_NID=citacion, RCH_CEVENTO='CALIDAD_APROBADA', RCH_CORIGEN='MANUAL_CALIDAD',
         ).exists())
-
-    def test_bot_rechaza_y_calidad_resuelve_manualmente_despues_de_p2(self):
-        citacion, proceso, operacion, calidad = self._p2_cerrado_con_calidad_pendiente()
-        respuesta = self._evento_bot('RECHAZADO', 'nj-p2-rechazado')
-        self.assertEqual(respuesta.status_code, 200, respuesta.content[:300])
-        self.assertEqual(respuesta.json()['estado_actual'], 'RECHAZADO_PENDIENTE_REVISION')
+        self.assertEqual(self._evento_bot('RECHAZADO', 'nj-p2-bot-tardio').status_code, 409)
         calidad.refresh_from_db()
-        self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.RECHAZADO_PENDIENTE_REVISION)
-        self.assertFalse(calidad.temporizador_activo)
-        self.assertIsNotNone(calidad.RCO_FDETENCION_TEMPORIZADOR)
-        self.assertTrue(EVENTO_INTEGRACION_CALIDAD.objects.filter(
-            CI_NID=citacion, RCO_NID=calidad,
-        ).exists())
+        self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.APROBADO)
+
+    def test_perfil_calidad_ve_panel_y_otro_perfil_no_decide(self):
+        citacion, proceso, operacion, calidad = self._p2_cerrado_con_calidad_pendiente()
+        otro_usuario = get_user_model().objects.create_user('nj_otro_perfil', password='test')
+        self.client.force_login(otro_usuario)
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            denegada = self.client.post(
+                reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                {'resultado_calidad': 'APROBADO', '_empresa_id': '2'},
+            )
+        self.assertEqual(denegada.status_code, 403)
         perfil = PERFIL.objects.create(
             US_NID=self.user, PR_CCODIGO='CALIDAD', PR_CNOMBRE='CALIDAD', PR_BHABILITADO=True,
         )
@@ -476,34 +763,34 @@ class NewJerseyProceso2Tests(TestCase):
             pagina = self.client.get(reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2')
         self.assertEqual(pagina.status_code, 200)
         html = pagina.content.decode()
-        self.assertTrue('operacion-revision-calidad-manual' in html)
-        self.assertTrue('Aprobar manualmente' in html)
-        self.assertTrue('RECHAZADO_PENDIENTE_REVISION' in html)
+        self.assertEqual(html.count('data-resultado="APROBADO"'), 1)
+        self.assertEqual(html.count('data-resultado="RECHAZADO"'), 1)
+        ruta = reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id])
         with patch.object(views, 'Verificar_empresa', return_value=2), patch(
             'requests.post', side_effect=AssertionError('SAP POST prohibido')
         ):
-            revision = self.client.post(
-                reverse('ajax_operacion_planta_resolver_revision_calidad', args=[citacion.id]),
-                {'decision': 'APROBADO', 'comentario': 'Muestra conforme', '_empresa_id': '2'},
-            )
+            sin_motivo = self.client.post(ruta, {'resultado_calidad': 'RECHAZADO', '_empresa_id': '2'})
+            revision = self.client.post(ruta, {
+                'resultado_calidad': 'RECHAZADO', 'comentario': 'Muestra fuera de especificacion', '_empresa_id': '2',
+            })
+        self.assertEqual(sin_motivo.status_code, 400)
         self.assertEqual(revision.status_code, 200, revision.content[:300])
         calidad.refresh_from_db()
-        self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.APROBADO)
-        self.assertEqual(calidad.RCO_CORIGEN, calidad.Origen.REVISION_MANUAL)
+        self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.RECHAZADO)
+        self.assertEqual(calidad.RCO_CORIGEN, calidad.Origen.MANUAL_CALIDAD)
+        self.assertEqual(calidad.RCO_COBSERVACION, 'Muestra fuera de especificacion')
         citacion.refresh_from_db()
         operacion.refresh_from_db()
         self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
 
-    def test_rechazo_definitivo_manual_no_reabre_p2_ni_autoriza_salida(self):
+    def test_rechazo_manual_no_reabre_p2_ni_autoriza_salida(self):
         citacion, proceso, operacion, calidad = self._p2_cerrado_con_calidad_pendiente()
-        respuesta = self._evento_bot('RECHAZADO', 'nj-p2-rechazo-definitivo')
-        self.assertEqual(respuesta.status_code, 200, respuesta.content[:300])
         self.client.force_login(self.user)
         with patch.object(views, 'Verificar_empresa', return_value=2):
             revision = self.client.post(
-                reverse('ajax_operacion_planta_resolver_revision_calidad', args=[citacion.id]),
-                {'decision': 'RECHAZADO', 'comentario': 'Rechazo definitivo', '_empresa_id': '2'},
+                reverse('ajax_operacion_planta_registrar_resultado_calidad', args=[citacion.id]),
+                {'resultado_calidad': 'RECHAZADO', 'comentario': 'Rechazo definitivo', '_empresa_id': '2'},
             )
         self.assertEqual(revision.status_code, 200, revision.content[:300])
         calidad.refresh_from_db()
@@ -712,7 +999,7 @@ class NewJerseyProceso2Tests(TestCase):
         with self._mock_fuentes_sap_p2():
             preview = sap_p2.build_inventory_transfer_request_new_jersey_p2(citacion)
         self.assertFalse(preview['ready_for_post'])
-        self.assertIn(p2.MENSAJE_TK_INVALIDO_P2, preview['errors'])
+        self.assertIn('Campo requerido faltante: estanque destino P2.', preview['errors'])
         self.assertEqual(preview['source_data']['destino'], '')
         self.assertEqual(preview['payload'], {})
         self.assertEqual(operacion.ONJ_CTK_DESTINO, 'TK08')
@@ -785,15 +1072,11 @@ class NewJerseyProceso2Tests(TestCase):
         self.assertEqual(preview['payload'], {})
 
     @override_settings(BODEGA_VIRTUAL_NEW_JERSEY='B_NJ_TEST')
-    def test_preview_solicitud_sap_p2_flag_sin_post_y_json(self):
+    def test_preview_solicitud_sap_p2_disponible_sin_flag_ni_post_y_json(self):
         p1, op, citacion = self.preparar_solicitud_sap_p2()
         self.client.force_login(self.user)
         ruta = reverse('ajax_operacion_planta_preview_solicitud_sap_new_jersey_p2', args=[citacion.id])
-        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False), patch.object(
-            views, 'Verificar_empresa', return_value=2
-        ):
-            self.assertEqual(self.client.post(ruta, {'_empresa_id': '2'}).status_code, 404)
-        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True), self._mock_fuentes_sap_p2(), patch.object(
+        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False), self._mock_fuentes_sap_p2(), patch.object(
             views, 'Verificar_empresa', return_value=2
         ), patch.object(
             sap_p2, 'SapServiceLayerClient', side_effect=AssertionError('Preview no debe enviar SAP')
@@ -804,19 +1087,56 @@ class NewJerseyProceso2Tests(TestCase):
         self.assertTrue(data['read_only'])
         self.assertEqual(data['preview']['payload']['StockTransferLines'][0]['Quantity'], 24)
         self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=LOG_SOLICITUD).count(), 0)
-        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True), patch.object(
+        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False), patch.object(
             views, 'Verificar_empresa', return_value=2
         ):
             pagina = self.client.get(reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2')
         self.assertEqual(pagina.status_code, 200)
         self.assertTrue('PREVISUALIZAR SOLICITUD SAP' in pagina.content.decode())
         self.assertTrue('CREAR SOLICITUD DE TRASLADO SAP' in pagina.content.decode())
-        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False), patch.object(
-            views, 'Verificar_empresa', return_value=2
+
+    @override_settings(BODEGA_VIRTUAL_NEW_JERSEY='B_NJ_TEST', SAP_RECEPCION_PREVIEW_ENABLED=False)
+    def test_destino_patio_lf_explica_bloqueo_sin_consultar_ni_enviar_sap(self):
+        _, operacion, citacion = self.preparar_solicitud_sap_p2()
+        operacion.ONJ_CTK_DESTINO = 'PATIO_LF'
+        operacion.save(update_fields=['ONJ_CTK_DESTINO'])
+        detalle = citacion.detalle_operacional
+        detalle.CDO_CESTANQUE_DESTINO = 'PATIO_LF'
+        detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        self.client.force_login(self.user)
+        ruta_preview = reverse('ajax_operacion_planta_preview_solicitud_sap_new_jersey_p2', args=[citacion.id])
+        ruta_crear = reverse('ajax_operacion_planta_crear_solicitud_sap_new_jersey_p2', args=[citacion.id])
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            sap_p2, '_schema_sap', side_effect=AssertionError('No consultar HANA con destino invalido')
+        ), patch.object(
+            sap_p2, 'SapServiceLayerClient', side_effect=AssertionError('No enviar SAP')
         ):
+            preview = self.client.post(ruta_preview, {'_empresa_id': '2'})
+            crear = self.client.post(ruta_crear, {'_empresa_id': '2'})
             pagina = self.client.get(reverse('operacion_planta_citacion', args=[citacion.id]) + '?_empresa_id=2')
-        self.assertFalse('PREVISUALIZAR SOLICITUD SAP' in pagina.content.decode())
-        self.assertTrue('CREAR SOLICITUD DE TRASLADO SAP' in pagina.content.decode())
+        self.assertEqual(preview.status_code, 200)
+        self.assertFalse(preview.json()['success'])
+        self.assertTrue(preview.json()['read_only'])
+        self.assertEqual(preview.json()['preview']['source_data']['destino'], 'PATIO_LF')
+        self.assertEqual(preview.json()['preview']['source_data']['item_code'], '950105')
+        self.assertEqual(preview.json()['preview']['payload'], {})
+        self.assertIn('PATIO_LF', preview.json()['preview']['errors'][0])
+        self.assertEqual(crear.status_code, 409)
+        self.assertIn('PATIO_LF', crear.json()['message'])
+        self.assertNotIn('Solicitud SAP P2 no valida', crear.json()['message'])
+        self.assertContains(pagina, 'PREVISUALIZAR SOLICITUD SAP')
+        self.assertContains(pagina, 'Pendiente de seleccionar estanque SAP')
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=LOG_SOLICITUD).exists())
+
+    @override_settings(BODEGA_VIRTUAL_NEW_JERSEY='B_NJ_TEST')
+    def test_preview_solicitud_p2_no_expone_error_tecnico(self):
+        _, _, citacion = self.preparar_solicitud_sap_p2()
+        with patch.object(sap_p2, '_schema_sap', side_effect=RuntimeError('password=NO_EXPOSER')):
+            with self.assertLogs('apps.home.sap_solicitud_new_jersey_p2', level='ERROR'):
+                preview = sap_p2.build_inventory_transfer_request_new_jersey_p2(citacion)
+        self.assertFalse(preview['ready_for_post'])
+        self.assertNotIn('NO_EXPOSER', json.dumps(preview))
+        self.assertIn('Contacte a TI', preview['errors'][0])
 
     @override_settings(BODEGA_VIRTUAL_NEW_JERSEY='B_NJ_TEST')
     def test_envio_solicitud_p2_persiste_y_bloquea_duplicado(self):
@@ -927,7 +1247,8 @@ class NewJerseyProceso2Tests(TestCase):
         citacion.refresh_from_db()
         operacion.refresh_from_db()
         calidad.refresh_from_db()
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
+        self.assertIsNone(citacion.CI_FFECHATERMINO)
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
         self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.PENDIENTE)
 

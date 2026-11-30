@@ -199,7 +199,7 @@ def generar_y_guardar_lote_sap_new_jersey_p1(
     if not es_recepcion_new_jersey_p1_sap(citacion):
         raise technical.GoodsReceiptDraftError("La citacion no corresponde a New Jersey P1.")
     with transaction.atomic():
-        CITACION.objects.select_for_update().get(pk=citacion.pk)
+        CITACION.objects.select_for_update().get(pk=citacion.pk, CI_BARCHIVADO=False)
         status = get_purchase_delivery_note_new_jersey_p1_status(citacion)
         if status["sent"] or status.get("outcome_unknown"):
             raise technical.GoodsReceiptDraftError(
@@ -301,6 +301,11 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
     detalle = technical._latest_detail(citacion)
     operacion = _operacion(citacion)
     datos_ingreso = technical.resolver_datos_ingreso_mercaderia_sbh(citacion, detalle)
+    tipo_recepcion = str(getattr(detalle, "CDO_CTIPO_RECEPCION", "") or "").strip().upper()
+    di = str(datos_ingreso["documentos"].get("di") or "").strip()
+    if di.casefold() in {"-", "none", "null", "sin información", "sin informacion"}:
+        di = ""
+    datos_ingreso["documentos"]["di"] = di
     warehouse = get_new_jersey_virtual_warehouse()
     doc_entry = technical._clean_int(
         getattr(operacion, "ONJ_CBASE_ENTRY", "") or technical._resolve_doc_entry(citacion, detalle)
@@ -319,6 +324,7 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
     source.update({
         "base_entry": doc_entry, "item_code": item_code,
         "base_line_guardada": base_line_guardada,
+        "tipo_recepcion": tipo_recepcion,
         "warehouse_code": warehouse,
         "destino_fisico": str(getattr(detalle, "CDO_CESTANQUE_DESTINO", "") or "").strip(),
         "peso_informado_guia_kg": technical._json_safe(peso_kg),
@@ -502,7 +508,7 @@ def send_purchase_delivery_note_new_jersey_p1_to_sap(citacion: CITACION, user) -
         return {"success": False, "message": "La citacion no corresponde a New Jersey Proceso 1."}
     # El bloqueo de la citacion serializa doble click y doble POST del mismo documento.
     with transaction.atomic():
-        CITACION.objects.select_for_update().get(pk=citacion.pk)
+        CITACION.objects.select_for_update().get(pk=citacion.pk, CI_BARCHIVADO=False)
         status = get_purchase_delivery_note_new_jersey_p1_status(citacion)
         if status["sent"] or status.get("outcome_unknown"):
             return {

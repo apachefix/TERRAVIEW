@@ -69,35 +69,35 @@
             '</div>';
     }
 
-    function patioRutValido(valor) {
-        const limpio = String(valor || '').trim().toUpperCase().replace(/[.\s-]/g, '');
-        if (!/^\d{7,8}[0-9K]$/.test(limpio)) return false;
-        const cuerpo = limpio.slice(0, -1);
-        const dvInformado = limpio.slice(-1);
-        let suma = 0;
-        let factor = 2;
-        for (let indice = cuerpo.length - 1; indice >= 0; indice -= 1) {
-            suma += Number(cuerpo.charAt(indice)) * factor;
-            factor = factor === 7 ? 2 : factor + 1;
-        }
-        const resultado = 11 - (suma % 11);
-        const dvEsperado = resultado === 11 ? '0' : (resultado === 10 ? 'K' : String(resultado));
-        return dvInformado === dvEsperado;
+    function patioDocumentoCompartidoField(name, label, value, wrapperClass) {
+        return '<div class="form-group mb-0 ' + (wrapperClass || 'patio-edit-requerido-nuevo') + '">' +
+            '<label>' + patioEscape(label) + ' <span class="patio-edit-required-mark">*</span></label>' +
+            '<input type="text" class="form-control" name="' + patioEscape(name) + '" value="' + patioEscape(value || '') + '" required>' +
+            '</div>';
+    }
+
+    function patioDocumentoValidoBasico(valor) {
+        const texto = String(valor || '').trim();
+        return texto.length <= 32
+            && /^[A-Za-z0-9](?:[A-Za-z0-9.\/\- ]*[A-Za-z0-9])?$/.test(texto)
+            && texto.replace(/[^A-Za-z0-9]/g, '').length >= 5;
     }
 
     function patioRutField(value) {
         return '<div class="form-group mb-0">' +
-            '<label>RUT conductor *</label>' +
-            '<input type="text" class="form-control" name="rut_conductor" value="' + patioEscape(value || '') + '" required>' +
-            '<div class="invalid-feedback">RUT inválido. Revise número y dígito verificador.</div>' +
+            '<label>Documento conductor *</label>' +
+            '<input type="text" inputmode="text" class="form-control" name="rut_conductor" maxlength="32" value="' + patioEscape(value || '') + '" placeholder="Documento del conductor" required>' +
+            '<div class="invalid-feedback">Documento del conductor inválido.</div>' +
             '</div>';
     }
 
-    function patioValidarRutEdicion() {
+    function patioValidarDocumentoEdicion() {
         const input = $('#patioEditForm [name="rut_conductor"]');
         if (!input.length) return true;
-        const valido = patioRutValido(input.val());
+        const valor = String(input.val() || '').trim();
+        const valido = patioDocumentoValidoBasico(valor);
         input.toggleClass('is-invalid', !valido);
+        input.siblings('.invalid-feedback').text(valor ? 'Documento del conductor inválido.' : 'Debe ingresar el documento del conductor.');
         return valido;
     }
 
@@ -116,6 +116,7 @@
         return '<div class="form-group mb-0"><label>Transporte a cargo de *</label>' +
             '<select class="form-control" name="transporte_a_cargo" required>' +
             '<option value="">Seleccione...</option>' +
+            '<option value=""' + (!['TERRAMAR', 'CLIENTE'].includes(camion.transporte_a_cargo) ? ' selected' : '') + '>Seleccione...</option>' +
             '<option value="TERRAMAR"' + (camion.transporte_a_cargo === 'TERRAMAR' ? ' selected' : '') + '>Terramar</option>' +
             '<option value="CLIENTE"' + (camion.transporte_a_cargo === 'CLIENTE' ? ' selected' : '') + '>Cliente</option>' +
             '</select></div>';
@@ -125,7 +126,18 @@
         const select = $('#patioEditTipoRecepcion');
         if (!select.length) return;
         const esImportacion = ['IMPORTACION', 'EXTRANJERO'].includes(select.val());
+        const requiereDocumentosCompartidos = ['NACIONAL', 'IMPORTACION'].includes(select.val());
         $('.patio-edit-extranjero').toggle(esImportacion).find(':input').prop('disabled', !esImportacion);
+        $('.patio-edit-requerido-nuevo :input').prop('required', requiereDocumentosCompartidos);
+        $('.patio-edit-requerido-nuevo .patio-edit-required-mark').toggle(requiereDocumentosCompartidos);
+        const sui = $('.patio-edit-sui');
+        sui.toggle(esImportacion).find(':input').prop('disabled', !esImportacion).prop('required', esImportacion);
+        sui.find('.patio-edit-required-mark').toggle(esImportacion);
+        if (!esImportacion) {
+            sui.find(':input').removeClass('is-invalid').each(function () {
+                this.setCustomValidity('');
+            });
+        }
         if (limpiar && !esImportacion) $('.patio-edit-extranjero :input').val('');
     }
 
@@ -137,11 +149,11 @@
                 patioField('bl', 'BL', camion.bl, false, 'patio-edit-extranjero') +
                 patioField('lote_contenedor', 'Contenedor', camion.lote_contenedor, false, 'patio-edit-extranjero') +
                 patioField('fecha_produccion', 'Fecha producci\u00f3n', camion.fecha_produccion_display || camion.fecha_produccion, false) +
-                patioField('fecha_vencimiento', 'Fecha vencimiento (DD/MM/AAAA)', camion.fecha_vencimiento_display || camion.fecha_vencimiento, false) +
+                patioDocumentoCompartidoField('fecha_vencimiento', 'Fecha vencimiento (DD/MM/AAAA)', camion.fecha_vencimiento_display || camion.fecha_vencimiento) +
                 patioField('cda', 'CDA', camion.cda, false, 'patio-edit-extranjero') +
                 patioField('di', 'DI', camion.di, false, 'patio-edit-extranjero') +
                 patioField('nave_naviera', 'Nave / Naviera', camion.nave_naviera, false, 'patio-edit-extranjero') +
-                patioField('sui', 'SUI', camion.sui, false, 'patio-edit-extranjero');
+                patioDocumentoCompartidoField('sui', 'SUI', camion.sui, 'patio-edit-sui');
         } else {
             camposRecepcion =
                 patioField('bl', 'BL', camion.bl, false) +
@@ -157,10 +169,10 @@ return '<form id="patioEditForm">' +
             patioField('telefono_conductor', 'Celular conductor', camion.telefono, true) +
             patioField('telefono_codigo_pais', 'Codigo pais', camion.telefono_codigo_pais, true) +
             patioField('patente', 'Patente camion', camion.patente, true) +
-            patioField('proveedor', 'Proveedor declarado', camion.proveedor, !camion.es_despacho_sbh) +
-            patioField('cliente', 'Cliente declarado', camion.cliente, !camion.es_despacho_sbh) +
-            patioField('numero_guia', 'Numero guia/documento', camion.guia, !camion.es_despacho_sbh) +
-            patioField('insumo_declarado_guia', 'Insumo declarado en guia', camion.insumo_declarado_guia, !camion.es_despacho_sbh) +
+            patioField('proveedor', 'Proveedor declarado', camion.proveedor, !camion.es_despacho_patio && !camion.es_transferencia_sbh) +
+            patioField('cliente', 'Cliente declarado', camion.cliente, !camion.es_despacho_patio && !camion.es_transferencia_sbh) +
+            patioField('numero_guia', 'Numero guia/documento', camion.guia, !camion.es_despacho_patio) +
+            patioField('insumo_declarado_guia', 'Insumo declarado en guia', camion.insumo_declarado_guia, !camion.es_despacho_patio) +
             camposRecepcion +
             '</div>' +
             '<div class="form-group mt-3 mb-0">' +
@@ -243,7 +255,11 @@ return '<form id="patioEditForm">' +
     }
 
     function renderPatioDetalle(data) {
-        const camion = data.camion || {};
+        const camion = Object.assign({}, data.camion || {});
+        const sugeridos = camion.datos_planificacion_sugeridos || {};
+        Object.keys(sugeridos).forEach(function(campo) {
+            if (!camion[campo]) camion[campo] = sugeridos[campo];
+        });
         const permisos = data.permisos || {};
         const validacionAsociacion = data.validacion_asociacion || {};
         const camposInvalidos = validacionAsociacion.campos || [];
@@ -276,9 +292,14 @@ return '<form id="patioEditForm">' +
                   return '<li>' + patioEscape(error) + '</li>';
               }).join('') + '</ul>Use <strong>Editar datos</strong> para completar conductor y transportista antes de asociar.</div>'
             : '';
+        const planificacionHtml = Object.keys(sugeridos).length
+            ? '<div class="alert alert-info mb-3">Datos disponibles en la citacion #' +
+              patioEscape(camion.citacion_planificacion_sugerida_id) +
+              '. Los campos vacios del patio se completaran al confirmar la asociacion.</div>'
+            : '';
         const fields = [
             ['Estado', camion.estado_visible || camion.estado], ['Patente', camion.patente],
-            ['Conductor', camion.conductor, 'conductor'], ['RUT', camion.rut_conductor, 'rut_conductor'],
+            ['Conductor', camion.conductor, 'conductor'], ['Documento', camion.rut_conductor, 'rut_conductor'],
             ['Código país', camion.telefono_codigo_pais, 'telefono_codigo_pais'],
             ['Teléfono', camion.telefono, 'telefono_conductor'],
             ['Transportista', camion.transportista, 'transportista'], ['Proveedor declarado', camion.proveedor],
@@ -313,7 +334,7 @@ return '<form id="patioEditForm">' +
         }
         fields.push(['Guardia', camion.guardia], ['Llegada', camion.llegada], ['Observacion', camion.observacion]);
         $('#patioModalContent').html(
-            validacionHtml + '<div id="patioDataView"><div class="patio-detail-grid">' + fields.map(function (field) {
+            validacionHtml + planificacionHtml + '<div id="patioDataView"><div class="patio-detail-grid">' + fields.map(function (field) {
                 const claseInvalida = field[2] && camposInvalidos.includes(field[2]) ? ' border border-danger rounded p-2' : '';
                 return '<div class="patio-detail-item' + claseInvalida + '"><div class="patio-detail-label">' + patioEscape(field[0]) + '</div><div>' + patioEscape(field[1] || '-') + '</div></div>';
             }).join('') + '</div></div>' +
@@ -361,6 +382,10 @@ return '<form id="patioEditForm">' +
                   '<div><span class="patio-muted">Destino</span><br>' + patioEscape(cit.destino || 'No informado') + '</div>' +
                   '<div><span class="patio-muted">Ventana horaria</span><br>' + patioEscape(cit.ventana_horaria || 'No informada') + '</div>'
                 : '';
+            const datosDespachoTerramar = cit.es_despacho_terramar
+                ? '<div><span class="patio-muted">Documento conductor</span><br>' + patioEscape(cit.rut_conductor || 'No informado') + '</div>' +
+                  '<div><span class="patio-muted">Telefono conductor</span><br>' + patioEscape(cit.telefono_conductor || 'No informado') + '</div>'
+                : '';
             const desglose = cit.desglose || [];
             const desgloseHtml = desglose.length
                 ? '<div class="mt-2 border-top pt-2">' + desglose.map(function (item) {
@@ -379,6 +404,7 @@ return '<form id="patioEditForm">' +
                 '<div><span class="patio-muted">Producto</span><br>' + patioEscape(cit.producto || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Transportista</span><br>' + patioEscape(cit.transportista || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Conductor</span><br>' + patioEscape(cit.conductor || 'No informado en planificacion') + '</div>' +
+                datosDespachoTerramar +
                 '<div><span class="patio-muted">Proveedor</span><br>' + patioEscape(cit.proveedor || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Cliente</span><br>' + patioEscape(cit.cliente || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Guia</span><br>' + patioEscape(cit.guia || 'Aun no registrada') + '</div>' +
@@ -415,15 +441,19 @@ return '<form id="patioEditForm">' +
         card.find('.patio-card-title span:first, .patio-truck-plate').first().text(camion.patente || '');
     }
 
-    function eliminarCamionPatio(id, patente) {
+    function eliminarCamionPatio(id, patente, accion) {
         patente = patente || 'Sin patente';
+        const cancelar = accion === 'cancelar';
         Swal.fire({
             icon: 'warning',
-            title: 'Eliminar camión',
-            html: '¿Desea eliminar el camión <strong>' + patioEscape(patente)
-                + '</strong>?<br>Esta acción eliminará el registro de patio ingresado por error.',
+            title: cancelar ? 'Retirar de patio' : 'Eliminar camión',
+            html: cancelar
+                ? '¿Desea retirar de la bandeja activa el camión <strong>' + patioEscape(patente)
+                    + '</strong>?<br>El registro y todo su historial serán conservados.'
+                : '¿Desea eliminar el camión <strong>' + patioEscape(patente)
+                    + '</strong>?<br>Esta acción eliminará el registro de patio ingresado por error.',
             showCancelButton: true,
-            confirmButtonText: 'Eliminar camión',
+            confirmButtonText: cancelar ? 'Retirar de patio' : 'Eliminar camión',
             cancelButtonText: 'Cancelar',
             confirmButtonColor: '#dc3545'
         }).then(function (resultado) {
@@ -442,15 +472,19 @@ return '<form id="patioEditForm">' +
                 }
                 Swal.fire({
                     icon: 'success',
-                    title: 'Camión eliminado',
-                    text: response.message || 'Camión eliminado correctamente.'
+                    title: response.accion === 'CANCELADO' ? 'Camión retirado' : 'Camión eliminado',
+                    text: response.message || (cancelar
+                        ? 'Camión retirado del patio.'
+                        : 'Camión eliminado correctamente.')
                 });
             }).fail(function (xhr) {
                 const response = xhr.responseJSON || {};
                 Swal.fire({
                     icon: 'error',
-                    title: 'No fue posible eliminar',
-                    text: response.message || 'No fue posible eliminar el camión.'
+                    title: cancelar ? 'No fue posible retirar' : 'No fue posible eliminar',
+                    text: response.message || (cancelar
+                        ? 'No fue posible retirar el camión.'
+                        : 'No fue posible eliminar el camión.')
                 });
             });
         });
@@ -473,7 +507,7 @@ return '<form id="patioEditForm">' +
             return Swal.fire({
                 icon: 'question',
                 title: 'Confirmacion final',
-                text: 'Esta accion retirara el CAMION_PATIO y sus datos operacionales dependientes. ¿Desea continuar?',
+                text: 'Si el camión tiene historial quedará cancelado; solo se eliminará si es un registro inicial sin vínculos. ¿Desea continuar?',
                 showCancelButton: true,
                 confirmButtonText: 'Retirar definitivamente',
                 cancelButtonText: 'Cancelar'
@@ -503,7 +537,11 @@ return '<form id="patioEditForm">' +
     $(document).on('click', '.btn-eliminar-camion-patio', function (event) {
         event.stopPropagation();
         const boton = $(this);
-        eliminarCamionPatio(boton.data('camion-id'), boton.data('patente'));
+        eliminarCamionPatio(
+            boton.data('camion-id'),
+            boton.data('patente'),
+            boton.data('accion')
+        );
     });
     $(document).off('click', '.btn-retirar-patio');
     $(document).on('click', '.btn-retirar-patio', function (event) {
@@ -616,13 +654,13 @@ return '<form id="patioEditForm">' +
         $('#btnEditarCamionPatio').show();
     });
 
-$(document).on('input blur', '#patioEditForm [name="rut_conductor"]', function () {
-        patioValidarRutEdicion();
+$(document).on('input blur change', '#patioEditForm [name="rut_conductor"]', function () {
+        patioValidarDocumentoEdicion();
     });
 
     $(document).on('submit', '#patioEditForm', function (event) {
         event.preventDefault();
-        if (!patioCamionActual || !patioValidarRutEdicion()) return;
+        if (!patioCamionActual || !patioValidarDocumentoEdicion()) return;
         $.ajax({
             url: '/camiones-patio/' + patioCamionActual.id + '/actualizar/',
             type: 'POST',

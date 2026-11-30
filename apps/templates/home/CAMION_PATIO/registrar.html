@@ -94,6 +94,17 @@
             {% csrf_token %}
             <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">            {% if empresa_activa_id == 1 %}<input type="hidden" name="carga_desde_planificacion" id="patio_carga_planificacion"><input type="hidden" name="citacion_planificada_id" id="patio_citacion_planificada_id"><input type="hidden" name="planificacion_planificada_id" id="patio_planificacion_planificada_id"><input type="hidden" name="patente_consultada" id="patio_patente_consultada"><input type="hidden" name="guia_esperada" id="patio_guia_esperada"><input type="hidden" name="acepta_diferencia_guia" id="patio_acepta_diferencia_guia"><input type="hidden" name="observacion_diferencia_guia" id="patio_observacion_diferencia_guia"><div id="patio_guia_validacion" class="alert alert-info d-none"></div>{% endif %}
 
+            {% if empresa_activa_id == 2 %}
+            <div class="card d-none" id="transferencia-ingreso-guia">
+                <div class="card-header"><h5>Ingreso de camión &gt; Transferencia</h5></div>
+                <div class="card-body">
+                    <label for="transferencia-folio">Nº Guía SAP *</label>
+                    <div class="input-group"><input class="form-control" id="transferencia-folio" inputmode="numeric" value="{{ form_data.numero_guia|default:'' }}">
+                        <div class="input-group-append"><button type="button" class="btn btn-primary" id="transferencia-consultar">Consultar guía</button></div></div>
+                    <div id="transferencia-guia-resultado" class="mt-3" role="status"></div>
+                </div>
+            </div>
+            {% endif %}
             <div class="card">
                 <div class="card-header">
                     <h5>Llegada fisica del camion</h5>
@@ -103,15 +114,17 @@
                         <div class="form-group">
                             <label for="patio_transporte_a_cargo">Transporte a cargo de *</label>
                             <select name="transporte_a_cargo" id="patio_transporte_a_cargo" class="form-control" required>
-                                <option value="TERRAMAR" {% if form_data.transporte_a_cargo != 'CLIENTE' %}selected{% endif %}>Terramar</option>
+                                <option value="" {% if form_data.transporte_a_cargo != 'TERRAMAR' and form_data.transporte_a_cargo != 'CLIENTE' %}selected{% endif %}>Seleccione...</option>
+                                <option value="TERRAMAR" {% if form_data.transporte_a_cargo == 'TERRAMAR' %}selected{% endif %}>Terramar</option>
                                 <option value="CLIENTE" {% if form_data.transporte_a_cargo == 'CLIENTE' %}selected{% endif %}>Cliente</option>
                             </select>
                         </div>
                         <div class="form-group">
                             <label for="patio_es_despacho">Tipo de operaci&oacute;n *</label>
                             <select name="es_despacho" id="patio_es_despacho" class="form-control" required>
-                                <option value="0" {% if form_data.es_despacho != '1' %}selected{% endif %}>Recepción</option>
+                                <option value="0" {% if form_data.es_despacho != '1' and form_data.es_despacho != 'TRANSFERENCIA' %}selected{% endif %}>Recepción</option>
                                 <option value="1" {% if form_data.es_despacho == '1' %}selected{% endif %}>Despacho</option>
+                                {% if empresa_activa_id == 2 %}<option value="TRANSFERENCIA" {% if form_data.es_despacho == 'TRANSFERENCIA' %}selected{% endif %}>Transferencia</option>{% endif %}
                             </select>
                         </div>
                         {% if empresa_activa_id == 2 %}
@@ -177,9 +190,16 @@
                             <input type="text" name="patente" id="patio_patente" class="form-control text-uppercase" list="patio_patentes_sugeridas" required value="{{ form_data.patente|default:'' }}">
                             <datalist id="patio_patentes_sugeridas"></datalist>
                         </div>
+                        {% if empresa_activa_id == 1 %}
+                        <div class="form-group" id="bloque_bodega_patio">
+                            <label for="patio_bodega">Bodega *</label>
+                            <input type="text" name="bodega" id="patio_bodega" class="form-control"
+                                   maxlength="128" required value="{{ form_data.bodega|default:'' }}">
+                        </div>
+                        {% endif %}
                         <div class="form-group{% if form_data.transporte_a_cargo != 'CLIENTE' and form_data.conductor_manual %} d-none{% endif %}" id="bloque_rut_conductor">
-                            <label>RUT conductor *</label>
-                            <input type="text" name="rut_conductor" id="patio_rut_conductor" class="form-control" required value="{{ form_data.rut_conductor|default:'' }}" {% if form_data.transporte_a_cargo != 'CLIENTE' and empresa_activa_id != 1 or form_data.es_despacho == '1' and form_data.transporte_a_cargo != 'CLIENTE' %}disabled{% endif %}>
+                            <label>Documento conductor *</label>
+                            <input type="text" inputmode="text" name="rut_conductor" id="patio_rut_conductor" class="form-control" maxlength="32" placeholder="Documento del conductor" required value="{{ form_data.rut_conductor|default:'' }}">
                         </div>
                         <div class="form-group{% if form_data.transporte_a_cargo != 'CLIENTE' and form_data.conductor_manual %} d-none{% endif %}" id="bloque_telefono_codigo_pais">
                             <label for="patio_telefono_codigo_pais">Codigo de pais *</label>
@@ -247,22 +267,26 @@
                         </div>
                         {% if empresa_activa_id == 2 %}
                         <div class="form-group d-none" id="bloque_fecha_produccion_producto">
-                            <label for="patio_fecha_produccion">Fecha producci&oacute;n <span id="patio_fecha_produccion_requerida" class="text-danger d-none">*</span></label>
+                            <label for="patio_fecha_produccion">Fecha producci&oacute;n</label>
                             <input type="text" name="fecha_produccion" id="patio_fecha_produccion"
                                    class="form-control" inputmode="numeric" maxlength="10" autocomplete="off"
                                    placeholder="14/08/2026" value="{{ form_data.fecha_produccion|default:'' }}" disabled>
                             <small class="form-text text-muted">Formato ejemplo: 14/08/2026</small>
                         </div>
                         <div class="form-group d-none" id="bloque_fecha_vencimiento_producto">
-                            <label for="patio_fecha_vencimiento_producto">Fecha vencimiento</label>
+                            <label for="patio_fecha_vencimiento_producto">Fecha vencimiento <span class="text-danger">*</span></label>
                             <input type="text" name="fecha_vencimiento_producto" id="patio_fecha_vencimiento_producto"
                                    class="form-control" inputmode="numeric" maxlength="10" autocomplete="off"
-                                   placeholder="14/08/2026" value="{{ form_data.fecha_vencimiento_producto|default:'' }}" disabled>
+                                   placeholder="14/08/2026" value="{{ form_data.fecha_vencimiento_producto|default:'' }}" disabled
+                                   oninvalid="this.setCustomValidity('Debe ingresar fecha de vencimiento.')"
+                                   oninput="this.setCustomValidity('')">
                             <small class="form-text text-muted">Formato ejemplo: 14/08/2026</small>
                         </div>
                         <div class="form-group d-none" id="bloque_sui_patio">
-                            <label for="patio_sui">SUI</label>
-                            <input type="text" name="sui" id="patio_sui" class="form-control" value="{{ form_data.sui|default:'' }}" disabled>
+                            <label for="patio_sui">SUI <span class="text-danger" id="patio_sui_requerido">*</span></label>
+                            <input type="text" name="sui" id="patio_sui" class="form-control" value="{{ form_data.sui|default:'' }}" disabled
+                                   oninvalid="this.setCustomValidity('Debe ingresar SUI.')"
+                                   oninput="this.setCustomValidity('')">
                         </div>
                         {% endif %}
                         {% if empresa_activa_id == 1 %}<div class="form-group"><label>Citación</label><input type="text" id="patio_numero_citacion" class="form-control" readonly></div>{% endif %}
@@ -281,7 +305,7 @@
                 </div>
                 <div class="card-body">
                     <div class="form-group">
-                        <label for="archivos_documentos">Documentos del ingreso</label>
+                        <label for="archivos_documentos">Documentos del ingreso <span class="text-danger d-none" id="patio_documentos_requeridos">*</span></label>
                         <input
                             type="file"
                             id="archivos_documentos"
@@ -289,6 +313,8 @@
                             class="form-control-file"
                             accept=".pdf,application/pdf"
                             multiple
+                            oninvalid="this.setCustomValidity('Debe adjuntar al menos un documento antes de registrar el camión.');"
+                            onchange="this.setCustomValidity('');"
                         >
                         <small class="form-text text-muted">
                             Puede agregar un PDF consolidado o varios PDF separados. Vuelva a presionar "Examinar" para agregar más documentos.
@@ -321,6 +347,7 @@
                                 <div class="patio-muted">Transportista: {{ camion.CPA_CTRANSPORTISTA_DECLARADO|default:'-' }}</div>
                                 <div class="patio-muted">Celular: {{ camion.CPA_CTELEFONO_CONDUCTOR|default:'-' }}</div>
                                 <div class="patio-muted">Guia: {{ camion.CPA_CNUMERO_GUIA|default:'-' }}</div>
+                                {% if empresa_activa_id == 1 %}<div class="patio-muted">Bodega: {{ camion.CPA_CBODEGA|default:'-' }}</div>{% endif %}
                                 <div class="patio-muted">BL: {{ camion.CPA_CBL|default:'-' }}</div>
                                 <div class="patio-muted">Insumo guia: {{ camion.CPA_CINSUMO_DECLARADO_GUIA|default:'-' }}</div>
                                 <div class="patio-muted">Llegada: {{ camion.CPA_FFECHALLEGADA|date:'d/m/Y H:i' }}</div>
@@ -391,8 +418,21 @@
         return $('#patio_es_despacho').val() === '1';
     }
 
+    function esTransferenciaPatio() {
+        return Number(PATIO_EMPRESA_ID) === 2 && $('#patio_es_despacho').val() === 'TRANSFERENCIA';
+    }
+    let transferenciaFolioConsultado = '';
+    function actualizarTransferenciaPatio() {
+        const aplica = esTransferenciaPatio();
+        $('#transferencia-ingreso-guia').toggleClass('d-none', !aplica);
+        $('#transferencia-folio').prop('required', aplica);
+        $('[name="proveedor"], [name="cliente"]').prop('required', !aplica && !esDespachoPatio()).closest('.form-group').toggleClass('d-none', aplica);
+        $('[name="insumo_declarado_guia"], [name="numero_guia"]').prop('readonly', aplica);
+        $('#patio_transporte_a_cargo option[value="CLIENTE"]').prop('disabled', aplica);
+        if (aplica) $('#patio_transporte_a_cargo').val('TERRAMAR');
+    }
     function esRecepcionSbhPatio() {
-        return Number(PATIO_EMPRESA_ID) === 2 && !esDespachoPatio();
+        return Number(PATIO_EMPRESA_ID) === 2 && !esDespachoPatio() && !esTransferenciaPatio();
     }
     function esSbhPatio() {
         return Number(PATIO_EMPRESA_ID) === 2;
@@ -400,13 +440,13 @@
 
     function actualizarDocumentosRecepcionSbh(limpiar) {
         const esDespacho = esDespachoPatio();
-        const esRecepcionSbh = Number(PATIO_EMPRESA_ID) === 2 && !esDespacho;
+        const esRecepcionSbh = esRecepcionSbhPatio();
         const selectorTipo = $('#patio_tipo_recepcion');
         const tipo = esRecepcionSbh ? String(selectorTipo.val() || '').toUpperCase() : '';
         const tieneTipo = ['NACIONAL', 'IMPORTACION', 'EXTRANJERO'].includes(tipo);
         const esImportacion = tipo === 'IMPORTACION' || tipo === 'EXTRANJERO';
-        const fechaProduccionObligatoria = esRecepcionSbh && ['NACIONAL', 'IMPORTACION'].includes(tipo);
-        const camposExtranjeros = $('#patio_cda, #patio_di, #patio_nave_naviera, #patio_sui');
+        const camposExtranjeros = $('#patio_cda, #patio_di, #patio_nave_naviera');
+        const sui = $('#patio_sui');
         const fechaProduccion = $('#patio_fecha_produccion');
         const fechaVencimiento = $('#patio_fecha_vencimiento_producto');
         const fechasCompartidas = fechaProduccion.add(fechaVencimiento);
@@ -415,15 +455,22 @@
 
         $('#bloque_tipo_recepcion_patio').toggleClass('d-none', !esRecepcionSbh);
         selectorTipo.prop('disabled', !esRecepcionSbh).prop('required', esRecepcionSbh);
-        $('#bloque_cda_patio, #bloque_di_patio, #bloque_nave_naviera_patio, #bloque_sui_patio')
+        $('#bloque_cda_patio, #bloque_di_patio, #bloque_nave_naviera_patio')
             .toggleClass('d-none', !esRecepcionSbh || !esImportacion);
         camposExtranjeros.prop('disabled', !esRecepcionSbh || !esImportacion).prop('required', false);
+        const requiereSui = esRecepcionSbh && esImportacion;
+        $('#bloque_sui_patio').toggleClass('d-none', !requiereSui);
+        $('#patio_sui_requerido').toggleClass('d-none', !requiereSui);
+        sui.prop('disabled', !requiereSui).prop('required', requiereSui);
+        if (!requiereSui) {
+            sui.removeClass('is-invalid');
+            if (sui.length) sui[0].setCustomValidity('');
+        }
         $('#bloque_fecha_produccion_producto, #bloque_fecha_vencimiento_producto')
             .toggleClass('d-none', !esRecepcionSbh || !tieneTipo);
         fechasCompartidas.prop('disabled', !esRecepcionSbh || !tieneTipo);
-        fechaProduccion.prop('required', fechaProduccionObligatoria);
-        fechaVencimiento.prop('required', false);
-        $('#patio_fecha_produccion_requerida').toggleClass('d-none', !fechaProduccionObligatoria);
+        fechaProduccion.prop('required', false);
+        fechaVencimiento.prop('required', esRecepcionSbh && tieneTipo);
 
         $('#bloque_bl_patio, #bloque_contenedor_patio')
             .toggleClass('d-none', esRecepcionSbh && !esImportacion);
@@ -436,12 +483,15 @@
         }
         if (limpiar && !esRecepcionSbh) {
             selectorTipo.val('');
-            camposExtranjeros.add(fechasCompartidas).val('');
+            camposExtranjeros.add(sui).add(fechasCompartidas).val('');
         }
     }
 
     function actualizarModoDespachoPatio(limpiarRecepcion) {
         const esDespacho = esDespachoPatio();
+        const requiereDocumentos = esRecepcionSbhPatio() || esTransferenciaPatio();
+        $('#patio_documentos_requeridos').toggleClass('d-none', !requiereDocumentos);
+        $('#archivos_documentos').prop('required', requiereDocumentos);
         const camposDocumentales = $('[name="proveedor"], [name="cliente"], [name="tipo_documento"], [name="numero_guia"], [name="insumo_declarado_guia"]');
         camposDocumentales.prop('required', !esDespacho).removeClass('is-invalid');
         camposDocumentales.each(function () {
@@ -449,9 +499,17 @@
         });
         $('.patio-required-documental').toggleClass('d-none', esDespacho);
         actualizarDocumentosRecepcionSbh(limpiarRecepcion === true);
+        actualizarTransferenciaPatio();
+        actualizarBodegaPatio();
         if (esDespacho) {
             $('#patio_guia_validacion').addClass('d-none');
         }
+    }
+
+    function actualizarBodegaPatio() {
+        const requerida = Number(PATIO_EMPRESA_ID) === 1 && !esDespachoPatio();
+        $('#bloque_bodega_patio').toggleClass('d-none', !requerida);
+        $('#patio_bodega').prop('disabled', !requerida).prop('required', requerida);
     }
     function esTransporteTerramarPatio() {
         return $('#patio_transporte_a_cargo').val() === 'TERRAMAR';
@@ -520,14 +578,14 @@
         $('#patio_conductor_id').prop('disabled', !terramar || manual);
         $('#patio_conductor_manual').prop('disabled', !mostrarManual).prop('required', mostrarManual);
         $('#patio_rut_conductor')
-            .prop('disabled', terramar && !recepcionTerramar)
-            .prop('required', !terramar || recepcionTerramar);
+            .prop('disabled', bloquearDatosManual)
+            .prop('required', !bloquearDatosManual);
         $('#patio_telefono_conductor, #patio_telefono_codigo_pais')
             .prop('disabled', bloquearDatosManual)
             .prop('required', !bloquearDatosManual);
         $('#bloque_rut_conductor, #bloque_telefono_codigo_pais, #bloque_telefono_conductor')
             .toggleClass('d-none', bloquearDatosManual);
-        $('#patio_registrar_conductor').toggleClass('d-none', !(terramar && manual && !manualRecepcionTerramar));
+        $('#patio_registrar_conductor').toggleClass('d-none', !(terramar && manual));
         $('#patio_conductor_pendiente_aviso').toggleClass('d-none', !(terramar && manual && !manualRecepcionTerramar));
         asegurarCamposRecepcionTerramarPatio();
 
@@ -653,6 +711,7 @@
 
             sincronizarArchivosDocumentos();
             renderArchivosDocumentos();
+            this.setCustomValidity('');
         });
         $('#lista_archivos_documentos').on('click', '.patio-documento-eliminar', function () {
             const indice = Number($(this).data('indice'));
@@ -660,10 +719,17 @@
             archivosDocumentosAcumulados.items.remove(indice);
             sincronizarArchivosDocumentos();
             renderArchivosDocumentos();
+            $('#archivos_documentos')[0].setCustomValidity('');
         });
-        $('#archivos_documentos').closest('form').on('submit', function () {
+        $('#archivos_documentos').closest('form').on('submit', function (event) {
             asegurarCamposRecepcionTerramarPatio();
             sincronizarArchivosDocumentos();
+            if ((esRecepcionSbhPatio() || esTransferenciaPatio()) && !archivosDocumentosAcumulados.files.length) {
+                event.preventDefault();
+                const input = $('#archivos_documentos')[0];
+                input.setCustomValidity('Debe adjuntar al menos un documento antes de registrar el camión.');
+                input.reportValidity();
+            }
         });
         $('#patio_transporte_a_cargo').on('change', function () {
             actualizarTransporteCargoPatio(true);
@@ -671,6 +737,37 @@
         $('#patio_es_despacho').on('change', function () {
             actualizarModoDespachoPatio(true);
             actualizarEmpresaTransporteClientePatio();
+            if (esTransferenciaPatio()) actualizarTransporteCargoPatio(false);
+        });
+        $('#transferencia-folio').on('input', function () { transferenciaFolioConsultado = ''; });
+        $('#transferencia-consultar').on('click', function () {
+            const folio = String($('#transferencia-folio').val() || '').trim();
+            const boton = $(this).prop('disabled', true);
+            $.get("{% url 'transferencia_sbh_guia' %}", {_empresa_id: 2, folio: folio})
+                .done(function (data) {
+                    const guia = data.guia;
+                    transferenciaFolioConsultado = folio;
+                    $('[name="numero_guia"]').val(guia.folio);
+                    $('[name="tipo_documento"]').val(['GD', 'FE'].includes(guia.folio_prefix) ? guia.folio_prefix : 'GD');
+                    $('[name="insumo_declarado_guia"]').val(guia.lines.map(l => l.description).join('; '));
+                    const cont = $('#transferencia-guia-resultado').empty();
+                    $('<p>').text('DocEntry ' + guia.doc_entry + ' · DocNum ' + guia.doc_num + ' · ' + guia.from_warehouse + ' → ' + guia.to_warehouse).appendTo(cont);
+                    guia.lines.forEach(function (line) {
+                        $('<p>').text('Línea ' + line.line_num + ': ' + line.item_code + ' — ' + line.description + ' · ' + line.quantity + ' ' + line.unit).appendTo(cont);
+                        line.batches.forEach(function (batch) { $('<div>').text(batch.batch_number + ' = ' + batch.quantity).appendTo(cont); });
+                    });
+                    (guia.warnings || []).forEach(w => $('<p class="text-warning">').text(w).appendTo(cont));
+                    $('<pre>').text(guia.comments || '').appendTo(cont);
+                }).fail(function (xhr) {
+                    transferenciaFolioConsultado = '';
+                    $('#transferencia-guia-resultado').text((xhr.responseJSON || {}).message || 'No fue posible consultar la guía.');
+                }).always(function () { boton.prop('disabled', false); });
+        });
+        $('#transferencia-folio').closest('form').on('submit.transferencia', function (event) {
+            if (esTransferenciaPatio() && transferenciaFolioConsultado !== String($('#transferencia-folio').val() || '').trim()) {
+                event.preventDefault();
+                $('#transferencia-guia-resultado').text('Debe consultar una guía SAP válida antes de registrar el camión.');
+            }
         });
         $('#patio_empresa_transporte_cliente')
             .on('invalid', function () {
@@ -693,7 +790,8 @@
         function patioUsar(m){
             $('#patio_es_despacho').val(String(m.tipo_citacion||'').toUpperCase()==='DESPACHO'?'1':'0').trigger('change');
             $('#patio_carga_planificacion').val('1');$('#patio_citacion_planificada_id').val(m.citacion_id);$('#patio_planificacion_planificada_id').val(m.planificacion_id);$('#patio_patente_consultada').val($('#patio_patente_consulta').val());
-            $('#patio_transporte_a_cargo').val(String(m.transporte_a_cargo||'').toUpperCase()==='CLIENTE'?'CLIENTE':'TERRAMAR').trigger('change');
+            const modalidadPlanificada=String(m.transporte_a_cargo||'').trim().toUpperCase();
+            $('#patio_transporte_a_cargo').val(['TERRAMAR','CLIENTE'].includes(modalidadPlanificada)?modalidadPlanificada:'').trigger('change');
             if(m.empresa_transporte_nombre){$('#patio_transportista').append(new Option(m.empresa_transporte_nombre,m.empresa_transporte_nombre,true,true)).trigger('change');$('#patio_transportista_id').val(m.empresa_transporte_id||'');}
             const esDespachoTerramar=String(m.tipo_citacion||'').toUpperCase()==='DESPACHO'&&String(m.transporte_a_cargo||'').toUpperCase()==='TERRAMAR';
             if(m.conductor_pendiente){$('#patio_conductor_manual_check').prop('checked',false).trigger('change');}
@@ -701,7 +799,7 @@
             else if(esDespachoTerramar){$('#patio_conductor_manual_check').prop('checked',false).trigger('change');}
             else{$('#patio_conductor_manual_check').prop('checked',true).trigger('change');$('#patio_conductor_manual').val(m.conductor_nombre||'');}
             $('#patio_patente').val(m.patente||$('#patio_patente_consulta').val()||'');$('#patio_rut_conductor').val(m.conductor_rut||'');$('#patio_telefono_codigo_pais').val(m.codigo_pais||'+56').trigger('change');$('#patio_telefono_conductor').val(m.conductor_telefono||'');
-            $('[name="proveedor"]').val(m.proveedor||'');$('[name="cliente"]').val(m.cliente||'');if(['GD','FE'].includes(m.tipo_documento))$('[name="tipo_documento"]').val(m.tipo_documento);$('[name="insumo_declarado_guia"]').val(m.insumo||'');$('[name="numero_guia"]').val(m.guia_esperada||'');$('#patio_guia_esperada').val(m.guia_esperada||'');$('#patio_numero_citacion').val(m.numero_citacion||m.citacion_numero||'');$('[name="bl"]').val(m.bl||'');$('[name="lote_contenedor"]').val(m.contenedor_crt||m.lote_contenedor||'');
+            $('[name="proveedor"]').val(m.proveedor||'');$('[name="cliente"]').val(m.cliente||'');if(['GD','FE'].includes(m.tipo_documento))$('[name="tipo_documento"]').val(m.tipo_documento);$('[name="insumo_declarado_guia"]').val(m.insumo||'');$('[name="numero_guia"]').val(m.guia_esperada||'');$('#patio_guia_esperada').val(m.guia_esperada||'');$('#patio_numero_citacion').val(m.numero_citacion||m.citacion_numero||'');$('#patio_bodega').val(m.bodega||'');$('[name="bl"]').val(m.bl||'');$('[name="lote_contenedor"]').val(m.contenedor_crt||m.lote_contenedor||'');
             actualizarTransporteCargoPatio(false);
             asegurarCamposRecepcionTerramarPatio();
             patioValidarGuia();

@@ -77,6 +77,12 @@ class ConductoresIndependientesRecepcionSbhTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
         self.usuario = SimpleNamespace(is_superuser=True, id=1, username='admin')
+        empresa_activa = patch.object(
+            views, 'Verificar_empresa',
+            side_effect=lambda request: int(request.GET['empresa_id']),
+        )
+        empresa_activa.start()
+        self.addCleanup(empresa_activa.stop)
 
     def _consultar(self, empresa_id, transporte, es_despacho):
         request = self.factory.get('/ajax/conductores-ingreso-camion/', {

@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from tempfile import TemporaryDirectory
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -97,7 +98,7 @@ class EdicionModernaConductorFase21Tests(AjusteFinalFase21Tests):
         self.assertEqual(response.status_code, 302)
         conductor.refresh_from_db()
         licencia.refresh_from_db()
-        self.assertEqual(conductor.CON_CRUT, '19455116-9')
+        self.assertEqual(conductor.CON_CRUT, '194551169')
         self.assertEqual(conductor.CON_CEMAIL, 'editado@example.com')
         self.assertEqual(conductor.CON_CTELEFONO, '987654321')
         self.assertEqual(licencia.DCON_CESTADO, 'POR VENCER')
@@ -117,6 +118,25 @@ class EdicionModernaConductorFase21Tests(AjusteFinalFase21Tests):
         segundo.refresh_from_db()
         self.assertEqual(segundo.CON_CRUT, '24736258-4')
         self.assertTrue(CONDUCTOR.objects.filter(pk=primero.pk).exists())
+
+    def test_edicion_acepta_documento_sin_checksum_y_rechaza_repetidos(self):
+        for empresa, transporte in ((self.terramar, self.transporte_a), (self.sbh, self.transporte_sbh)):
+            conductor = self._historico(empresa, transporte, f'8765432{empresa.pk}-1')
+            self._activar(empresa, self.planificador)
+            response = self.client.post(
+                f'/con_update/{conductor.pk}?_empresa_id={empresa.pk}',
+                self._datos_edicion(conductor, CON_CRUT='19455116-5'),
+            )
+            self.assertEqual(response.status_code, 302)
+            conductor.refresh_from_db()
+            self.assertEqual(conductor.CON_CRUT, '19455116-5')
+            response = self.client.post(
+                f'/con_update/{conductor.pk}?_empresa_id={empresa.pk}',
+                self._datos_edicion(conductor, CON_CRUT='55555-5'),
+            )
+            self.assertEqual(response.status_code, 200)
+            conductor.refresh_from_db()
+            self.assertEqual(conductor.CON_CRUT, '19455116-5')
 
     def test_planificador_reemplaza_licencia_y_conserva_historico(self):
         conductor = self._historico(self.terramar, self.transporte_a, '19455116-9')

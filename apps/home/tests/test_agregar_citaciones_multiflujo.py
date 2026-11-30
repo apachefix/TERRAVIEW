@@ -11,7 +11,7 @@ from apps.home import views
 from apps.home.models import (
     CALENDARIO, CAMION_PATIO_NO_PLANIFICADO, CITACION, CITACION_ITEM,
     COMUNA, CONDUCTOR, DETALLE_SECUENCIA, EMPRESA, ETAPA, ITEM,
-    PLANIFICACION, PROVINCIA, REGION, RUTA, SECUENCIA, SOCIONEGOCIO,
+    OPERACION_NEW_JERSEY, PLANIFICACION, PROVINCIA, REGION, RUTA, SECUENCIA, SOCIONEGOCIO,
     TARIFA_GLOBAL,
 )
 
@@ -26,7 +26,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         cls.planes = {}
         fecha = timezone.make_aware(datetime(2026, 10, 5, 9, 0))
         casos = (
-            (2, 'RECEPCION', 'RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD', 'recepcion_sbh'),
+            (2, 'RECEPCION', 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD', 'recepcion_sbh'),
             (2, 'RECEPCION', 'RECEPCION_TRANSFERENCIA_SBH', 'transferencia_sbh'),
             (2, 'DESPACHO', 'EST_SBH_CLIENTE', 'despacho_sbh'),
             (1, 'RECEPCION', 'RECEPCION_TERRAMAR', 'recepcion_terramar'),
@@ -132,6 +132,127 @@ class AgregarCitacionesMultiflujoTests(TestCase):
                     self.assertIn('id="despacho_direccion_sap"', html)
                     self.assertEqual(html.count('id="ModalCrearDespacho"'), 1)
 
+    def test_despacho_terramar_existente_ofrece_ambos_flujos_compatibles(self):
+        plan = self.planes['despacho_terramar']
+        original = CITACION.objects.get(PL_NID=plan).SC_NID
+        bodega = SECUENCIA.objects.create(
+            EP_NID=plan.EP_NID, US_NID=self.usuario, SE_CTIPO='DESPACHO',
+            SE_CCODIGO='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Despacho Bodega externa', SE_BHABILITADO=True,
+        )
+        ajena = SECUENCIA.objects.create(
+            EP_NID=plan.EP_NID, US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Recepcion Bodega externa', SE_BHABILITADO=True,
+        )
+        deshabilitada = SECUENCIA.objects.create(
+            EP_NID=plan.EP_NID, US_NID=self.usuario, SE_CTIPO='DESPACHO',
+            SE_CCODIGO='DESPACHO_TERRAMAR', SE_CNOMBRE='Inactiva',
+            SE_BHABILITADO=False,
+        )
+        otra_empresa = SECUENCIA.objects.create(
+            EP_NID=self.empresas[2], US_NID=self.usuario, SE_CTIPO='DESPACHO',
+            SE_CCODIGO='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Empresa 2', SE_BHABILITADO=True,
+        )
+        for vista, url, parametros in (
+            (views.PLANIFICACION_LISTONE, f'/pla_listone/{plan.pk}', {'_empresa_id': 1}),
+            (views.PLANIFICACION_ADDONE, '/pla_addone/', {
+                '_empresa_id': 1, 'planificacion_existente_id': plan.pk, 'tipo': 'DESPACHO',
+            }),
+        ):
+            with self.subTest(vista=vista.__name__):
+                request = self.factory.get(url, parametros)
+                request.user = self.usuario
+                with patch.object(views, 'Verificar_empresa', return_value=1), \
+                     patch.object(views, 'obtener_clientes_aceite', return_value=[]):
+                    response = (vista(request, plan.pk) if vista == views.PLANIFICACION_LISTONE
+                                else vista(request))
+                self.assertEqual(response.status_code, 200)
+                opciones = response.content.decode().split(
+                    'id="despacho_terramar_flujo_operacional"', 1
+                )[1].split('</select>', 1)[0]
+                for secuencia in (original, bodega):
+                    self.assertIn(f'<option value="{secuencia.pk}"', opciones)
+                for secuencia in (ajena, deshabilitada, otra_empresa):
+                    self.assertNotIn(f'<option value="{secuencia.pk}"', opciones)
+
+    def test_recepcion_terramar_existente_ofrece_ambos_flujos_desde_cada_carpeta(self):
+        plan_principal = self.planes['recepcion_terramar']
+        principal = CITACION.objects.get(PL_NID=plan_principal).SC_NID
+        bodega = SECUENCIA.objects.create(
+            EP_NID=plan_principal.EP_NID, US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Recepción Bodega Externa', SE_BHABILITADO=True,
+        )
+        etapa = DETALLE_SECUENCIA.objects.get(SC_NID=principal, SE_NPASO=1).ET_NID
+        DETALLE_SECUENCIA.objects.create(
+            EP_NID=plan_principal.EP_NID, US_NID=self.usuario, SC_NID=bodega,
+            ET_NID=etapa, SE_NPASO=1, SE_BHABILITADO=True,
+        )
+        plan_bodega = PLANIFICACION.objects.create(
+            EP_NID=plan_principal.EP_NID, US_NID=self.usuario,
+            CAL_NID=plan_principal.CAL_NID, PL_CTIPOCUPO='RECEPCION',
+            PL_FFECHAINICIO=plan_principal.PL_FFECHAINICIO,
+            PL_NCANTIDADCUPOS=16, PL_NCANTIDADSOBRECUPO=30,
+        )
+        citacion_bodega = CITACION.objects.create(
+            EP_NID=plan_bodega.EP_NID, US_NID=self.usuario, PL_NID=plan_bodega,
+            SC_NID=bodega, CI_FFECHACITACION=plan_bodega.PL_FFECHAINICIO,
+            CI_NCUPO=1, CI_CTIPO='RECEPCION', CI_CESTADO='PENDIENTE',
+        )
+        item = CITACION_ITEM.objects.get(CI_NID__PL_NID=plan_principal).IT_NID
+        CITACION_ITEM.objects.create(
+            EP_NID=plan_bodega.EP_NID, CI_NID=citacion_bodega, IT_NID=item,
+        )
+        deshabilitada = SECUENCIA.objects.create(
+            EP_NID=plan_principal.EP_NID, US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR', SE_CNOMBRE='Recepción inactiva',
+            SE_BHABILITADO=False,
+        )
+        otra_empresa = SECUENCIA.objects.create(
+            EP_NID=self.empresas[2], US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Recepción Empresa 2', SE_BHABILITADO=True,
+        )
+
+        for plan in (plan_principal, plan_bodega):
+            for vista, url, parametros in (
+                (views.PLANIFICACION_LISTONE, f'/pla_listone/{plan.pk}', {'_empresa_id': 1}),
+                (views.PLANIFICACION_ADDONE, '/pla_addone/', {
+                    '_empresa_id': 1, 'planificacion_existente_id': plan.pk,
+                    'tipo': 'RECEPCION',
+                }),
+            ):
+                with self.subTest(plan=plan.pk, vista=vista.__name__):
+                    request = self.factory.get(url, parametros)
+                    request.user = self.usuario
+                    with patch.object(views, 'Verificar_empresa', return_value=1), \
+                         patch.object(views, 'obtener_clientes_aceite', return_value=[]):
+                        response = (vista(request, plan.pk) if vista == views.PLANIFICACION_LISTONE
+                                    else vista(request))
+                    self.assertEqual(response.status_code, 200)
+                    opciones = response.content.decode().split(
+                        'id="rt_secuencia"', 1
+                    )[1].split('</select>', 1)[0]
+                    for secuencia in (principal, bodega):
+                        self.assertIn(f'<option value="{secuencia.pk}"', opciones)
+                    for secuencia in (deshabilitada, otra_empresa):
+                        self.assertNotIn(f'<option value="{secuencia.pk}"', opciones)
+
+    def test_modal_recepcion_terramar_usa_scroll_y_select2_dentro_del_modal(self):
+        formulario = Path(
+            'apps/templates/home/PLANIFICACION/_etapa0_recepcion_terramar_form.html'
+        ).read_text(encoding='utf-8')
+        scripts = Path(
+            'apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html'
+        ).read_text(encoding='utf-8')
+        self.assertIn('class="modal fade etapa0-modal" id="ModalCrearRecepcionTerramar"', formulario)
+        self.assertIn('modal-dialog modal-dialog-scrollable modal-xl', formulario)
+        self.assertIn('<form id="form_recepcion_terramar"><div class="modal-body">', formulario)
+        self.assertIn('<div class="modal-footer modal-footer-custom">', formulario)
+        self.assertIn("dropdownParent:$('#ModalCrearRecepcionTerramar')", scripts)
+
     def test_boton_abre_formulario_etapa0_de_su_carpeta(self):
         aperturas = {
             'recepcion_sbh': ('ModalCrearCitacion', 'abrirModalRecepcion'),
@@ -206,6 +327,178 @@ class AgregarCitacionesMultiflujoTests(TestCase):
                           CAMION_PATIO_NO_PLANIFICADO.objects.count(),
                           plan.PL_NCANTIDADCUPOS, plan.PL_NCANTIDADSOBRECUPO),
                          (antes[0], antes[1] + 2, antes[2], 1, 0))
+
+    def _secuencia_recepcion_sbh(self, codigo):
+        secuencia = SECUENCIA.objects.create(
+            EP_NID=self.empresas[2], US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO=codigo, SE_CNOMBRE=codigo, SE_BHABILITADO=True,
+        )
+        etapa = ETAPA.objects.create(
+            EP_NID=self.empresas[2], US_NID=self.usuario, ET_CTIPO='OPERACION',
+            ET_CCODIGO=f'ET_{codigo}', ET_CNOMBRE='Etapa 0',
+            ET_NCANTIDADMAXIMA=1, ET_BHABILITADO=True,
+        )
+        DETALLE_SECUENCIA.objects.create(
+            EP_NID=self.empresas[2], US_NID=self.usuario, SC_NID=secuencia,
+            ET_NID=etapa, SE_NPASO=1, SE_BHABILITADO=True,
+        )
+        return secuencia
+
+    def _render_recepcion_sbh(self, plan):
+        request = self.factory.get(f'/pla_listone/{plan.pk}', {'_empresa_id': 2})
+        request.user = self.usuario
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'obtener_clientes_aceite', return_value=[]):
+            return views.PLANIFICACION_LISTONE(request, plan.pk)
+
+    def test_modal_multiflujo_comparte_contexto_y_excluye_transferencia_y_servicio(self):
+        plan = self.planes['recepcion_sbh']
+        codigos = (
+            'RECEPCION_ESTANQUE_SBH', 'RECEPCION_PROSESA_PISO_1',
+            'RECEPCION_PROSESA_PISO_2', 'RECEPCION_SERVICIO',
+        )
+        secuencias = {codigo: self._secuencia_recepcion_sbh(codigo) for codigo in codigos}
+        response = self._render_recepcion_sbh(plan)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn('const ES_INGRESO_MERCADERIA_SBH = true;', html)
+        self.assertIn('id="flujo_operacional_visual"', html)
+        self.assertIn('id="prosesa_piso2_busqueda"', html)
+        self.assertIn('id="modalidad_new_jersey"', html)
+        for codigo in codigos[:3]:
+            self.assertIn(f'"{secuencias[codigo].pk}": "{codigo}"', html)
+        for codigo in ('RECEPCION_SERVICIO', 'RECEPCION_TRANSFERENCIA_SBH'):
+            self.assertNotIn(f'": "{codigo}"', html)
+        self.assertIn('Contenedor a Piso con Calidad', html)
+        self.assertNotIn('Contenedor a Piso sin Calidad</option>', html)
+        self.assertIn('Flujos en esta planificación:', html)
+        self.assertIn('NEW JERSEY</span>', html)
+        request = self.factory.get('/pla_addone/', {
+            '_empresa_id': 2, 'tipo': 'RECEPCION',
+            'flujo': 'INGRESO_MERCADERIA', 'planificacion_existente_id': plan.pk,
+        })
+        request.user = self.usuario
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'obtener_clientes_aceite', return_value=[]):
+            alta = views.PLANIFICACION_ADDONE(request)
+        self.assertEqual(alta.status_code, 200)
+        html_alta = alta.content.decode()
+        self.assertIn('const ES_INGRESO_MERCADERIA_SBH = true;', html_alta)
+        self.assertIn(f'"{secuencias["RECEPCION_PROSESA_PISO_2"].pk}": "RECEPCION_PROSESA_PISO_2"', html_alta)
+
+    def test_carpeta_vacia_acepta_ingreso_y_muestra_estado_sin_flujos(self):
+        original = self.planes['recepcion_sbh']
+        plan = PLANIFICACION.objects.create(
+            EP_NID=original.EP_NID, US_NID=self.usuario, CAL_NID=original.CAL_NID,
+            PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=original.PL_FFECHAINICIO,
+            PL_NCANTIDADCUPOS=16, PL_NCANTIDADSOBRECUPO=30,
+        )
+        self.assertEqual(views.resolver_formulario_etapa0(plan), 'recepcion_sbh')
+        response = self._render_recepcion_sbh(plan)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Sin flujos agregados', response.content.decode())
+        self.assertIn('Agregar citaciones', response.content.decode())
+        secuencia = self._secuencia_recepcion_sbh('RECEPCION_ESTANQUE_SBH')
+        item = {
+            'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
+            'tipo_origen_recepcion': 'NACIONAL', 'secuencia_id': secuencia.pk,
+            'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
+            'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
+            'proveedor': 'manual:Proveedor prueba',
+        }
+        response = self._agregar(plan, item, {'flujo': 'INGRESO_MERCADERIA'})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(CITACION.objects.filter(PL_NID=plan).count(), 1)
+        self.assertIn('ESTANQUE SBH</span>', self._render_recepcion_sbh(plan).content.decode())
+
+    def test_proveedor_servicio_no_acepta_alta_generica(self):
+        plan = self.planes['recepcion_sbh']
+        servicio = self._secuencia_recepcion_sbh('RECEPCION_SERVICIO')
+        response = self._agregar(plan, {
+            'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
+            'secuencia_id': servicio.pk,
+        }, {'flujo': 'INGRESO_MERCADERIA'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(CITACION.objects.filter(PL_NID=plan).count(), 1)
+
+    def test_agregar_citaciones_cruza_secuencias_normales(self):
+        codigos = (
+            'RECEPCION_ESTANQUE_SBH', 'RECEPCION_PROSESA_PISO_1',
+            'RECEPCION_PROSESA_PISO_2',
+        )
+        secuencias = {codigo: self._secuencia_recepcion_sbh(codigo) for codigo in codigos}
+        new_jersey = CITACION.objects.get(PL_NID=self.planes['recepcion_sbh']).SC_NID
+        secuencias[new_jersey.SE_CCODIGO] = new_jersey
+        escenarios = (
+            ('RECEPCION_ESTANQUE_SBH', new_jersey.SE_CCODIGO),
+            ('RECEPCION_ESTANQUE_SBH', 'RECEPCION_PROSESA_PISO_1'),
+            ('RECEPCION_PROSESA_PISO_1', 'RECEPCION_ESTANQUE_SBH'),
+            (new_jersey.SE_CCODIGO, 'RECEPCION_ESTANQUE_SBH'),
+        )
+        original = self.planes['recepcion_sbh']
+        for origen, destino in escenarios:
+            with self.subTest(origen=origen, destino=destino):
+                plan = PLANIFICACION.objects.create(
+                    EP_NID=original.EP_NID, US_NID=self.usuario, CAL_NID=original.CAL_NID,
+                    PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=original.PL_FFECHAINICIO,
+                    PL_NCANTIDADCUPOS=16, PL_NCANTIDADSOBRECUPO=30,
+                )
+                CITACION.objects.create(
+                    EP_NID=original.EP_NID, US_NID=self.usuario, PL_NID=plan,
+                    SC_NID=secuencias[origen], CI_FFECHACITACION=original.PL_FFECHAINICIO,
+                    CI_NCUPO=1, CI_CTIPO='RECEPCION', CI_CESTADO='PENDIENTE',
+                )
+                almacen, estanque = (
+                    ('PROSESA', 'PROSESA_PISO') if destino == 'RECEPCION_PROSESA_PISO_1'
+                    else ('PATIO SBH', 'PATIO_LF') if destino == new_jersey.SE_CCODIGO
+                    else ('SBH', 'TK18')
+                )
+                response = self._agregar(plan, {
+                    'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
+                    'tipo_origen_recepcion': 'NACIONAL',
+                    'secuencia_id': secuencias[destino].pk,
+                    'almacen_destino': almacen, 'estanque_destino': estanque,
+                    'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
+                    'proveedor': 'manual:Proveedor prueba',
+                }, {'flujo': 'INGRESO_MERCADERIA'})
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(CITACION.objects.filter(PL_NID=plan).count(), 2)
+                self.assertEqual(CITACION.objects.filter(PL_NID=plan).order_by('-id').first().SC_NID_id,
+                                 secuencias[destino].pk)
+
+    def test_line_numero_cero_y_cambio_de_flujo_estan_protegidos(self):
+        script = Path('apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html').read_text(encoding='utf-8')
+        self.assertIn("item.linenum !== undefined && item.linenum !== null ? item.linenum : ''", script)
+        self.assertIn("line_num: getValue('line_num')", script)
+        self.assertIn("setValue('line_num', datos.base_line !== null", script)
+        self.assertIn('if (secuenciaDestinoAnterior) {', script)
+        self.assertIn('limpiarDatosProducto(true);', script)
+        self.assertIn('invalidarDatosProsesaPiso2();', script)
+
+    def test_line_num_y_linenum_cero_llegan_a_validacion_sap(self):
+        plan = self.planes['recepcion_sbh']
+        secuencia = CITACION.objects.get(PL_NID=plan).SC_NID
+        for clave in ('line_num', 'linenum'):
+            with self.subTest(clave=clave):
+                item = {
+                    'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
+                    'tipo_origen_recepcion': 'NACIONAL', 'secuencia_id': secuencia.pk,
+                    'almacen_destino': 'PATIO SBH', 'estanque_destino': 'PATIO_LF',
+                    'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
+                    'proveedor': 'manual:Proveedor prueba', 'pedido': '1001',
+                    'docentry': '6618', clave: 0,
+                }
+                with patch.object(views, 'consultar_saldo_linea_pedido_sap', return_value={
+                    'DocEntry': 6618, 'DocNum': 1001, 'LineNum': 0,
+                    'OpenQty': '19.35', 'DocStatus': 'O',
+                }) as consulta:
+                    response = self._agregar(plan, item, {'flujo': 'INGRESO_MERCADERIA'})
+                self.assertEqual(response.status_code, 200, response.content)
+                consulta.assert_called_once_with('6618', 'ITEM-recepcion_sbh', 0)
+                nueva_id = json.loads(response.content)['citaciones'][0]
+                self.assertEqual(OPERACION_NEW_JERSEY.objects.get(
+                    procesos__CI_NID_id=nueva_id,
+                ).ONJ_CBASE_LINE, '0')
 
     def test_modal_temporal_abre_resumen_y_resumen_ejecuta_post(self):
         script = Path(
@@ -386,6 +679,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         nueva = CITACION.objects.get(pk=resultado['citaciones'][0])
         self.assertEqual((nueva.PL_NID_id, nueva.EP_NID_id, nueva.SC_NID_id),
                          (plan.pk, 2, secuencia.pk))
+        self.assertEqual(nueva.CI_CTIPO_FLETE, 'Cisterna')
         self.assertFalse(nueva.CI_BSOBRECUPO)
         self.assertEqual((PLANIFICACION.objects.count(),
                           CITACION.objects.filter(PL_NID=plan).count(),
@@ -426,9 +720,21 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         plan.refresh_from_db()
         self.assertEqual((plan.PL_NCANTIDADCUPOS, plan.PL_NCANTIDADSOBRECUPO), (16, 30))
 
-    def test_agregar_recepcion_terramar_en_misma_carpeta(self):
+    def test_agregar_recepcion_terramar_cruza_flujo_en_misma_carpeta(self):
         plan = self.planes['recepcion_terramar']
-        secuencia = CITACION.objects.get(PL_NID=plan).SC_NID
+        secuencia_actual = CITACION.objects.get(PL_NID=plan).SC_NID
+        secuencia = SECUENCIA.objects.create(
+            EP_NID=plan.EP_NID, US_NID=self.usuario, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Recepción Bodega Externa', SE_BHABILITADO=True,
+        )
+        etapa = DETALLE_SECUENCIA.objects.get(
+            SC_NID=secuencia_actual, SE_NPASO=1,
+        ).ET_NID
+        DETALLE_SECUENCIA.objects.create(
+            EP_NID=plan.EP_NID, US_NID=self.usuario, SC_NID=secuencia,
+            ET_NID=etapa, SE_NPASO=1, SE_BHABILITADO=True,
+        )
         producto = ITEM.objects.create(
             EP_NID=plan.EP_NID, IT_CCODIGO='200001',
             IT_CNOMBRE='Producto recepción Terramar',

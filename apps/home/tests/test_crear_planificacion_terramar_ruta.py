@@ -1,13 +1,14 @@
 import json
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.db import DataError
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from apps.home import views
 from apps.home.models import (
@@ -17,6 +18,58 @@ from apps.home.models import (
     RUTA, SECUENCIA,
     SOCIONEGOCIO, SYSLOGGER, TARIFA_GLOBAL, USERS_EMPRESA, USERS_EXTENSION,
 )
+
+
+class GuardarRutaProveedorTerramarTests(SimpleTestCase):
+    def tarifa(self):
+        proveedor = object()
+        ruta = SimpleNamespace(RUT_CNOMBRE='Ruta test')
+        return SimpleNamespace(
+            id=17,
+            RUT_NID=ruta,
+            RUT_NID_id=9,
+            TAR_CNOMBRETARIFA='Tarifa test',
+            TAR_NVALOR=123456,
+            SN_NID=proveedor,
+        )
+
+    @patch.object(views, 'guardar_dato_operacion_codigo')
+    @patch.object(views, 'empresa_es_terramar_chile', return_value=True)
+    def test_nueva_tarifa_terramar_sincroniza_proveedor(self, _, guardar_dato):
+        tarifa = self.tarifa()
+        citacion = SimpleNamespace(
+            EP_NID_id=1,
+            ETAPA_ACTUAL=None,
+            PRO_NID=object(),
+            save=MagicMock(),
+        )
+
+        views.guardar_ruta_transportista_revision(citacion, tarifa, object())
+
+        self.assertIs(citacion.PRO_NID, tarifa.SN_NID)
+        citacion.save.assert_called_once_with(update_fields=[
+            'TAR_NID', 'RUT_NID', 'CI_NVALORTARIFA', 'PRO_NID'
+        ])
+        self.assertEqual(guardar_dato.call_count, 3)
+
+    @patch.object(views, 'guardar_dato_operacion_codigo')
+    @patch.object(views, 'empresa_es_terramar_chile', return_value=False)
+    def test_empresa_2_conserva_comportamiento_previo(self, _, __):
+        tarifa = self.tarifa()
+        proveedor_previo = object()
+        citacion = SimpleNamespace(
+            EP_NID_id=2,
+            ETAPA_ACTUAL=None,
+            PRO_NID=proveedor_previo,
+            save=MagicMock(),
+        )
+
+        views.guardar_ruta_transportista_revision(citacion, tarifa, object())
+
+        self.assertIs(citacion.PRO_NID, proveedor_previo)
+        citacion.save.assert_called_once_with(update_fields=[
+            'TAR_NID', 'RUT_NID', 'CI_NVALORTARIFA'
+        ])
 
 
 class CrearPlanificacionTerramarRutaTests(TestCase):
@@ -126,6 +179,68 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         session = self.client.session
         session['empresa_id'] = self.empresa.id
         session.save()
+
+    def crear_recepcion_para_prueba_bodega(self, bodega):
+        self.autenticar()
+        data = self.payload()
+        filas = json.loads(data['citaciones_json'])
+        filas[0]['bodega'] = bodega
+        data['citaciones_json'] = json.dumps(filas)
+        with patch.object(views, 'guardar_detalle_operacional_citacion'), \
+             patch.object(views, 'guardar_detalle_despacho_citacion'), \
+             patch.object(views, 'guardar_ruta_transportista_revision'), \
+             patch.object(
+                 views, 'guardar_datos_planificacion_operacional',
+                 side_effect=self.crear_dato_operacion,
+             ):
+            response = self.client.post(
+                reverse('crear_planificacion_citacion'), data,
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()['success'], response.content)
+        return CITACION.objects.get(pk=response.json()['citaciones'][0])
+
+    def test_recepcion_etapa_cero_permite_bodega_vacia(self):
+        citacion = self.crear_recepcion_para_prueba_bodega('')
+
+        self.assertEqual(citacion.detalle_recepcion_terramar.RTD_CBODEGA, '')
+
+    def test_formulario_etapa_cero_muestra_bodega_opcional(self):
+        formulario = (
+            Path(__file__).resolve().parents[3]
+            / 'apps/templates/home/PLANIFICACION/_etapa0_recepcion_terramar_form.html'
+        ).read_text(encoding='utf-8')
+
+        campo = formulario.split('id="rt_bodega"', 1)[1].split('>', 1)[0]
+        etiqueta = formulario.split('id="rt_bodega"', 1)[0].rsplit('<label', 1)[1]
+        self.assertNotIn('required', campo)
+        self.assertNotIn('required-label', etiqueta)
+
+    def test_recepcion_etapa_cero_conserva_y_publica_bodega_informada(self):
+        citacion = self.crear_recepcion_para_prueba_bodega('T1')
+
+        self.assertEqual(citacion.detalle_recepcion_terramar.RTD_CBODEGA, 'T1')
+        self.assertEqual(views._payload_citacion_terramar_patio(citacion)['bodega'], 'T1')
+
+    def test_bodega_confirmada_en_patio_actualiza_detalle_sin_aceptar_vacio(self):
+        citacion = self.crear_recepcion_para_prueba_bodega('T1')
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(
+                views._sincronizar_bodega_recepcion_terramar(
+                    citacion, 'T6', self.usuario,
+                )
+            )
+        citacion.detalle_recepcion_terramar.refresh_from_db()
+        self.assertEqual(citacion.detalle_recepcion_terramar.RTD_CBODEGA, 'T6')
+
+        self.assertFalse(
+            views._sincronizar_bodega_recepcion_terramar(
+                citacion, '', self.usuario,
+            )
+        )
+        citacion.detalle_recepcion_terramar.refresh_from_db()
+        self.assertEqual(citacion.detalle_recepcion_terramar.RTD_CBODEGA, 'T6')
 
     def crear_ruta_catalogo(self, codigo, *, empresa=None, habilitada=True):
         empresa = empresa or self.empresa
@@ -252,6 +367,7 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         self.assertEqual(citacion.RUT_NID_id, self.ruta.id)
         self.assertEqual(citacion.TAR_NID_id, self.tarifa.id)
         self.assertEqual(citacion.CI_NVALORTARIFA, self.tarifa.TAR_NVALOR)
+        self.assertEqual(citacion.PRO_NID_id, self.tarifa.SN_NID_id)
         self.assertTrue(DATO_OPERACION.objects.filter(CI_NID=citacion).exists())
         self.assertTrue(SYSLOGGER.objects.filter(
             EP_NID=self.empresa,
@@ -325,6 +441,62 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertTrue(response.json()['success'], response.content)
         return CITACION.objects.get(pk=response.json()['citaciones'][0])
+
+    def payload_edicion_recepcion(self, **cambios):
+        post = {
+            'item_id': self.item.id,
+            'secuencia_id': self.secuencia.id,
+            'fecha_llegada': '2026-08-11',
+            'hora_citacion': '09:30',
+            'contenedor_crt': 'CRT-TEST',
+            'bodega': 'Bodega modificada',
+            'numero_guia': 'GUIA-NUEVA',
+            'transporte_a_cargo': 'Terramar',
+            'empresa_transporte_id': self.transportista.id,
+            'conductor_id': self.conductor.id,
+            'codigo_pais': '+56',
+            'telefono': '912345678',
+            'patente': 'TEST11',
+            'ruta_id': self.ruta.id,
+            'tarifa_id': self.tarifa.id,
+        }
+        post.update(cambios)
+        return post
+
+    def test_editar_con_tarifa_reconstruye_proveedor_desde_tarifa(self):
+        citacion = self.crear_citacion_para_edicion()
+        citacion.PRO_NID = self.proveedor
+        citacion.save(update_fields=['PRO_NID'])
+
+        response = self.client.post(
+            reverse('editar_citacion_recepcion_terramar', args=[citacion.id]),
+            self.payload_edicion_recepcion(),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        citacion.refresh_from_db()
+        self.assertEqual(citacion.PRO_NID_id, self.tarifa.SN_NID_id)
+
+    def test_editar_a_transporte_cliente_invalida_tarifa_y_proveedor(self):
+        citacion = self.crear_citacion_para_edicion()
+
+        response = self.client.post(
+            reverse('editar_citacion_recepcion_terramar', args=[citacion.id]),
+            self.payload_edicion_recepcion(
+                transporte_a_cargo='Cliente',
+                empresa_transporte_id='',
+                conductor_id='',
+                ruta_id='',
+                tarifa_id='',
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        citacion.refresh_from_db()
+        self.assertIsNone(citacion.TAR_NID_id)
+        self.assertIsNone(citacion.RUT_NID_id)
+        self.assertIsNone(citacion.CI_NVALORTARIFA)
+        self.assertIsNone(citacion.PRO_NID_id)
 
     def agregar_dato(self, citacion, codigo, valor):
         campo = CAMPO.objects.create(
@@ -588,7 +760,10 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400, response.content)
-        self.assertEqual(response.json()['message'], 'Debe ingresar el RUT del conductor.')
+        self.assertEqual(
+            response.json()['message'],
+            'Citación temporal 1: Debe ingresar el documento del conductor.',
+        )
         self.assertEqual(CITACION.objects.filter(PL_NID=planificacion).count(), 1)
 
     def test_recepcion_cliente_valida_crea_y_persiste_transporte_manual(self):
@@ -621,7 +796,7 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
             CI_NID=citacion,
             CAMP_NID__CA_CCODIGO='ING_RUT_CONDUCTOR',
         )
-        self.assertEqual(rut.DO_CVALOR, '12345678-5')
+        self.assertEqual(rut.DO_CVALOR, '12.345.678-5')
         guardar_ruta.assert_not_called()
         self.assertNotIn('NoneType', response.content.decode('utf-8'))
 
@@ -629,7 +804,7 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         planificacion = self.planificacion_cliente_1306()
         casos = (
             ({'conductor': ''}, 'Debe ingresar el nombre del conductor.'),
-            ({'conductor_rut': '12345678-4'}, 'El RUT del conductor no es válido.'),
+            ({'conductor_rut': '55555-5'}, 'Citación temporal 1: Documento del conductor no permitido.'),
             ({'patente': ''}, 'Debe ingresar la patente del camión.'),
         )
         for cambios, mensaje in casos:
@@ -642,6 +817,56 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
                 self.assertEqual(response.json()['message'], mensaje)
         self.assertEqual(CITACION.objects.filter(PL_NID=planificacion).count(), 1)
 
+    def test_post_manipulado_blacklist_se_rechaza_antes_de_persistir(self):
+        planificacion = self.planificacion_cliente_1306()
+        response = self.client.post(
+            reverse('crear_planificacion_citacion'),
+            self.payload_recepcion_cliente(planificacion, conductor_rut='11111-1'),
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(
+            response.json()['message'],
+            'Citación temporal 1: Documento del conductor no permitido.',
+        )
+        self.assertEqual(CITACION.objects.filter(PL_NID=planificacion).count(), 1)
+
+    def test_dos_citaciones_identifican_la_segunda_invalida(self):
+        planificacion = self.planificacion_cliente_1306()
+        payload = self.payload_recepcion_cliente(planificacion)
+        filas = json.loads(payload['citaciones_json'])
+        fila_invalida = dict(filas[0], conductor_rut='11111-1', hora_citacion='09:00')
+        payload['citaciones_json'] = json.dumps([filas[0], fila_invalida])
+
+        response = self.client.post(reverse('crear_planificacion_citacion'), payload)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertTrue(response.json()['message'].startswith('Citación temporal 2:'))
+        self.assertEqual(CITACION.objects.filter(PL_NID=planificacion).count(), 1)
+
+    def test_recepcion_cliente_acepta_documentos_argentino_y_brasileno(self):
+        planificacion = self.planificacion_cliente_1306()
+        casos = (
+            ('+54', '20-12345678-3', '20-12345678-3'),
+            ('+55', '123.456.789-09', '123.456.789-09'),
+        )
+        for codigo_pais, documento, esperado in casos:
+            with self.subTest(codigo_pais=codigo_pais):
+                response = self.client.post(
+                    reverse('crear_planificacion_citacion'),
+                    self.payload_recepcion_cliente(
+                        planificacion,
+                        telefono_codigo_pais=codigo_pais,
+                        conductor_rut=documento,
+                    ),
+                )
+                self.assertEqual(response.status_code, 200, response.content)
+                citacion = CITACION.objects.get(pk=response.json()['citaciones'][0])
+                dato = DATO_OPERACION.objects.get(
+                    CI_NID=citacion, CAMP_NID__CA_CCODIGO='ING_RUT_CONDUCTOR'
+                )
+                self.assertEqual(dato.DO_CVALOR, esperado)
+
     def test_recepcion_cliente_modal_borrador_y_resumen_conservan_rut(self):
         base = Path(__file__).resolve().parents[3]
         formulario = (base / 'apps/templates/home/PLANIFICACION/_etapa0_recepcion_terramar_form.html').read_text(encoding='utf-8')
@@ -651,5 +876,5 @@ class CrearPlanificacionTerramarRutaTests(TestCase):
         self.assertIn('id="rt_rut_conductor"', formulario)
         self.assertIn("conductor_rut:terramar?'':rutConductor", scripts)
         self.assertIn("escapeHtml(item.conductor_rut || '')", scripts)
-        self.assertIn('Debe ingresar el RUT del conductor.', scripts)
-        self.assertIn('<th>RUT conductor</th>', cabecera)
+        self.assertIn('Debe ingresar el documento del conductor.', scripts)
+        self.assertIn('<th>Identificación conductor</th>', cabecera)

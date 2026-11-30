@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.home import views
 from apps.home.models import (
     CALENDARIO,
+    CAMION_PATIO,
     CITACION,
     DETALLE_SECUENCIA,
     EMPRESA,
@@ -29,6 +30,7 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
         User = get_user_model()
         cls.operador = User.objects.create_user('Operador_romana1', password='test')
         cls.bodega = User.objects.create_user('Asistente_bodega', password='test')
+        cls.bodega_canonica = User.objects.create_user('CVALENZUELA_BODEGA', password='test')
         cls.recepcion = User.objects.create_user('Asistente_Recepción', password='test')
         cls.despacho = User.objects.create_user('Asistente_Despacho', password='test')
         cls.guardia = User.objects.create_user('Guardia_Porteria', password='test')
@@ -50,7 +52,7 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
             EP_CUSUARIOSBD='test',
             EP_CPORT='5432',
         )
-        for usuario in (cls.operador, cls.bodega, cls.recepcion, cls.despacho, cls.guardia):
+        for usuario in (cls.operador, cls.bodega, cls.bodega_canonica, cls.recepcion, cls.despacho, cls.guardia):
             USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=cls.empresa)
         USERS_EMPRESA.objects.create(US_NID=cls.ajeno, EP_NID=cls.otra_empresa)
 
@@ -60,6 +62,15 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
             PR_CNOMBRE='ASISTENTE CD',
         )
         PERFIL_USUARIO.objects.create(US_NID=cls.bodega, PR_NID=perfil_bodega)
+        perfil_bodega_canonica = PERFIL.objects.create(
+            US_NID=cls.bodega_canonica,
+            PR_CCODIGO='ASISTENTE_BODEGA',
+            PR_CNOMBRE='Asistente Bodega',
+        )
+        PERFIL_USUARIO.objects.create(
+            US_NID=cls.bodega_canonica,
+            PR_NID=perfil_bodega_canonica,
+        )
 
         cls.calendario = CALENDARIO.objects.create(
             US_NID=cls.operador,
@@ -154,22 +165,59 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
         )
 
     def test_configuracion_exacta_para_ambas_secuencias(self):
-        esperado = [
+        esperado_principal = [
             ('Pesaje Entrada', ['OPERADOR ROMANA']),
-            ('Ciclo Descarga', ['ASISTENTE CD']),
+            ('Ciclo Descarga', ['ASISTENTE CD', 'ASISTENTE BODEGA']),
             ('Pesaje Salida', ['OPERADOR ROMANA']),
             ('Documentación', ['ASISTENTE RECEPCION']),
-            ('Autorizar Salida', ['ASISTENTE DESPACHO']),
             ('Confirmar Salida', ['GUARDIA PORTERIA']),
         ]
         for codigo in ('RECEPCION_TERRAMAR', 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'):
             self.secuencia.SE_CCODIGO = codigo
             nombre, pasos = views.obtener_pasos_operacion_citacion(self.citacion)
             self.assertEqual(nombre, codigo)
+            esperado = list(esperado_principal)
+            if codigo == 'RECEPCION_TERRAMAR_BODEGA_EXTERNA':
+                esperado.insert(1, ('Salida a Bodega Externa', ['GUARDIA PORTERIA']))
+                esperado.insert(3, ('Retorno a Planta', ['GUARDIA PORTERIA']))
             self.assertEqual(pasos, esperado)
             texto = ' '.join(nombre_paso for nombre_paso, _ in pasos).upper()
             for concepto_ajeno in ('ESTANQUE', 'MUESTRA', 'CALIDAD', 'SAP'):
                 self.assertNotIn(concepto_ajeno, texto)
+
+    def test_pesaje_entrada_recepcion_terramar_renderiza_panel_romana(self):
+        self.client.force_login(self.operador)
+        response = self.client.get(self.url('operacion_planta_citacion'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [fila['label'] for fila in response.context['datos_sistema_pesaje']],
+            ['Cliente', 'Código', 'Producto', 'Nombre conductor', 'RUT conductor', 'Transportista', 'Patente', 'Contenedor / CRT', 'Guía(s)', 'Observaciones'],
+        )
+        pesaje_entrada = next(
+            paso for paso in response.context['pasos']
+            if paso['nombre'] == 'Pesaje Entrada'
+        )
+        self.assertTrue(pesaje_entrada['activo'])
+        self.assertTrue(pesaje_entrada['puede_obtener_ticket_pesaje'])
+        self.assertContains(response, 'Datos para sistema de pesaje')
+        self.assertContains(response, 'Obtener ticket')
+
+    def test_pesaje_entrada_usa_contenedor_y_documento_del_camion_asociado(self):
+        CAMION_PATIO.objects.create(
+            EP_NID=self.empresa, CI_NID=self.citacion,
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            CPA_CPATENTE='DJLK61', CPA_CNOMBRE_CONDUCTOR='Conductor de patio',
+            CPA_CRUT_CONDUCTOR='10501186-5', CPA_CLOTE_CONTENEDOR='CRT-PATIO-1',
+            CPA_CTIPO_DOCUMENTO='GD', US_GUARDIA_ID=self.guardia,
+        )
+        self.client.force_login(self.operador)
+        response = self.client.get(self.url('operacion_planta_citacion'))
+        self.assertEqual(response.status_code, 200)
+        datos = {fila['label']: fila['value'] for fila in response.context['datos_sistema_pesaje']}
+        self.assertEqual(datos['RUT conductor'], '10501186-5')
+        self.assertEqual(datos['Contenedor / CRT'], 'CRT-PATIO-1')
+        self.assertNotIn('Chofer', datos)
 
     def test_pesaje_entrada_respeta_orden_perfil_empresa_y_duplicado(self):
         denegado = self.guardar(self.bodega, 'Pesaje Entrada')
@@ -304,6 +352,32 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
         with patch('apps.home.views.Verificar_empresa', return_value=self.empresa.id):
             fin_repetido = self.client.post(self.url('ajax_operacion_planta_finalizar_ciclo_descarga'))
         self.assertEqual(fin_repetido.status_code, 409, fin_repetido.content)
+
+    def test_perfil_22_abre_y_ejecuta_ciclo_descarga_terramar(self):
+        self.completar('Pesaje Entrada')
+        self.client.force_login(self.bodega_canonica)
+
+        with patch('apps.home.views.Verificar_empresa', return_value=self.empresa.id):
+            pagina = self.client.get(self.url('operacion_planta_citacion'))
+            inicio = self.client.post(
+                self.url('ajax_operacion_planta_iniciar_ciclo_descarga'),
+                {'tipo_descarga': views.TIPO_DESCARGA_TERRAMAR},
+            )
+            fin = self.client.post(
+                self.url('ajax_operacion_planta_finalizar_ciclo_descarga'),
+                {'observacion': 'Descarga completada por perfil 22.'},
+            )
+
+        self.assertEqual(pagina.status_code, 200, pagina.content)
+        self.assertContains(pagina, 'Ciclo Descarga')
+        self.assertEqual(inicio.status_code, 200, inicio.content)
+        self.assertEqual(fin.status_code, 200, fin.content)
+        self.assertTrue(fin.json()['ciclo_descarga']['finalizada'])
+        log = OPERACION_PLANTA_LOG.objects.get(
+            CI_NID=self.citacion,
+            OPL_CPASO='Ciclo Descarga',
+        )
+        self.assertEqual(log.OPL_CPERFIL_RESPONSABLE, 'ASISTENTE BODEGA')
 
     def test_ciclo_descarga_rechaza_perfil_incorrecto_y_fin_sin_inicio(self):
         self.completar('Pesaje Entrada')
@@ -452,3 +526,101 @@ class OperacionPlantaTerramarEtapa1Tests(TestCase):
         self.secuencia.save(update_fields=['SE_CCODIGO'])
         self.assertFalse(views.es_recepcion_terramar_bodega_externa_operacion(self.citacion))
         self.assertEqual(views.opciones_tipos_ciclo_descarga('RECEPCION_TERRAMAR')[0]['codigo'], views.TIPO_DESCARGA_TERRAMAR)
+
+    def test_bodega_externa_nueva_separa_salida_descarga_y_retorno(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
+        self.secuencia.save(update_fields=['SE_CCODIGO'])
+        self.assertEqual(self.guardar(self.operador, 'Pesaje Entrada').status_code, 200)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Salida a Bodega Externa')
+        self.assertEqual(self.guardar(self.operador, 'Pesaje Salida').status_code, 409)
+
+        self.client.force_login(self.bodega)
+        with patch('apps.home.views.Verificar_empresa', return_value=1):
+            prohibida = self.client.post(self.url('ajax_operacion_planta_relleno_salida_bodega_externa'))
+        self.assertEqual(prohibida.status_code, 403)
+
+        self.client.force_login(self.guardia)
+        with patch('apps.home.views.Verificar_empresa', return_value=1), \
+             patch('apps.home.views.obtener_patente_operacional_vigente', return_value='AZSX11'):
+            salida = self.client.post(self.url('ajax_operacion_planta_relleno_salida_bodega_externa'))
+        self.assertEqual(salida.status_code, 200, salida.content)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Ciclo Descarga')
+        self.assertTrue(views._payload_trayecto_relleno(self.citacion)['en_proceso'])
+        self.assertEqual(views._estado_camion_payload(self.citacion)['estado_actual'], 'Ciclo Descarga')
+        with patch('apps.home.views.Verificar_empresa', return_value=1), \
+             patch('apps.home.views.obtener_patente_operacional_vigente', return_value='AZSX11'):
+            prematuro = self.client.post(self.url('ajax_operacion_planta_relleno_retorno_planta'), {'patente': 'AZSX11'})
+        self.assertEqual(prematuro.status_code, 409)
+
+        self.client.force_login(self.bodega_canonica)
+        with patch('apps.home.views.Verificar_empresa', return_value=1):
+            inicio = self.client.post(self.url('ajax_operacion_planta_iniciar_ciclo_descarga'), {'tipo_descarga': views.TIPO_DESCARGA_TERRAMAR})
+            fin = self.client.post(self.url('ajax_operacion_planta_finalizar_ciclo_descarga'), {'observacion': 'Descarga externa completa'})
+        self.assertEqual(inicio.status_code, 200, inicio.content)
+        self.assertEqual(fin.status_code, 200, fin.content)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Retorno a Planta')
+        self.assertEqual(views._estado_camion_payload(self.citacion)['estado_actual'], 'Retorno a Planta')
+        with patch('apps.home.views.Verificar_empresa', return_value=1), \
+             patch('apps.home.views.obtener_patente_operacional_vigente', return_value='AZSX11'):
+            retorno_prohibido = self.client.post(self.url('ajax_operacion_planta_relleno_retorno_planta'), {'patente': 'AZSX11'})
+        self.assertEqual(retorno_prohibido.status_code, 403)
+        self.assertEqual(self.guardar(self.operador, 'Pesaje Salida').status_code, 409)
+
+        self.client.force_login(self.guardia)
+        with patch('apps.home.views.Verificar_empresa', return_value=1), \
+             patch('apps.home.views.obtener_patente_operacional_vigente', return_value='AZSX11'):
+            retorno = self.client.post(self.url('ajax_operacion_planta_relleno_retorno_planta'), {'patente': 'AZSX11'})
+        self.assertEqual(retorno.status_code, 200, retorno.content)
+        self.assertTrue(views._payload_trayecto_relleno(self.citacion)['finalizada'])
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Pesaje Salida')
+        self.assertEqual(views._estado_camion_payload(self.citacion)['estado_actual'], 'Pesaje Salida')
+        self.assertEqual(self.guardar(self.operador, 'Pesaje Salida').status_code, 200)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Documentación')
+        nombres = [nombre for nombre, _ in views.obtener_pasos_operacion_citacion(self.citacion)[1]]
+        self.assertEqual(nombres, ['Pesaje Entrada', 'Salida a Bodega Externa', 'Ciclo Descarga',
+                                   'Retorno a Planta', 'Pesaje Salida', 'Documentación', 'Confirmar Salida'])
+
+    def test_bodega_externa_historica_mantiene_ciclo_sin_autorizar_final(self):
+        self._preparar_terramar_bodega_externa()
+        self.assertTrue(views.usa_ciclo_historico_recepcion_terramar_bodega_externa(self.citacion))
+        nombres = [nombre for nombre, _ in views.obtener_pasos_operacion_citacion(self.citacion)[1]]
+        self.assertEqual(nombres, ['Pesaje Entrada', 'Ciclo Descarga', 'Pesaje Salida',
+                                   'Documentación', 'Confirmar Salida'])
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Ciclo Descarga')
+
+    def test_bodega_externa_documentacion_conserva_timbraje_y_conformidad(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
+        self.secuencia.save(update_fields=['SE_CCODIGO'])
+        views._guardar_trayecto_relleno(self.citacion, self.operador, {
+            'itinerario': 'RECEPCION_EXTERNA_SEPARADA',
+        })
+        for paso in ('Pesaje Entrada', 'Salida a Bodega Externa', 'Ciclo Descarga',
+                     'Retorno a Planta', 'Pesaje Salida'):
+            self.completar(paso)
+        self.client.force_login(self.recepcion)
+        with patch('apps.home.views.Verificar_empresa', return_value=1):
+            pagina = self.client.get(self.url('operacion_planta_citacion'))
+        self.assertEqual(pagina.status_code, 200, pagina.content)
+        self.assertContains(pagina, 'RECEPCIÓN CONFORME')
+        self.assertContains(pagina, 'Observación de Recepción Conforme')
+        self.assertContains(pagina, 'Firma de documentos')
+        self.assertContains(pagina, 'Timbrar documentos')
+        self.assertContains(pagina, 'Descargar documentos firmados')
+        self.assertNotIn('Autorizar Salida', [paso['nombre'] for paso in pagina.context['pasos']])
+
+        with patch('apps.home.views.Verificar_empresa', return_value=1):
+            conformidad = self.client.post(self.url('ajax_operacion_planta_validar_documentacion_terramar'), {
+                'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI',
+                'observacion_conformidad': 'Recepción externa sin novedades.',
+            })
+        self.assertEqual(conformidad.status_code, 200, conformidad.content)
+        self.assertEqual(views._leer_revision_conformidad_sbh(self.citacion)['observacion'],
+                         'Recepción externa sin novedades.')
+        with patch('apps.home.views.Verificar_empresa', return_value=1), \
+             patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True), \
+             patch('apps.home.views._estado_timbrado_documentos_terramar', return_value={'obligatorios_pendientes': []}):
+            validacion = self.client.post(self.url('ajax_operacion_planta_validar_documentacion_terramar'), {
+                'documentacion_validada': '1', 'observacion': 'Documentos revisados.',
+            })
+        self.assertEqual(validacion.status_code, 200, validacion.content)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], 'Confirmar Salida')

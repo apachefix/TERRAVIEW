@@ -86,13 +86,14 @@ class CamionPatioAsistenteDespachoNotificacionTests(SimpleTestCase):
         self.assertIn('Citacion sugerida: #38700', datos['NOT_CCONTENIDO'])
         self.assertEqual(
             datos['NOT_CURL'],
-            '/camiones-patio/?_empresa_id=2&camion_patio=117',
+            '/camiones-patio/?_empresa_id=2&camion_patio=117&evento=asistente_despacho',
         )
 
     def test_asociacion_resuelve_notificaciones_pendientes_del_camion(self):
         queryset = MagicMock()
         queryset.update.return_value = 2
-        with patch.object(views.NOTIFICACION.objects, 'filter', return_value=queryset) as filtrar:
+        with patch.object(views, '_usuarios_asistente_despacho_empresa', return_value=[self.usuario]), \
+             patch.object(views.NOTIFICACION.objects, 'filter', return_value=queryset) as filtrar:
             actualizadas = views.resolver_notificaciones_camion_patio_asistente_despacho(self.camion)
         self.assertEqual(actualizadas, 2)
         self.assertEqual(filtrar.call_args.kwargs['EP_NID_id'], 2)
@@ -137,6 +138,7 @@ class CamionPatioAsistenteDespachoConcurrenciaTests(SimpleTestCase):
              patch.object(views.CAMION_PATIO.objects, 'filter', return_value=duplicados), \
              patch.object(views.CITACION.objects, 'select_for_update', return_value=citaciones) as lock_citacion, \
              patch.object(views, 'usuario_puede_asociar_camion_patio', return_value=True), \
+             patch.object(views, '_validar_rut_operacional_camion_patio', return_value={'valido': True}), \
              patch.object(views, 'citacion_disponible_para_asociar_camion_patio', return_value=disponible), \
              patch.object(views, '_asociar_camion_patio_a_citacion') as asociar:
             response = views.CAMION_PATIO_ASOCIAR(request, 117)

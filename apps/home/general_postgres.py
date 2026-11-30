@@ -95,7 +95,7 @@ def listarTabla(retValue, retDisplay, tablename, orderfield, sortoption="DESC", 
         if resultado == None:
             return None
         return resultado
-    
+
 def GetPreviewSecuenciaActiva(pk, empresa):
     """
     Obtiene solo las etapas ACTIVAS de una secuencia (SE_BHABILITADO = True)
@@ -1246,6 +1246,7 @@ def get_list_citaciones_terminadas_proforma(
     tipo_citacion,
     empresa,
     transportista=None,
+    fecha_minima_citacion=None,
 ):
     """Lista citaciones elegibles que todavía no han iniciado proforma."""
     try:
@@ -1256,10 +1257,18 @@ def get_list_citaciones_terminadas_proforma(
                     TO_CHAR(c."CI_FFECHACITACION", 'DD/MM/YYYY HH24:MI') AS "fecha_citacion",
                     c."CI_CTIPO" AS "tipo_citacion",
                     COALESCE(
-                        cp."numero_guia",
                         CASE
-                            WHEN c."CI_CTIPO" = 'DESPACHO' THEN dop."DO_CVALOR"
-                            ELSE c."CI_CNUMERODOCUMENTO"
+                            WHEN c."EP_NID_id" = 1 AND c."CI_CTIPO" = 'DESPACHO'
+                            THEN NULLIF(TRIM(cdd."CDD_CGUIA"), '')
+                            ELSE NULL
+                        END,
+                        NULLIF(TRIM(cp."numero_guia"), ''),
+                        CASE
+                            WHEN c."CI_CTIPO" = 'DESPACHO' THEN COALESCE(
+                                NULLIF(TRIM(dop."DO_CVALOR"), ''),
+                                NULLIF(TRIM(c."CI_CNUMERODOCUMENTO"), '')
+                            )
+                            ELSE NULLIF(TRIM(c."CI_CNUMERODOCUMENTO"), '')
                         END,
                         ''
                     ) AS "guia",
@@ -1270,6 +1279,9 @@ def get_list_citaciones_terminadas_proforma(
                 FROM "CITACION" AS c
                 INNER JOIN "EMPRESA" AS empresa
                     ON empresa."id" = c."EP_NID_id"
+                LEFT JOIN "CITACION_DESPACHO_DETALLE" AS cdd
+                    ON cdd."CI_NID_id" = c."id"
+                    AND cdd."EP_NID_id" = c."EP_NID_id"
                 LEFT JOIN "DATO_OPERACION" AS dop
                     ON dop."CI_NID_id" = c."id"
                     AND dop."CAMP_NID_id" = 38
@@ -1284,7 +1296,7 @@ def get_list_citaciones_terminadas_proforma(
                             UPPER(TRIM(COALESCE("CPA_CTRANSPORTISTA_DECLARADO", '')))
                         ) AS "transportista_normalizado"
                     FROM "CAMION_PATIO"
-                    WHERE "CPA_CESTADO" = 'ASOCIADO_CITACION'
+                    WHERE "CPA_CESTADO" IN ('ASOCIADO_CITACION', 'SALIDA_CONFIRMADA')
                     GROUP BY "CI_NID_id"
                     HAVING
                         COUNT(*) = 1
@@ -1333,6 +1345,10 @@ def get_list_citaciones_terminadas_proforma(
                 query += ' AND c."EP_NID_id" = %s'
                 params.append(int(empresa))
 
+            if fecha_minima_citacion:
+                query += ' AND c."CI_FFECHACITACION"::date >= %s'
+                params.append(fecha_minima_citacion)
+
             if transportista and transportista != 'None':
                 query += ' AND cp."transportista_normalizado" = %s'
                 params.append(str(transportista).strip().upper())
@@ -1345,7 +1361,9 @@ def get_list_citaciones_terminadas_proforma(
         return None
 
 
-def get_transportistas_citaciones_terminadas_proforma(empresa):
+def get_transportistas_citaciones_terminadas_proforma(
+    empresa, tipo_citacion=None, fecha_minima_citacion=None,
+):
     """Catálogo de transportistas con al menos una citación pendiente elegible."""
     try:
         with connection.cursor() as cursor:
@@ -1363,7 +1381,7 @@ def get_transportistas_citaciones_terminadas_proforma(empresa):
                             UPPER(TRIM(COALESCE("CPA_CTRANSPORTISTA_DECLARADO", '')))
                         ) AS "transportista_normalizado"
                     FROM "CAMION_PATIO"
-                    WHERE "CPA_CESTADO" = 'ASOCIADO_CITACION'
+                    WHERE "CPA_CESTADO" IN ('ASOCIADO_CITACION', 'SALIDA_CONFIRMADA')
                     GROUP BY "CI_NID_id"
                     HAVING
                         COUNT(*) = 1
@@ -1389,6 +1407,8 @@ def get_transportistas_citaciones_terminadas_proforma(empresa):
                         )
                     )
                     AND c."EP_NID_id" = %s
+                    AND (%s::text IS NULL OR c."CI_CTIPO" = %s)
+                    AND (%s::date IS NULL OR c."CI_FFECHACITACION"::date >= %s)
                     AND NOT EXISTS (
                         SELECT 1
                         FROM "CITACION_PROFORMA" AS cip
@@ -1399,7 +1419,10 @@ def get_transportistas_citaciones_terminadas_proforma(empresa):
                     c."CI_FFECHACITACION" DESC,
                     c."id" DESC
             '''
-            cursor.execute(query, [int(empresa)])
+            cursor.execute(query, [
+                int(empresa), tipo_citacion, tipo_citacion,
+                fecha_minima_citacion, fecha_minima_citacion,
+            ])
             return cursor.fetchall()
     except Exception as e:
         print(f"Error listando transportistas para proforma: {e}")
@@ -1653,29 +1676,45 @@ def get_detalle_citaciones(id_citacion):
         print(e)
         return None
 
-def get_citacion_item_code(Descripcion, Empresa):
+CONCEPTOS_CONTABLES_FLETE_TERRAMAR = {
+    'DESPACHO': 'FLETE NACIONAL',
+    'RECEPCION': 'FLETE NACIONAL POR COSTEAR',
+}
+
+
+def descripcion_contable_flete(Descripcion, Empresa, TipoOperacion=None):
+    """Separa la clasificación contable del dato operacional del flete."""
+    descripcion = str(Descripcion or '').strip()
     try:
-        with connection.cursor() as cursor:
-            query = f'''
-                    SELECT 
-                        "PARAMETRO"."PM_CVALOR1",
-	                    "PARAMETRO"."PM_CVALOR2"
-                    FROM "PARAMETRO" 
-                    WHERE 
-                        "PARAMETRO"."PM_CGRUPO" = 'TIPO_FLETE' AND 
-                        "PARAMETRO"."PM_CDESCRIPCION" = '{Descripcion}' AND
-                        "PARAMETRO"."PM_NVALOR1" = {Empresa}
-                    '''
-            print(query)
-            cursor.execute(query)
-            result = cursor.fetchone()
-            if result:
-                return result[0], result[1]
-            else:
-                return None, None
-    except Exception as e:
-        print(e)
+        empresa_id = int(Empresa)
+    except (TypeError, ValueError):
+        empresa_id = None
+
+    if empresa_id == 1 and TipoOperacion is not None:
+        tipo_operacion = str(TipoOperacion or '').strip().upper()
+        return CONCEPTOS_CONTABLES_FLETE_TERRAMAR.get(tipo_operacion, '')
+    return descripcion
+
+
+def get_citacion_item_code(Descripcion, Empresa, TipoOperacion=None):
+    from django.db.models.functions import Trim, Upper
+    from apps.home.models import PARAMETRO
+
+    descripcion = descripcion_contable_flete(
+        Descripcion, Empresa, TipoOperacion,
+    ).upper()
+    if not descripcion or not Empresa:
         return None, None
+    coincidencias = list(
+        PARAMETRO.objects.filter(
+            PM_CGRUPO='TIPO_FLETE', PM_NVALOR1=Empresa,
+        ).annotate(
+            descripcion_normalizada=Upper(Trim('PM_CDESCRIPCION')),
+        ).filter(
+            descripcion_normalizada=descripcion,
+        ).values_list('PM_CVALOR1', 'PM_CVALOR2').distinct()[:2]
+    )
+    return coincidencias[0] if len(coincidencias) == 1 else (None, None)
 
 def get_linea_item_code(Descripcion, Empresa):
     try:
@@ -2554,4 +2593,3 @@ def get_EXTRAS_PROFORMA(proveedor = "", fecha_desde = "", fecha_hasta = "", tipo
         print(e)
         return None
 
-    

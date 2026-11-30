@@ -5,8 +5,11 @@ Copyright (c) 2019 - present AppSeed.us
 
 from django.urls import path, re_path
 from apps.home import views
+from apps.home.archivo_citacion_views import ARCHIVAR_CITACION_FORZADA
 from apps.home import tarifa_global_views
 from apps.home import tarifa_ajuste_views
+from apps.home import traslado_bodegas
+from apps.home import transferencia_sbh_views
 from apps.home.api_calidad import resultado_calidad_integracion_api
 from django.contrib.auth.views import login_required
 from django.conf import settings
@@ -16,6 +19,8 @@ from django.conf.urls.static import static
 
 
 urlpatterns = [
+    path('api/sap/recepcion-transferencia/guia/', login_required(transferencia_sbh_views.consultar_guia), name='transferencia_sbh_guia'),
+    path('operacion-planta/<int:pk>/transferencia-sbh/<str:tipo>/<str:accion>/', login_required(transferencia_sbh_views.documento), name='transferencia_sbh_documento'),
 
     path(
         'api/integraciones/calidad/resultados/',
@@ -64,6 +69,10 @@ urlpatterns = [
     path('rechazar-camion-no-planificado/', login_required(views.RECHAZAR_CAMION_NO_PLANIFICADO), name='rechazar_camion_no_planificado'),
     path('notificar-camion-no-planificado/', login_required(views.NOTIFICAR_CAMION_NO_PLANIFICADO), name='notificar_camion_no_planificado'),
     path('recepcion-servicio/registro/', login_required(views.RECEPCION_SERVICIO_REGISTRO), name='recepcion_servicio_registro'),
+    path('servicios/despacho/', login_required(views.DESPACHO_SERVICIO_REGISTRO), name='despacho_servicio_registro'),
+    path('api/sap/despacho-servicio/clientes/', login_required(views.API_SAP_DESPACHO_SERVICIO_CLIENTES), name='api_sap_despacho_servicio_clientes'),
+    path('servicios/despacho/citacion/<int:pk>/confirmar-ingreso/', login_required(views.DESPACHO_SERVICIO_CONFIRMAR_INGRESO), name='despacho_servicio_confirmar_ingreso'),
+    path('api/sap/recepcion-servicio/proveedores/', login_required(views.API_SAP_RECEPCION_SERVICIO_PROVEEDORES), name='api_sap_recepcion_servicio_proveedores'),
     path('recepcion-servicio/camion/<int:pk>/validar-guardia/', login_required(views.RECEPCION_SERVICIO_GUARDIA_VALIDAR), name='recepcion_servicio_guardia_validar'),
     path('recepcion-servicio/citacion/<int:pk>/confirmar-ingreso/', login_required(views.RECEPCION_SERVICIO_CONFIRMAR_INGRESO), name='recepcion_servicio_confirmar_ingreso'),
     path('camiones-patio/registrar/', login_required(views.CAMIONES_PATIO_REGISTRAR), name='camiones_patio_registrar'),
@@ -143,6 +152,7 @@ urlpatterns = [
     ########       PROVEEDOR         ########
     #########################################
     path('pro_listall/', login_required(views.PROVEEDOR_LISTALL), name='pro_listall'),
+    path('pro_listall/sincronizar-sap/', login_required(views.PROVEEDOR_SINCRONIZAR_SAP), name='pro_sincronizar_sap'),
     path('pro_listall_inhabilitado/', login_required(views.PROVEEDOR_LISTALL_INHABILITADO), name='pro_listall_inhabilitado'),
     path('pro_delete/<int:pk>', login_required(views.PROVEEDOR_DELETE), name='pro_delete'),
     path('pro_listone/<int:pk>', login_required(views.PROVEEDOR_LISTONE), name='pro_listone'),
@@ -308,6 +318,13 @@ urlpatterns = [
     ########     PLANIFICACION       ########
     #########################################
     path('pla_listall/', login_required(views.PLANIFICACION_LISTALL), name='pla_listall'),
+    path('planificaciones/traslado-bodegas/', login_required(traslado_bodegas.registro), name='traslado_bodegas_registro'),
+    path('planificaciones/traslado-bodegas/<int:pk>/confirmar-llegada/', login_required(traslado_bodegas.confirmar_llegada), name='traslado_bodegas_confirmar_llegada'),
+    path('operacion-planta/traslado-bodegas/<int:pk>/', login_required(traslado_bodegas.operacion), name='traslado_bodegas_operacion'),
+    path('operacion-planta/traslado-bodegas/<int:pk>/comentario/', login_required(traslado_bodegas.guardar_comentario), name='traslado_bodegas_guardar_comentario'),
+    path('operacion-planta/traslado-bodegas/<int:pk>/completar/', login_required(traslado_bodegas.completar_paso), name='traslado_bodegas_completar_paso'),
+    path('operacion-planta/traslado-bodegas/<int:pk>/documentos/', login_required(traslado_bodegas.subir_documento), name='traslado_bodegas_subir_documento'),
+    path('operacion-planta/traslado-bodegas/documentos/<int:documento_id>/', login_required(traslado_bodegas.descargar_documento), name='traslado_bodegas_documento'),
     path('planificaciones/recepcion/transferencia/', login_required(views.PLANIFICACION_RECEPCION_TRANSFERENCIA), name='planificacion_recepcion_transferencia'),
     path('planificaciones/recepcion/new-jersey/p2/', login_required(views.PLANIFICACION_NEW_JERSEY_P2), name='planificacion_new_jersey_p2'),
     path('planificaciones/recepcion/new-jersey/p2/<int:proceso_id>/activar/', login_required(views.PLANIFICACION_ACTIVAR_NEW_JERSEY_P2), name='planificacion_activar_new_jersey_p2'),
@@ -349,6 +366,7 @@ urlpatterns = [
     path('cit_addvarios/', login_required(views.CITACION_ADDVARIOS), name='cit_addvarios'),
     path('ajax_validar_citaciones/', login_required(views.ajax_validar_citaciones), name='ajax_validar_citaciones'),
     path('cit_listone/<int:pk>', login_required(views.CITACION_LISTONE), name='cit_listone'),
+    path('citaciones/<int:pk>/archivo-forzado/', login_required(ARCHIVAR_CITACION_FORZADA), name='archivar_citacion_forzada'),
     path('operacion-planta/<int:pk>/', login_required(views.OPERACION_PLANTA_CITACION), name='operacion_planta_citacion'),
     path('operacion-planta/<int:pk>/guardar-paso/', login_required(views.OPERACION_PLANTA_GUARDAR_PASO), name='operacion_planta_guardar_paso'),
     path('operacion-planta/<int:pk>/new-jersey-p2/accion/', login_required(views.OPERACION_PLANTA_ACCION_NEW_JERSEY_P2), name='operacion_planta_accion_new_jersey_p2'),
@@ -358,6 +376,8 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/despacho-terramar/ciclo-carga/documento/', login_required(views.ajax_operacion_planta_ciclo_carga_terramar_documento), name='ajax_operacion_planta_ciclo_carga_terramar_documento'),
     path('operacion-planta/<int:pk>/despacho-terramar/ciclo-carga/documento/<str:codigo>/', login_required(views.ajax_operacion_planta_ciclo_carga_terramar_documento_ver), name='ajax_operacion_planta_ciclo_carga_terramar_documento_ver'),
     path('operacion-planta/<int:pk>/despacho-terramar/ciclo-carga/completar/', login_required(views.ajax_operacion_planta_ciclo_carga_terramar_completar), name='ajax_operacion_planta_ciclo_carga_terramar_completar'),
+    path('operacion-planta/<int:pk>/despacho-terramar/relleno/salida-bodega-externa/', login_required(views.ajax_operacion_planta_relleno_salida_bodega_externa), name='ajax_operacion_planta_relleno_salida_bodega_externa'),
+    path('operacion-planta/<int:pk>/despacho-terramar/relleno/retorno-planta/', login_required(views.ajax_operacion_planta_relleno_retorno_planta), name='ajax_operacion_planta_relleno_retorno_planta'),
     path('operacion-planta/<int:pk>/despacho-terramar/documentacion/encarpe/', login_required(views.ajax_operacion_planta_documentacion_despacho_terramar_encarpe), name='ajax_operacion_planta_documentacion_despacho_terramar_encarpe'),
     path('operacion-planta/<int:pk>/despacho-terramar/documentacion/guia/', login_required(views.ajax_operacion_planta_documentacion_despacho_terramar_guia), name='ajax_operacion_planta_documentacion_despacho_terramar_guia'),
     path('operacion-planta/<int:pk>/despacho-terramar/documentacion/guia/ver/', login_required(views.ajax_operacion_planta_documentacion_despacho_terramar_guia_ver), name='ajax_operacion_planta_documentacion_despacho_terramar_guia_ver'),
@@ -395,6 +415,7 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/new-jersey-p3/transferencia-sap-preview/', login_required(views.ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3), name='ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3'),
     path('operacion-planta/<int:pk>/new-jersey-p3/transferencia-sap-crear/', login_required(views.ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3), name='ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3'),
     path('operacion-planta/<int:pk>/recepcion-servicio/conforme/', login_required(views.OPERACION_PLANTA_RECEPCION_SERVICIO_CONFORME), name='operacion_planta_recepcion_servicio_conforme'),
+    path('operacion-planta/<int:pk>/despacho-servicio/documento/', login_required(views.OPERACION_PLANTA_DESPACHO_SERVICIO_DOCUMENTO), name='operacion_planta_despacho_servicio_documento'),
     path('operacion-planta/<int:pk>/autorizar-salida/', login_required(views.ajax_operacion_planta_autorizar_salida), name='ajax_operacion_planta_autorizar_salida'),
     path('operacion-planta/<int:pk>/terramar/validar-documentacion/', login_required(views.ajax_operacion_planta_validar_documentacion_terramar), name='ajax_operacion_planta_validar_documentacion_terramar'),
     path('operacion-planta/<int:pk>/terramar/timbrar-documentos/', login_required(views.ajax_operacion_planta_timbrar_documentos_terramar), name='ajax_operacion_planta_timbrar_documentos_terramar'),
@@ -402,6 +423,9 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/terramar/descargar-documentos/', login_required(views.descargar_documentos_timbrados_terramar), name='descargar_documentos_timbrados_terramar'),
     path('operacion-planta/<int:pk>/terramar/documento/<str:documento_key>/', login_required(views.ajax_operacion_planta_documento_terramar), name='ajax_operacion_planta_documento_terramar'),
     path('ajax/operacion-planta/ticket-pesaje/', login_required(views.ajax_operacion_planta_obtener_ticket_pesaje), name='ajax_operacion_planta_obtener_ticket_pesaje'),
+    path('ajax/operacion-planta/ticket-mop/', login_required(views.ajax_operacion_planta_obtener_ticket_mop), name='ajax_operacion_planta_obtener_ticket_mop'),
+    path('ajax/operacion-planta/ticket-pesaje/reemplazar-entrada/', login_required(views.ajax_operacion_planta_reemplazar_ticket_entrada), name='ajax_operacion_planta_reemplazar_ticket_entrada'),
+    path('ajax/operacion-planta/ticket-pesaje/reemplazar-salida/', login_required(views.ajax_operacion_planta_reemplazar_ticket_salida), name='ajax_operacion_planta_reemplazar_ticket_salida'),
     path('ajax/operacion-planta/ticket-pesaje/descargar/', login_required(views.ajax_operacion_planta_descargar_ticket_pesaje), name='ajax_operacion_planta_descargar_ticket_pesaje'),
     path('ajax/operacion-planta/documento-calidad/descargar/', login_required(views.ajax_operacion_planta_descargar_documento_calidad), name='ajax_operacion_planta_descargar_documento_calidad'),
     path('seguimiento-operacional/', login_required(views.SEGUIMIENTO_OPERACIONAL), name='seguimiento_operacional'),
@@ -466,6 +490,7 @@ urlpatterns = [
     path('proformas/terramar/<int:pk>/borrador.pdf', views.PROFORMA_TERRAMAR_BORRADOR_PDF, name='proforma_terramar_borrador_pdf'),
     path('proformas/terramar/<int:pk>/aprobar/', views.PROFORMA_TERRAMAR_APROBAR_BORRADOR, name='proforma_terramar_aprobar_borrador'),
     path('proformas/terramar/<int:pk>/borrar-carpeta/', views.PROFORMA_TERRAMAR_BORRAR_CARPETA, name='proforma_terramar_borrar_carpeta'),
+    path('proformas/terramar/<int:pk>/citaciones/<int:citacion_id>/descartar/', views.PROFORMA_TERRAMAR_DESCARTAR_CITACION, name='proforma_terramar_descartar_citacion'),
     path('proformas/terramar/<int:pk>/citaciones/<int:citacion_id>/extras/agregar/', views.PROFORMA_TERRAMAR_EXTRA_AGREGAR, name='proforma_terramar_extra_agregar'),
     path('proformas/terramar/<int:pk>/citaciones/<int:citacion_id>/extras/<int:extra_id>/editar/', views.PROFORMA_TERRAMAR_EXTRA_EDITAR, name='proforma_terramar_extra_editar'),
     path('proformas/terramar/<int:pk>/citaciones/<int:citacion_id>/extras/<int:extra_id>/eliminar/', views.PROFORMA_TERRAMAR_EXTRA_ELIMINAR, name='proforma_terramar_extra_eliminar'),

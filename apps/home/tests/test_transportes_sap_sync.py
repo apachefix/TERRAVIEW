@@ -8,7 +8,15 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from apps.home import sap_di_api
-from apps.home.models import EMPRESA, SOCIONEGOCIO, USERS_EMPRESA
+from apps.home.models import (
+    EMPRESA,
+    PERFIL,
+    PERFIL_USUARIO,
+    PERMISO,
+    SOCIONEGOCIO,
+    USERS_EMPRESA,
+    VISTA,
+)
 from apps.home.services import transportes_sap
 
 
@@ -95,6 +103,31 @@ class TransportesSapSyncTests(TestCase):
             'Transportes SBH',
         )
 
+    def test_caveli_se_crea_en_empresa_1_con_mapeo_y_normalizacion(self):
+        resultado = self.sincronizar({
+            'TESTTERRACHILE': [self.fila_sap(
+                CardCode='P78583340',
+                CardName='SOC. DE TRANSPORTES CAVELI LTDA',
+                LicTradNum='78583340-6',
+                Address='RUTA Q50 KM 5.1 CABRERO',
+                Phone1='?',
+                E_Mail='tcaveli@hotmail.cl',
+            )],
+        }, empresas=(1,))[0]
+
+        socio = SOCIONEGOCIO.objects.get(
+            EP_NID_id=1,
+            SN_CCODIGO_SAP='P78583340',
+        )
+        self.assertEqual(resultado['creados'], 1)
+        self.assertEqual(socio.SN_CRAZONSOCIAL, 'SOC. DE TRANSPORTES CAVELI LTDA')
+        self.assertEqual(socio.SN_CRUT, '78583340-6')
+        self.assertEqual(socio.SN_CDIRECCION, 'RUTA Q50 KM 5.1 CABRERO')
+        self.assertIsNone(socio.SN_CTELEFONO)
+        self.assertEqual(socio.SN_CEMAIL, 'tcaveli@hotmail.cl')
+        self.assertEqual(socio.SN_CTIPO, 'S')
+        self.assertTrue(socio.SN_BHABILITADO)
+
     def test_filas_que_no_cumplen_regla_no_se_crean(self):
         for campo, valor in (
             ('EsTransporte', 'No'),
@@ -113,7 +146,10 @@ class TransportesSapSyncTests(TestCase):
     def test_es_idempotente_y_actualiza_solo_registro_de_su_empresa(self):
         filas = {'TESTTERRACHILE': [self.fila_sap()]}
         self.sincronizar(filas, empresas=(1,))
-        self.sincronizar(filas, empresas=(1,))
+        segunda = self.sincronizar(filas, empresas=(1,))[0]
+        self.assertEqual(segunda['creados'], 0)
+        self.assertEqual(segunda['actualizados'], 0)
+        self.assertEqual(segunda['sin_cambios'], 1)
         self.assertEqual(
             SOCIONEGOCIO.objects.filter(EP_NID_id=1, SN_CCODIGO_SAP='P77665886').count(),
             1,
@@ -128,6 +164,28 @@ class TransportesSapSyncTests(TestCase):
         self.assertEqual(socio.SN_CRAZONSOCIAL, 'Transportes Actualizados SpA')
         self.assertEqual(socio.SN_CTELEFONO, '+56 2 2222 2222')
 
+    def test_actualizacion_no_modifica_campos_fuera_del_maestro_permitido(self):
+        socio = SOCIONEGOCIO.objects.create(
+            EP_NID=self.terramar,
+            SN_CCODIGO_SAP='P77665886',
+            SN_CRAZONSOCIAL='Nombre anterior',
+            SN_CRUT='1-9',
+            SN_CCONTACTO='Contacto local protegido',
+            SN_CTIPO='C',
+            SN_BHABILITADO=False,
+        )
+
+        resultado = self.sincronizar(
+            {'TESTTERRACHILE': [self.fila_sap()]}, empresas=(1,),
+        )[0]
+
+        socio.refresh_from_db()
+        self.assertEqual(resultado['actualizados'], 1)
+        self.assertEqual(socio.SN_CRAZONSOCIAL, 'Transportes Prueba Limitada')
+        self.assertEqual(socio.SN_CCONTACTO, 'Contacto local protegido')
+        self.assertEqual(socio.SN_CTIPO, 'C')
+        self.assertTrue(socio.SN_BHABILITADO)
+
     def test_dry_run_no_escribe_postgresql(self):
         resultado = self.sincronizar(
             {'SBO_TST_SBH_USD': [self.fila_sap()]}, empresas=(2,), dry_run=True
@@ -135,6 +193,56 @@ class TransportesSapSyncTests(TestCase):
 
         self.assertEqual(resultado['creados'], 1)
         self.assertFalse(SOCIONEGOCIO.objects.filter(EP_NID_id=2).exists())
+
+    def test_error_sap_no_modifica_datos_locales(self):
+        socio = SOCIONEGOCIO.objects.create(
+            EP_NID=self.terramar,
+            SN_CCODIGO_SAP='P77665886',
+            SN_CRAZONSOCIAL='Nombre sin cambios',
+            SN_CRUT='1-9',
+            SN_CTIPO='S',
+            SN_BHABILITADO=True,
+        )
+        with patch(
+            'apps.home.services.transportes_sap.get_sap_company_db',
+            return_value='TESTTERRACHILE',
+        ), patch(
+            'apps.home.services.transportes_sap.consultar_transportistas_sap',
+            side_effect=sap_di_api.SapDiApiError('SAP no disponible'),
+        ):
+            with self.assertRaises(sap_di_api.SapDiApiError):
+                transportes_sap.sincronizar_transportes_empresa(1)
+
+        socio.refresh_from_db()
+        self.assertEqual(socio.SN_CRAZONSOCIAL, 'Nombre sin cambios')
+
+    def test_error_critico_revierte_toda_la_empresa(self):
+        filas = [
+            self.fila_sap(CardCode='P-UNO', LicTradNum='1-9'),
+            self.fila_sap(CardCode='P-DOS', LicTradNum='2-7'),
+        ]
+        crear_original = SOCIONEGOCIO.objects.create
+
+        def crear_con_falla(**datos):
+            if datos['SN_CCODIGO_SAP'] == 'P-DOS':
+                raise RuntimeError('falla critica simulada')
+            return crear_original(**datos)
+
+        with patch(
+            'apps.home.services.transportes_sap.get_sap_company_db',
+            return_value='TESTTERRACHILE',
+        ), patch(
+            'apps.home.services.transportes_sap.consultar_transportistas_sap',
+            return_value=filas,
+        ), patch.object(
+            SOCIONEGOCIO.objects,
+            'create',
+            side_effect=crear_con_falla,
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'falla critica simulada'):
+                transportes_sap.sincronizar_transportes_empresa(1)
+
+        self.assertFalse(SOCIONEGOCIO.objects.filter(EP_NID_id=1).exists())
 
     def test_proveedor_listall_mantiene_aislamiento_por_empresa(self):
         SOCIONEGOCIO.objects.create(
@@ -163,6 +271,89 @@ class TransportesSapSyncTests(TestCase):
             list(sbh.context['object_list'].values_list('EP_NID_id', flat=True)),
             [2],
         )
+        self.assertContains(terramar, 'Actualizar transportes desde SAP')
+
+    def _usuario_con_perfil(self, username, codigo):
+        usuario = get_user_model().objects.create_user(username=username, password='test-pass')
+        perfil = PERFIL.objects.create(
+            US_NID=usuario,
+            PR_CCODIGO=codigo,
+            PR_CNOMBRE=codigo,
+            PR_BHABILITADO=True,
+        )
+        PERFIL_USUARIO.objects.create(
+            US_NID=usuario,
+            PR_NID=perfil,
+            PE_BHABILITADO=True,
+        )
+        return usuario, perfil
+
+    def _dar_acceso_listado(self, usuario, perfil):
+        vista = VISTA.objects.create(
+            US_NID=usuario,
+            VI_CCODIGO='pro_listall',
+            VI_CNOMBRE='pro_listall',
+            VI_BHABILITADO=True,
+        )
+        PERMISO.objects.create(
+            US_NID=usuario,
+            PR_NID=perfil,
+            VI_NID=vista,
+            PE_BHABILITADO=True,
+        )
+
+    @patch('apps.home.views.sincronizar_transportes_empresa')
+    def test_control_flota_ve_boton_y_sincroniza_solo_su_empresa(self, sincronizar_mock):
+        usuario, _ = self._usuario_con_perfil('control_flota_sync', 'CONTROL_FLOTA')
+        USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.terramar)
+        sincronizar_mock.return_value = {
+            'empresa_id': 1,
+            'encontrados': 1,
+            'creados': 1,
+            'actualizados': 0,
+            'sin_cambios': 0,
+            'ignorados': 0,
+            'errores': 0,
+        }
+        self.client.force_login(usuario)
+
+        listado = self.client.get(reverse('pro_listall'), {'_empresa_id': 1})
+        ejecucion = self.client.post(f'{reverse("pro_sincronizar_sap")}?_empresa_id=1')
+
+        self.assertEqual(listado.status_code, 200)
+        self.assertContains(listado, 'Actualizar transportes desde SAP')
+        self.assertEqual(ejecucion.status_code, 302)
+        sincronizar_mock.assert_called_once_with(1)
+
+    @patch('apps.home.views.sincronizar_transportes_empresa')
+    def test_control_flota_no_puede_manipular_empresa(self, sincronizar_mock):
+        usuario, _ = self._usuario_con_perfil('control_flota_empresa', 'CONTROL_FLOTA')
+        USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.terramar)
+        self.client.force_login(usuario)
+
+        respuesta = self.client.post(
+            f'{reverse("pro_sincronizar_sap")}?_empresa_id={self.sbh.pk}',
+        )
+
+        self.assertEqual(respuesta.status_code, 404)
+        sincronizar_mock.assert_not_called()
+
+    @patch('apps.home.views.sincronizar_transportes_empresa')
+    def test_usuario_sin_control_flota_no_ve_boton_y_endpoint_responde_403(
+        self, sincronizar_mock,
+    ):
+        usuario, perfil = self._usuario_con_perfil('lector_transportes', 'LECTOR_PROVEEDOR')
+        self._dar_acceso_listado(usuario, perfil)
+        USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.terramar)
+        self.client.force_login(usuario)
+
+        listado = self.client.get(reverse('pro_listall'), {'_empresa_id': 1})
+        ejecucion = self.client.post(f'{reverse("pro_sincronizar_sap")}?_empresa_id=1')
+
+        self.assertEqual(listado.status_code, 200)
+        self.assertNotContains(listado, 'Actualizar transportes desde SAP')
+        self.assertEqual(ejecucion.status_code, 403)
+        sincronizar_mock.assert_not_called()
 
     @patch('apps.home.management.commands.sincronizar_transportes_sap.sincronizar_transportes_sap')
     def test_comando_exige_ejecucion_explicita_y_soporta_dry_run(self, sincronizar_mock):

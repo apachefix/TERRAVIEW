@@ -1,0 +1,67 @@
+{% if transferencia_sbh_v2 %}
+<div class="card mb-3 transferencia-sbh-sap" id="transferencia-sbh-sap">
+    <div class="card-header"><h5>Transferencia SBH — trazabilidad SAP</h5></div>
+    <div class="card-body">
+        {% csrf_token %}
+        <p>Guía {{ transferencia_sbh_guia.folio }} · DocEntry {{ transferencia_sbh_guia.doc_entry }} ·
+            Origen documental {{ transferencia_sbh_guia.from_warehouse }} → {{ transferencia_sbh_guia.to_warehouse }}</p>
+        <p><strong>TK confirmado:</strong> {{ transferencia_sbh_tk|default:'Sin información' }} (solo lectura)</p>
+        <p><strong>Solicitud:</strong> {{ transferencia_sbh_solicitud.estado }}
+            {% if transferencia_sbh_solicitud.created %} · DocEntry {{ transferencia_sbh_solicitud.docentry }} · DocNum {{ transferencia_sbh_solicitud.docnum }}{% endif %}</p>
+        {% if transferencia_sbh_solicitud.message %}<p class="text-warning">{{ transferencia_sbh_solicitud.message }}</p>{% endif %}
+        {% if transferencia_sbh_puede_solicitud and not transferencia_sbh_solicitud.created %}
+            <p class="text-muted">Calidad solo se aprueba cuando SAP confirma la solicitud. Un resultado incierto requiere conciliación por TI.</p>
+            {% if transferencia_sbh_preview_enabled %}
+                <button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'solicitud' 'preview' %}">Previsualizar solicitud SAP</button>
+                {% if transferencia_sbh_solicitud.estado == 'RECHAZADO' and not transferencia_sbh_solicitud.blocked and not transferencia_sbh_solicitud.docentry %}
+                    <button type="button" class="btn btn-outline-primary btn-sm transferencia-sbh-accion" data-enviar="1" data-reenvio="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'solicitud' 'reenviar' %}">Reenviar solicitud a SAP</button>
+                {% endif %}
+            {% endif %}
+        {% endif %}
+        <div class="alert alert-info mt-3 d-none transferencia-sbh-mensaje" role="status" id="transferencia-sbh-mensaje"></div>
+        <pre class="mt-3 d-none transferencia-sbh-json" id="transferencia-sbh-json" style="max-height:380px;overflow:auto"></pre>
+    </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('.transferencia-sbh-accion').forEach(function (boton) {
+        boton.addEventListener('click', async function () {
+            if (boton.dataset.enviar && !window.confirm('¿Confirma enviar este documento a SAP?')) return;
+            boton.disabled = true;
+            const panel = boton.closest('.transferencia-sbh-sap');
+            const mensaje = panel.querySelector('.transferencia-sbh-mensaje');
+            const salida = panel.querySelector('.transferencia-sbh-json');
+            salida.textContent = '';
+            salida.classList.add('d-none');
+            try {
+                const token = document.querySelector('[name=csrfmiddlewaretoken]');
+                const response = await fetch(boton.dataset.url, {method:'POST', credentials:'same-origin',
+                    headers:{'X-CSRFToken': token ? token.value : ''},
+                    body:new URLSearchParams({_empresa_id:'2'})});
+                const data = await response.json();
+                const payload = data.preview && data.preview.payload;
+                const previewValido = response.ok && data.success && payload && typeof payload === 'object'
+                    && !Array.isArray(payload) && Object.keys(payload).length > 0;
+                const errores = data.preview && Array.isArray(data.preview.errors) ? data.preview.errors.join(' ') : '';
+                mensaje.textContent = data.message || (previewValido ? 'Previsualización generada.'
+                    : 'No fue posible construir la previsualización: ' + (errores || 'No se obtuvo un payload válido.'));
+                mensaje.classList.remove('d-none');
+                if (previewValido) {
+                    salida.textContent = JSON.stringify(payload, null, 2);
+                    salida.classList.remove('d-none');
+                }
+                if (data.success && boton.dataset.enviar) {
+                    if (boton.dataset.reenvio) window.alert(data.message || 'Solicitud SAP confirmada. Vuelva a aprobar Calidad para completar la etapa.');
+                    window.location.reload();
+                }
+            } catch (error) {
+                mensaje.textContent = boton.dataset.enviar
+                    ? 'No fue posible confirmar la respuesta. Contacte a TI antes de reintentar.'
+                    : 'No fue posible construir la previsualización. Contacte a TI.';
+                mensaje.classList.remove('d-none');
+            } finally { boton.disabled = false; }
+        });
+    });
+});
+</script>
+{% endif %}

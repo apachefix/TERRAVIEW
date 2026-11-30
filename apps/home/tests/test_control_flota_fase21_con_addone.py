@@ -97,7 +97,9 @@ class AltaConductorRealConAddoneTests(TestCase):
         self.assertContains(response, 'name="licencia_archivo"', html=False)
         self.assertContains(response, 'name="licencia_fecha_vencimiento"', html=False)
         self.assertContains(response, 'Patente con la que se presenta')
-        self.assertContains(response, '247362584')
+        self.assertContains(response, '19455116-5')
+        self.assertContains(response, 'Documento conductor:')
+        self.assertNotContains(response, 'RUT inv\\u00e1lido. Revise el n\\u00famero ingresado.')
         self.assertContains(response, self.transporte.SN_CRAZONSOCIAL)
         self.assertNotContains(response, self.transporte_sbh.SN_CRAZONSOCIAL)
         self.assertNotContains(response, 'Período de extras')
@@ -111,7 +113,7 @@ class AltaConductorRealConAddoneTests(TestCase):
             response = self.client.post('/con_addone/', self._datos())
         self.assertEqual(response.status_code, 302)
         conductor = CONDUCTOR.objects.get(CON_CNOMBRE='Juan')
-        self.assertEqual(conductor.CON_CRUT, '24736258-4')
+        self.assertEqual(conductor.CON_CRUT, '247362584')
         self.assertEqual(conductor.CON_CTELEFONO, '9239899118')
         self.assertEqual(conductor.CON_CCODIGO_PAIS_TELEFONO, '+56')
         self.assertEqual(conductor.SN_NID, self.transporte)
@@ -129,7 +131,7 @@ class AltaConductorRealConAddoneTests(TestCase):
     def test_control_flota_puede_guardar_licencia_vencida(self):
         self._activar(self.control)
         datos = self._datos(
-            CON_CNOMBRE='Flota', CON_CRUT='', patente_informada='',
+            CON_CNOMBRE='Flota', CON_CRUT='19455116-5', patente_informada='',
             licencia_fecha_vencimiento=(date.today() - timedelta(days=1)).isoformat(),
         )
         with TemporaryDirectory() as carpeta, patch(
@@ -154,7 +156,7 @@ class AltaConductorRealConAddoneTests(TestCase):
         response = self.client.post('/con_addone/', sin_vencimiento)
         self.assertContains(response, 'Debe ingresar la fecha de vencimiento de la licencia.')
 
-        invalido = self._datos(CON_CNOMBRE='RutInvalido', CON_CRUT='247362585')
+        invalido = self._datos(CON_CNOMBRE='RutInvalido', CON_CRUT='11111-1')
         response = self.client.post('/con_addone/', invalido)
-        self.assertContains(response, 'RUT inválido. Revise el número ingresado.')
+        self.assertContains(response, 'Documento del conductor no permitido.')
         self.assertFalse(CONDUCTOR.objects.exists())

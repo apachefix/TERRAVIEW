@@ -214,6 +214,61 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         self.assertEqual(line["U_SUI"], "SUI-1")
         self.assertEqual(line["U_HCO_BOOKING"], "BOOK-1")
 
+    def test_importacion_sin_di_permite_preview_y_omite_udf(self):
+        self.detail.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        result, _ = self.build()
+        self.assertTrue(result["ready_for_post"], result["errors"])
+        self.assertEqual(result["errors"], [])
+        self.assertNotIn("U_DI", result["payload"]["DocumentLines"][0])
+        self.client.login.assert_called_once()
+        self.client.post_purchase_delivery_note.assert_not_called()
+
+    def test_importacion_con_di_real_la_envia_y_nacional_sin_di_la_omite(self):
+        self.detail.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        self.ingreso["documentos"]["di"] = "3600099744"
+        importacion, _ = self.build()
+        self.assertTrue(importacion["ready_for_post"], importacion["errors"])
+        self.assertEqual(importacion["payload"]["DocumentLines"][0]["U_DI"], "3600099744")
+        self.detail.CDO_CTIPO_RECEPCION = "NACIONAL"
+        self.ingreso["documentos"]["di"] = ""
+        nacional, _ = self.build()
+        self.assertTrue(nacional["ready_for_post"], nacional["errors"])
+        self.assertNotIn("U_DI", nacional["payload"]["DocumentLines"][0])
+
+    def test_di_ficticia_no_se_envia(self):
+        self.detail.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        for di in ("-", "None", "Sin información", "", None):
+            with self.subTest(di=di):
+                self.ingreso["documentos"]["di"] = di
+                result, _ = self.build()
+                self.assertTrue(result["ready_for_post"], result["errors"])
+                self.assertNotIn("U_DI", result["payload"]["DocumentLines"][0])
+                self.assertEqual(result["source_data"]["datos_ingreso_mercaderia"]["documentos"]["di"], "")
+        self.client.post_purchase_delivery_note.assert_not_called()
+
+    def test_caso_38858_equivalente_sin_di_con_baseline_unico(self):
+        self.citacion.pk = 38858
+        self.detail.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        self.detail.CDO_CDOCENTRY = "6618"
+        self.detail.CDO_CCODIGO_SAP = "800099"
+        self.detail.CDO_CBL_CONTENEDOR = "CSGU2311759"
+        self.operation.ONJ_CBASE_ENTRY = "6618"
+        self.operation.ONJ_CBASE_LINE = "1"
+        self.operation.ONJ_CITEM_CODE = "800099"
+        self.lote = {"batch_number": "LOTE-PT-800099-766-01", "item_code": "800099", "correlativo": 766, "tipo_lote": "PT", "sufijo": "01"}
+        self.order["DocEntry"] = 6618
+        self.order["DocumentLines"] = [
+            {"LineNum": 0, "ItemCode": "800099", "UoMCode": "MT", "LineStatus": "bost_Open"},
+            {"LineNum": 1, "ItemCode": "800099", "UoMCode": "MT", "LineStatus": "bost_Open"},
+        ]
+        self.ingreso["documentos"]["di"] = ""
+        result, _ = self.build()
+        self.assertTrue(result["ready_for_post"], result["errors"])
+        line = result["payload"]["DocumentLines"][0]
+        self.assertEqual((line["BaseEntry"], line["BaseLine"], line["ItemCode"]), (6618, 1, "800099"))
+        self.assertNotIn("U_DI", line)
+        self.client.post_purchase_delivery_note.assert_not_called()
+
     def test_fecha_documental_invalida_bloquea_preview(self):
         self.ingreso["fechas_invalidas"] = {"fecha_produccion": "31022026"}
         result, _ = self.build()
@@ -245,6 +300,20 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         result, _ = self.build()
         self.assertFalse(result["ready_for_post"])
         self.assertIn("linea SAP unica", " ".join(result["errors"]))
+
+    def test_base_line_uno_selecciona_linea_exacta_entre_items_iguales(self):
+        self.operation.ONJ_CBASE_LINE = "1"
+        self.order["DocumentLines"].insert(0, {
+            "LineNum": 0, "ItemCode": "950105", "UoMCode": "MT",
+            "LineStatus": "bost_Open", "RemainingOpenQuantity": 19.28,
+        })
+        result, _ = self.build()
+        self.assertTrue(result["ready_for_post"], result["errors"])
+        self.assertEqual(result["selected_line"]["BaseEntry"], 6880)
+        self.assertEqual(result["selected_line"]["BaseLine"], 1)
+        self.assertEqual(result["selected_line"]["ItemCode"], "950105")
+        self.assertEqual(result["payload"]["DocumentLines"][0]["BaseLine"], 1)
+        self.client.post_purchase_delivery_note.assert_not_called()
 
     def test_base_line_cero_se_respeta_aunque_haya_otro_item_igual(self):
         self.operation.ONJ_CBASE_LINE = "0"
@@ -342,7 +411,7 @@ class NewJerseyP1SenderTests(SimpleTestCase):
         build.assert_called_once_with(cit)
         client.post_purchase_delivery_note.assert_called_once_with(payload)
         self.assertEqual(save_log.call_count, 1)
-        locked.return_value.get.assert_called_with(pk=38731)
+        locked.return_value.get.assert_called_with(pk=38731, CI_BARCHIVADO=False)
 
     def test_sender_rechaza_preview_invalido_sin_post(self):
         cit = citation("RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD")
@@ -358,6 +427,29 @@ class NewJerseyP1SenderTests(SimpleTestCase):
             )
         self.assertFalse(result["success"])
         client.assert_not_called()
+
+    def test_sender_puede_intentar_post_sin_di_con_cliente_simulado(self):
+        cit = citation()
+        payload = {"DocumentLines": [{"BaseEntry": 6618, "BaseLine": 1, "ItemCode": "800099"}]}
+        client = MagicMock()
+        client.post_purchase_delivery_note.return_value = {
+            "status_code": 201, "data": {"DocEntry": 9001},
+        }
+        with patch.object(nj.transaction, "atomic"), \
+             patch.object(nj.CITACION.objects, "select_for_update"), \
+             patch.object(nj, "get_purchase_delivery_note_new_jersey_p1_status",
+                          side_effect=[{"sent": False}, {"sent": True}]), \
+             patch.object(nj, "build_purchase_delivery_note_new_jersey_p1",
+                          return_value={"ready_for_post": True, "payload": payload, "errors": []}), \
+             patch.object(nj, "load_config", return_value=SimpleNamespace()), \
+             patch.object(nj, "SapServiceLayerClient", return_value=client), \
+             patch.object(nj, "_guardar_log"):
+            result = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(
+                cit, SimpleNamespace(username="test")
+            )
+        self.assertTrue(result["success"])
+        client.post_purchase_delivery_note.assert_called_once_with(payload)
+        self.assertNotIn("U_DI", payload["DocumentLines"][0])
 
 
 class NewJerseyP1ModalContractTests(SimpleTestCase):
@@ -380,6 +472,19 @@ class NewJerseyP1ModalContractTests(SimpleTestCase):
         self.assertIn("loteSapNewJersey.batch_number || ''", template)
         self.assertIn("generar-lote-sap-new-jersey/", template)
         self.assertIn("estanqueCamionEsRecepcionNewJerseyP1 ? !!response.estanque_guardado_operacional", template)
+
+    def test_modal_importacion_ofrece_edicion_di_sin_post_sap(self):
+        template = (
+            Path(views.__file__).resolve().parents[1] / "templates" / "home"
+            / "PLANIFICACION" / "pla_listone.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('id="nj_p1_di_section"', template)
+        self.assertIn('id="nj_p1_di"', template)
+        self.assertIn("accion: 'guardar_di_new_jersey_p1'", template)
+        self.assertIn("response.di_new_jersey_importacion", template)
+        self.assertIn("Opcional. Si dispone de una DI real", template)
+        self.assertNotIn("DI requerida", template)
+        self.assertNotIn("respuesta.di_new_jersey_importacion && !normalizarTexto(respuesta.di_ingreso_sap)", template)
 
     def test_backend_no_acepta_peso_del_post_y_preview_respeta_flag(self):
         source = Path(views.__file__).read_text(encoding="utf-8")
@@ -503,6 +608,32 @@ class NewJerseyP1EndpointTests(TestCase):
                 )
             self.assertEqual(disabled.status_code, 404)
 
+    def test_preview_importacion_sin_di_usa_builder_real_y_no_envia(self):
+        self.detalle.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        self.detalle.save(update_fields=["CDO_CTIPO_RECEPCION"])
+        client = MagicMock()
+        client.get_json.side_effect = lambda path, *_: (
+            {"DocEntry": 6880, "CardCode": "P77424780", "DocumentLines": [
+                {"LineNum": 1, "ItemCode": "950105", "UoMCode": "MT",
+                 "LineStatus": "bost_Open", "RemainingOpenQuantity": 24},
+            ]} if path.startswith("PurchaseOrders(") else {"ManageBatchNumbers": "tNO"}
+        )
+        with patch.object(views, "Verificar_empresa", return_value=2), \
+             patch.object(nj, "load_config", return_value=SimpleNamespace(company_db="MOCK")), \
+             patch.object(nj.technical, "obtener_fecha_sistema_sap", return_value="2026-10-27"), \
+             patch.object(nj, "SapServiceLayerClient", return_value=client), \
+             patch.object(views, "send_purchase_delivery_note_new_jersey_p1_to_sap") as sender, \
+             override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True):
+            response = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(data={"preview_sap": "1"}), self.citacion.pk
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        data = json.loads(response.content)
+        self.assertTrue(data["preview"]["ready_for_post"])
+        self.assertNotIn("U_DI", data["preview"]["payload"]["DocumentLines"][0])
+        client.post_purchase_delivery_note.assert_not_called()
+        sender.assert_not_called()
+
     def test_preview_sin_lote_devuelve_error_y_no_envia(self):
         mensaje = "Debe generar el lote SAP antes de previsualizar el ingreso."
         preview = {"ready_for_post": False, "errors": [mensaje], "payload": {}}
@@ -532,6 +663,70 @@ class NewJerseyP1EndpointTests(TestCase):
         self.assertEqual(data["peso_informado_guia"], "24000")
         self.assertEqual(data["peso_unidad"], "kg")
         self.assertTrue(data["peso_capturado_en_revision"])
+
+    def test_di_importacion_se_guarda_solo_en_detalle_con_auditoria(self):
+        self.detalle.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        self.detalle.save(update_fields=["CDO_CTIPO_RECEPCION"])
+        with patch.object(views, "Verificar_empresa", return_value=2), \
+             patch.object(views, "send_purchase_delivery_note_new_jersey_p1_to_sap") as sender:
+            response = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(data={"accion": "guardar_di_new_jersey_p1", "di": "3600099744"}),
+                self.citacion.pk,
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.detalle.refresh_from_db()
+        self.assertEqual(self.detalle.CDO_CDI, "3600099744")
+        self.assertEqual(
+            nj.technical.resolver_datos_ingreso_mercaderia_sbh(
+                self.citacion, self.detalle,
+            )["documentos"]["di"],
+            "3600099744",
+        )
+        self.assertTrue(views.SYSLOGGER.objects.filter(
+            LOG_COPERACION="NJ_P1_DI_ACTUALIZADO", LOG_CADD1=str(self.citacion.pk),
+        ).exists())
+        sender.assert_not_called()
+        with patch.object(views, "Verificar_empresa", return_value=2):
+            modal = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(method="get"), self.citacion.pk,
+            )
+        data = json.loads(modal.content)
+        self.assertTrue(data["di_new_jersey_importacion"])
+        self.assertEqual(data["di_ingreso_sap"], "3600099744")
+
+    def test_di_vacia_o_ficticia_se_acepta_como_opcional_sin_persistir_placeholder(self):
+        self.detalle.CDO_CTIPO_RECEPCION = "IMPORTACION"
+        self.detalle.save(update_fields=["CDO_CTIPO_RECEPCION"])
+        for di in ("", "-", "Sin información", "None"):
+            with self.subTest(di=di), patch.object(views, "Verificar_empresa", return_value=2):
+                response = views.PLANIFICACION_CITACION_ESTANQUE(
+                    self.request(data={"accion": "guardar_di_new_jersey_p1", "di": di}),
+                    self.citacion.pk,
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content)["di"], "")
+        self.detalle.refresh_from_db()
+        self.assertFalse(self.detalle.CDO_CDI)
+
+    def test_edicion_di_no_se_habilita_en_nacional_ni_otro_flujo(self):
+        self.detalle.CDO_CTIPO_RECEPCION = "NACIONAL"
+        self.detalle.save(update_fields=["CDO_CTIPO_RECEPCION"])
+        with patch.object(views, "Verificar_empresa", return_value=2):
+            nacional = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(data={"accion": "guardar_di_new_jersey_p1", "di": "DI-REAL"}),
+                self.citacion.pk,
+            )
+        self.assertEqual(nacional.status_code, 409)
+        self.secuencia.SE_CCODIGO = "RECEPCION_ESTANQUE_SBH"
+        self.secuencia.save(update_fields=["SE_CCODIGO"])
+        with patch.object(views, "Verificar_empresa", return_value=2):
+            otro_flujo = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(data={"accion": "guardar_di_new_jersey_p1", "di": "DI-REAL"}),
+                self.citacion.pk,
+            )
+        self.assertEqual(otro_flujo.status_code, 404)
+        self.detalle.refresh_from_db()
+        self.assertFalse(self.detalle.CDO_CDI)
 
     @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False)
     def test_get_oculta_preview_con_flag_desactivada(self):
@@ -693,17 +888,30 @@ class NewJerseyP1EndpointTests(TestCase):
         )
         sap.assert_not_called()
 
-    def test_generar_lote_exige_estanque_guardado(self):
+    def test_generar_lote_exige_estanque_persistido_valido(self):
+        self.detalle.CDO_CESTANQUE_DESTINO = ''
+        self.detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
         with patch.object(views, "Verificar_empresa", return_value=2), \
              patch.object(views, "obtener_dato_estanque_operacional",
                           return_value=None), \
-             patch.object(nj, "generar_lote_sap_new_jersey_p1") as generar:
+             patch.object(views, "generar_y_guardar_lote_sap_new_jersey_p1") as generar:
             response = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(
                 self.request(data={}), self.citacion.pk
             )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("guardar el estanque", json.loads(response.content)["message"])
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("estanque persistido válido", json.loads(response.content)["message"])
         generar.assert_not_called()
+
+    def test_generar_lote_acepta_destino_heredado_sin_guardado_redundante(self):
+        lote = {'batch_number': 'TEST-1', 'item_code': '800099', 'correlativo': 1, 'sufijo': 'A'}
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'obtener_dato_estanque_operacional', return_value=None), \
+             patch.object(views, 'generar_y_guardar_lote_sap_new_jersey_p1', return_value=lote) as generar:
+            response = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(
+                self.request(data={}), self.citacion.pk,
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        generar.assert_called_once()
 
     def test_preview_y_envio_usan_mismo_lote_persistido_sin_regenerar(self):
         client = MagicMock()

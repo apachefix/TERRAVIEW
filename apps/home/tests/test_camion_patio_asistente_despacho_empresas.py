@@ -24,7 +24,7 @@ class AsociacionDirectaAsistenteDespachoEmpresasTests(SimpleTestCase):
             is_active=True,
         )
 
-    def _ejecutar(self, empresa_id, tipo_citacion=views.CIT_DESPACHO):
+    def _ejecutar(self, empresa_id, tipo_citacion=views.CIT_DESPACHO, rut='12345678-5', secuencia_codigo=''):
         solicitudes = MagicMock()
         solicitudes.filter.return_value.exists.return_value = False
         camion = SimpleNamespace(
@@ -35,11 +35,15 @@ class AsociacionDirectaAsistenteDespachoEmpresasTests(SimpleTestCase):
             CI_NID_id=None,
             CPA_CESTADO=views.CAMION_PATIO.ESTADO_PENDIENTE_ASOCIACION,
             CPA_CPATENTE='GBWG47',
+            CPA_CRUT_CONDUCTOR=rut,
+            CPA_CCODIGO_PAIS_TELEFONO='+56',
             solicitudes_no_planificado=solicitudes,
         )
         citacion = SimpleNamespace(
             id=38700,
+            EP_NID_id=empresa_id,
             CI_CTIPO=tipo_citacion,
+            SC_NID=SimpleNamespace(SE_CCODIGO=secuencia_codigo) if secuencia_codigo else None,
             PL_NID=None,
             CON_NID_id=None,
             save=MagicMock(),
@@ -90,6 +94,33 @@ class AsociacionDirectaAsistenteDespachoEmpresasTests(SimpleTestCase):
         self.assertEqual(json.loads(response.content)['notificaciones_resueltas'], 1)
         resolver.assert_called_once()
 
+    def test_post_directo_terramar_acepta_k_valida(self):
+        response, asociar, _ = self._ejecutar(
+            views.ID_TERRAMAR, rut='10.000.013-k',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        asociar.assert_called_once()
+
+    def test_post_directo_bodega_externa_no_exige_secuencia_principal(self):
+        response, asociar, resolver = self._ejecutar(
+            views.ID_TERRAMAR,
+            rut='15525911-K',
+            secuencia_codigo='DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn('pendiente revisi', json.loads(response.content)['message'])
+        asociar.assert_called_once()
+        resolver.assert_called_once()
+
+    def test_post_directo_ambas_empresas_acepta_documento_sin_checksum(self):
+        for empresa_id in (views.ID_TERRAMAR, views.ID_ACEITES_SBH):
+            with self.subTest(empresa_id=empresa_id):
+                response, asociar, _ = self._ejecutar(
+                    empresa_id, rut='15525911-K',
+                )
+                self.assertEqual(response.status_code, 200, response.content)
+                asociar.assert_called_once()
+
     def test_post_directo_sbh_asocia_y_deja_pendiente_revision_operacional(self):
         response, asociar, resolver = self._ejecutar(views.ID_ACEITES_SBH)
         self.assertEqual(response.status_code, 200, response.content)
@@ -124,9 +155,10 @@ class AsociacionDirectaAsistenteDespachoEmpresasTests(SimpleTestCase):
         contenido = template.read_text(encoding='utf-8')
         bloque_despachos = contenido[contenido.index('{% for object in despachos %}'):contenido.index('{% for object in recepciones %}')]
         self.assertIn(
-            '{% if request.user|es_asistente_recepcion and object.46 or es_asistente_despacho_ingreso and object.46 %}',
+            '{% if request.user|es_asistente_recepcion and object.53.mostrar_asociar_camion_patio or es_asistente_despacho_ingreso and object.53.mostrar_asociar_camion_patio %}',
             bloque_despachos,
         )
+        self.assertNotIn('object.54.', bloque_despachos)
         self.assertIn('onclick="openAsociarCamionPatioModal({{ object.0 }})"', bloque_despachos)
         self.assertIn(
             '{% elif request.user|es_asistente_recepcion and object.21 or es_asistente_despacho_ingreso and object.21 %}',
@@ -189,6 +221,7 @@ class EndpointsIngresoOperativoAsistenteDespachoTests(SimpleTestCase):
         request.user = self.user
         request.session = {'empresa_id': 2}
         citacion = SimpleNamespace(
+            EP_NID_id=2,
             CI_CTIPO=views.CIT_RECEPCION,
             PL_NID=None,
             SC_NID=SimpleNamespace(id=1),
@@ -247,6 +280,7 @@ class EndpointsIngresoOperativoAsistenteDespachoTests(SimpleTestCase):
         request.user = self.user
         request.session = {'empresa_id': 2}
         citacion = SimpleNamespace(
+            EP_NID_id=2,
             CI_CTIPO=views.CIT_RECEPCION,
             PL_NID=SimpleNamespace(PL_CTIPOCUPO=views.CIT_RECEPCION),
             SC_NID=SimpleNamespace(id=1),

@@ -1,4 +1,5 @@
 {% extends 'layouts/base.html' %}
+{% load planificacion_presentacion %}
 
 {% block title %}Planificaciones archivadas{% endblock title %}
 
@@ -138,6 +139,7 @@
                                             <th>Cerradas</th>
                                             <th>Abiertas</th>
                                             <th>Sin camión</th>
+                                            {% if empresa_id == 1 %}<th>Archivadas individualmente</th><th>Recepciones / operaciones completadas con camión</th>{% endif %}
                                             <th>Cupos no usados</th>
                                             <th>No planificados</th>
                                             <th>Clientes</th>
@@ -148,7 +150,7 @@
                                     <tbody>
                                         {% for row in resumenes %}
                                         <tr>
-                                            <td>{{ row.planificacion.PL_CTIPOCUPO }}</td>
+                                            <td>{{ row.planificacion|tipo_planificacion_visible }}</td>
                                             <td class="action-cell">
                                                 <a class="btn btn-primary btn-sm"
                                                    href="{% url 'pla_archivada_resumen' row.planificacion.id %}?_empresa_id={{ empresa_id }}"
@@ -165,6 +167,7 @@
                                             <td class="number-cell">{{ row.citaciones_cerradas }}</td>
                                             <td class="number-cell">{{ row.citaciones_abiertas_con_camion }}</td>
                                             <td class="number-cell">{{ row.citaciones_sin_camion }}</td>
+                                            {% if empresa_id == 1 %}<td class="number-cell">{{ row.citaciones_archivadas }}</td><td class="number-cell">{{ row.total_camiones_recibidos }}</td>{% endif %}
                                             <td class="number-cell">{{ row.cupos_no_utilizados }}</td>
                                             <td class="number-cell">{{ row.camiones_no_planificados }}</td>
                                             <td>{{ row.clientes }}</td>
@@ -174,7 +177,7 @@
                                         </tr>
                                         {% empty %}
                                         <tr>
-                                            <td colspan="14" class="text-center">No hay planificaciones archivadas.</td>
+                                            <td colspan="{% if empresa_id == 1 %}16{% else %}14{% endif %}" class="text-center">No hay planificaciones archivadas.</td>
                                         </tr>
                                         {% endfor %}
                                     </tbody>

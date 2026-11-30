@@ -1,0 +1,14 @@
+<div class="card mb-3 datos-sistema-pesaje">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <strong>Datos para sistema de pesaje</strong>
+            <button type="button" class="btn btn-outline-primary btn-sm copiar-datos-pesaje-todo">Copiar todo</button>
+        </div>
+        {% for dato in datos_sistema_pesaje %}
+        <div class="d-flex flex-wrap align-items-center border-bottom py-1 dato-sistema-pesaje" style="gap: .375rem .5rem;">
+            <span style="min-width: 0; overflow-wrap: anywhere;"><strong class="dato-pesaje-label">{{ dato.label }}</strong>: <span class="dato-pesaje-value">{{ dato.value }}</span></span>
+            <button type="button" class="btn btn-outline-secondary btn-sm copiar-dato-pesaje" style="flex-shrink: 0;" aria-label="Copiar {{ dato.label }}">Copiar</button>
+        </div>
+        {% endfor %}
+    </div>
+</div>

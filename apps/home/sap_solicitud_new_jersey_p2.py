@@ -1,6 +1,7 @@
 """Solicitud SAP de traslado para New Jersey P2; el movimiento de stock pertenece a P3."""
 
 import json
+import logging
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -35,6 +36,7 @@ MENSAJE_SOLICITUD_REQUERIDA = (
     'Debe crear la solicitud de traslado SAP antes de iniciar la descarga.'
 )
 UNIDADES_MT = {'MT', 'TONELADAS METRICAS'}
+logger = logging.getLogger(__name__)
 
 
 def es_new_jersey_p2_sap(citacion):
@@ -153,7 +155,7 @@ def build_inventory_transfer_request_new_jersey_p2(citacion):
             ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
         )
         p1 = CITACION.objects.select_related('SC_NID').get(
-            pk=citacion.CI_NID_REF, EP_NID_id=nj_p2.EMPRESA_NJ,
+            pk=citacion.CI_NID_REF, EP_NID_id=nj_p2.EMPRESA_NJ, CI_BARCHIVADO=False,
         )
         OPERACION_NEW_JERSEY_PROCESO.objects.get(
             CI_NID=p1, ONJ_NID=proceso.ONJ_NID,
@@ -214,12 +216,17 @@ def build_inventory_transfer_request_new_jersey_p2(citacion):
                 errors.append('La cantidad provisional de guia difiere del ingreso SAP P1.')
     if not origen:
         errors.append('Debe configurar BODEGA_VIRTUAL_NEW_JERSEY.')
-    if destino not in nj_p2.estanques_validos_p2():
-        errors.append(nj_p2.MENSAJE_TK_INVALIDO_P2)
+    if not destino:
+        errors.append('Campo requerido faltante: estanque destino P2.')
+    elif destino not in nj_p2.estanques_validos_p2():
+        errors.append(
+            f'El destino P2 "{destino}" no es un estanque SAP valido. '
+            'Seleccione un TK antes de crear la solicitud.'
+        )
     if origen and destino and origen == destino:
         errors.append('Origen y destino SAP deben ser distintos.')
     if not item_code:
-        errors.append('Falta ItemCode New Jersey.')
+        errors.append('Campo requerido faltante: ItemCode New Jersey.')
     if not guia:
         errors.append('Falta guia heredada de P1.')
     if not contenedor:
@@ -242,8 +249,9 @@ def build_inventory_transfer_request_new_jersey_p2(citacion):
         source['unidad_sap_origen'] = item.get('unidad')
         source['articulo_por_lote'] = item.get('administra_lotes') == 'Y'
         source['fecha_sap'] = obtener_fecha_sistema_sap(schema)
-    except Exception as exc:
-        errors.append(f'No fue posible validar ItemCode, bodegas o fecha SAP: {exc}')
+    except Exception:
+        logger.exception('No fue posible validar fuentes SAP para solicitud New Jersey P2, citacion_id=%s', citacion.pk)
+        errors.append('No fue posible validar ItemCode, bodegas o fecha SAP. Contacte a TI.')
         return result
     if source['articulo_por_lote']:
         result['warnings'].append(
@@ -288,12 +296,14 @@ def send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, user):
     """Reserva el intento antes del POST y bloquea reenvíos ante resultado incierto."""
     preview = build_inventory_transfer_request_new_jersey_p2(citacion)
     if not preview['ready_for_post']:
-        return {'success': False, 'message': 'Solicitud SAP P2 no valida.', 'preview': preview}
+        detalle = preview['errors'][0] if preview['errors'] else 'Revise los datos requeridos de P2.'
+        return {'success': False, 'message': f'No se puede crear la solicitud SAP: {detalle}', 'preview': preview}
     try:
         config = load_config(nj_p2.EMPRESA_NJ, for_write=True)
         schema = _schema_sap()
-    except Exception as exc:
-        return {'success': False, 'message': f'Configuracion SAP invalida: {exc}'}
+    except Exception:
+        logger.exception('Configuracion SAP invalida para solicitud New Jersey P2, citacion_id=%s', citacion.pk)
+        return {'success': False, 'message': 'No fue posible validar la configuracion SAP. Contacte a TI.'}
     if schema != config.company_db:
         return {'success': False, 'message': 'CompanyDB de lectura y escritura no coinciden.'}
 
@@ -312,7 +322,7 @@ def send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, user):
     }
     with transaction.atomic():
         CITACION.objects.select_for_update().get(
-            pk=citacion.pk, EP_NID_id=nj_p2.EMPRESA_NJ, CI_BHABILITADO=True,
+            pk=citacion.pk, EP_NID_id=nj_p2.EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
         )
         if estado_solicitud_traslado_new_jersey_p2(citacion)['blocked']:
             return {'success': False, 'message': 'Solicitud SAP creada o pendiente de conciliacion.'}
@@ -323,8 +333,9 @@ def send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, user):
             return {'success': False, 'message': 'El estanque destino P2 cambió. Previsualice nuevamente la solicitud SAP.'}
         try:
             existente = buscar_solicitud_sap_new_jersey_p2(schema, citacion.id)
-        except Exception as exc:
-            return {'success': False, 'message': f'No fue posible verificar solicitudes SAP existentes: {exc}'}
+        except Exception:
+            logger.exception('Error al consultar solicitudes SAP P2 existentes, citacion_id=%s', citacion.pk)
+            return {'success': False, 'message': 'No fue posible verificar solicitudes SAP existentes. Contacte a TI.'}
         if existente:
             return {'success': False, 'message': 'La solicitud SAP de este P2 ya existe.', 'status': existente}
         log = OPERACION_PLANTA_LOG.objects.create(

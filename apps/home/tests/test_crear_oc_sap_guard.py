@@ -15,6 +15,7 @@ class CrearOcSapGuardTestCase(SimpleTestCase):
             PRO_DOC_ENTRY=None,
             PRO_DOC_NUM=None,
             PRO_CTIPO="RECEPCION",
+            SN_NID=SimpleNamespace(SN_CCODIGO_SAP='P77061844'),
         )
         company = Mock()
 

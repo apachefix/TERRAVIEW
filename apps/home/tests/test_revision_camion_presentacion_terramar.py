@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -138,6 +139,96 @@ class RevisionCamionPresentacionTerramarTests(SimpleTestCase):
     def test_builder_no_interviene_sbh(self):
         citacion = self.citacion(2, datetime(2026, 8, 14, 16, 0))
         self.assertIsNone(build_datos_planificacion_terramar(citacion))
+
+    def test_despacho_terramar_incluye_carga_completa_sin_modificarla(self):
+        citacion = self.citacion(1, datetime(2026, 11, 3, 10, 0), 'DESPACHO_TERRAMAR', 'DESPACHO')
+        citacion.PL_NID_id = 1354
+        citacion.detalle_despacho = SimpleNamespace(
+            CDD_CCONTENEDOR_CRT='zxc', CDD_NPESO_1=Decimal('27.50000'), CDD_NMAXIS_1=24,
+            CDD_CCONTENEDOR_2_CRT='ZAQ', CDD_NPESO_2=Decimal('3.00000'),
+            CDD_NMAXIS_2=2, CDD_BRELLENO=True,
+        )
+        original = vars(citacion.detalle_despacho).copy()
+        datos = build_datos_planificacion_terramar(citacion)
+        self.assertEqual(datos['Planificación'], '#1354')
+        self.assertEqual(datos['Contenedor / CRT'], 'zxc')
+        self.assertEqual(datos['N° maxis contenedor principal'], 24)
+        self.assertEqual(datos['Contenedor de relleno / CRT'], 'ZAQ')
+        self.assertEqual(datos['N° maxis relleno'], 2)
+        self.assertEqual(datos['Total de maxis'], 26)
+        self.assertEqual(datos['Peso 1'], Decimal('27.50000'))
+        self.assertEqual(datos['Peso 2'], Decimal('3.00000'))
+        self.assertEqual(vars(citacion.detalle_despacho), original)
+
+    def test_despacho_terramar_bodega_externa_reutiliza_carga_completa(self):
+        citacion = self.citacion(
+            1,
+            datetime(2026, 11, 3, 11, 0),
+            'DESPACHO_TERRAMAR_BODEGA_EXTERNA',
+            'DESPACHO',
+        )
+        citacion.detalle_despacho = SimpleNamespace(
+            CDD_CCONTENEDOR_CRT='zxc', CDD_NPESO_1=Decimal('27.50000'), CDD_NMAXIS_1=24,
+            CDD_CCONTENEDOR_2_CRT='ZAQ', CDD_NPESO_2=Decimal('3.00000'),
+            CDD_NMAXIS_2=2, CDD_BRELLENO=True,
+        )
+
+        datos = build_datos_planificacion_terramar(citacion)
+
+        self.assertEqual(datos['N° maxis contenedor principal'], 24)
+        self.assertEqual(datos['Contenedor de relleno / CRT'], 'ZAQ')
+        self.assertEqual(datos['N° maxis relleno'], 2)
+        self.assertEqual(datos['Total de maxis'], 26)
+        self.assertEqual(datos['Peso 1'], Decimal('27.50000'))
+        self.assertEqual(datos['Peso 2'], Decimal('3.00000'))
+
+    def test_pesos_incompletos_usan_fallback_sin_inventar_cero(self):
+        for secuencia in ('DESPACHO_TERRAMAR', 'DESPACHO_TERRAMAR_BODEGA_EXTERNA'):
+            with self.subTest(secuencia=secuencia):
+                citacion = self.citacion(1, None, secuencia, 'DESPACHO')
+                citacion.detalle_despacho = SimpleNamespace(
+                    CDD_NPESO_1=Decimal('27.50000'), CDD_NPESO_2=None,
+                )
+
+                datos = build_datos_planificacion_terramar(citacion)
+
+                self.assertEqual(datos['Peso 1'], Decimal('27.50000'))
+                self.assertEqual(datos['Peso 2'], 'No informado')
+
+    def test_maxis_incompletos_no_inventan_total_y_cero_no_se_pierde(self):
+        for secuencia in ('DESPACHO_TERRAMAR', 'DESPACHO_TERRAMAR_BODEGA_EXTERNA'):
+            citacion = self.citacion(1, None, secuencia, 'DESPACHO')
+            for principal, relleno, esperado in ((24, None, 'No informado'), (None, 2, 'No informado'),
+                                                (None, None, 'No informado'), (0, 2, 2)):
+                with self.subTest(secuencia=secuencia, principal=principal, relleno=relleno):
+                    citacion.detalle_despacho = SimpleNamespace(
+                        CDD_NMAXIS_1=principal, CDD_NMAXIS_2=relleno, CDD_CCONTENEDOR_2_CRT='',
+                    )
+                    datos = build_datos_planificacion_terramar(citacion)
+                    self.assertEqual(datos['N° maxis contenedor principal'], principal if principal is not None else 'No informado')
+                    self.assertEqual(datos['N° maxis relleno'], relleno if relleno is not None else 'No informado')
+                    self.assertEqual(datos['Contenedor de relleno / CRT'], 'No informado')
+                    self.assertEqual(datos['Total de maxis'], esperado)
+
+    def test_despacho_historico_sin_detalle_muestra_no_informado(self):
+        for secuencia in ('DESPACHO_TERRAMAR', 'DESPACHO_TERRAMAR_BODEGA_EXTERNA'):
+            with self.subTest(secuencia=secuencia):
+                citacion = self.citacion(1, None, secuencia, 'DESPACHO')
+                datos = build_datos_planificacion_terramar(citacion)
+                for campo in ('N° maxis contenedor principal', 'Contenedor de relleno / CRT', 'N° maxis relleno', 'Total de maxis', 'Peso 1', 'Peso 2'):
+                    self.assertEqual(datos[campo], 'No informado')
+
+    def test_campos_carga_exclusivos_de_despachos_terramar_objetivo(self):
+        for empresa, tipo, secuencia in (
+            (1, 'RECEPCION', 'RECEPCION_TERRAMAR'),
+            (1, 'DESPACHO', 'DESPACHO_SERVICIO'),
+            (2, 'DESPACHO', 'DESPACHO_SBH'),
+        ):
+            with self.subTest(empresa=empresa, tipo=tipo, secuencia=secuencia):
+                citacion = self.citacion(empresa, None, secuencia, tipo)
+                datos = build_datos_planificacion_terramar(citacion)
+                for campo in ('N° maxis contenedor principal', 'Contenedor de relleno / CRT', 'N° maxis relleno', 'Total de maxis', 'Peso 1', 'Peso 2'):
+                    self.assertNotIn(campo, datos or {})
 
     def test_builder_esta_conectado_a_todas_las_superficies_identificadas(self):
         source = Path('apps/home/views.py').read_text(encoding='utf-8')

@@ -16,12 +16,10 @@
         CODIGO_PROSESA_DESCARGA_CAMION, CODIGO_PROSESA_PISO_1, CODIGO_PROSESA_PISO_2
     ];
     const CODIGO_NEW_JERSEY_P1_CON_CALIDAD = 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD';
-    const CODIGO_NEW_JERSEY_P1_SIN_CALIDAD = 'RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD';
-    const CODIGOS_MODALIDAD_NEW_JERSEY = [
-        CODIGO_NEW_JERSEY_P1_CON_CALIDAD, CODIGO_NEW_JERSEY_P1_SIN_CALIDAD
-    ];
+    const CODIGO_NEW_JERSEY_P1_SIN_CALIDAD_HISTORICO = 'RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD';
+    const CODIGOS_MODALIDAD_NEW_JERSEY = [CODIGO_NEW_JERSEY_P1_CON_CALIDAD];
     const CODIGOS_SECUENCIA_RECEPCION = {{ secuencias_json|default:"{}"|safe }};
-    const ESTANQUES_RECEPCION_SBH = {{ estanques_por_almacen_json|default:"{}"|safe }};
+    const ESTANQUES_RECEPCION_SBH = {{ estanques_etapa0_json|default:estanques_por_almacen_json|default:"{}"|safe }};
     const ES_RECEPCION_TRANSFERENCIA_SBH = {% if es_recepcion_transferencia_sbh %}true{% else %}false{% endif %};
     const ESTANQUES_ORIGEN_TRANSFERENCIA = [{% for estanque in estanques_recepcion_transferencia_sbh %}'{{ estanque|escapejs }}'{% if not forloop.last %}, {% endif %}{% endfor %}];
     const ES_DESPACHO_TERRAMAR = {% if es_despacho_terramar %}true{% else %}false{% endif %};
@@ -31,7 +29,9 @@
     const ESCALA_TONELADAS_SBH = 100000;
 
     let citacionesTemporales = [];
+    let indiceRecepcionTerramarEdicion = null;
     let origenProsesaPiso2Cargado = null;
+    let secuenciaDestinoAnterior = '';
     let opcionesSecuenciaOriginales = [];
     let clientesSapCargados = false;
     let productosSapCargados = false;
@@ -51,6 +51,15 @@
     let camionesPlanificadosDespachoSbh = [];
     let firmaCalculoCamionesDespachoSbh = '';
     let distribucionCamionesDespachoSbh = 'INICIAL_CAPACIDAD';
+    let guardandoPlanificacion = false;
+    const CLAVE_IDEMPOTENCIA_PLANIFICACION = (
+        window.crypto && typeof window.crypto.randomUUID === 'function'
+            ? window.crypto.randomUUID()
+            : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (caracter) {
+                const aleatorio = Math.floor(Math.random() * 16);
+                return (caracter === 'x' ? aleatorio : (aleatorio & 0x3) | 0x8).toString(16);
+            })
+    );
 
     function cerrarModalEtapa0YMostrarResumen(selectorModal) {
         const modal = $(selectorModal);
@@ -74,12 +83,15 @@
 
         const almacen = $('#recepcion_sbh_almacen_destino').val() || '';
         const estanque = $('#recepcion_sbh_estanque_destino');
-        const estanques = ESTANQUES_RECEPCION_SBH[almacen] || [];
+        const piso1Prosesa = codigoSecuenciaRecepcionSeleccionada() === CODIGO_PROSESA_PISO_1;
+        const estanques = piso1Prosesa && almacen === 'PROSESA'
+            ? ['PROSESA_PISO'] : ESTANQUES_RECEPCION_SBH[almacen] || [];
 
         estanque.empty().append(new Option('Seleccione estanque', '')).prop('disabled', !almacen);
         estanques.forEach(function (codigo) {
-            estanque.append(new Option(codigo, codigo));
+            estanque.append(new Option(codigo === 'PROSESA_PISO' ? 'PROSESA A PISO' : codigo, codigo));
         });
+        if (piso1Prosesa && almacen === 'PROSESA') estanque.val('PROSESA_PISO').trigger('change.select2');
     }
 
     function poblarEstanquesDestinoTransferencia() {
@@ -131,6 +143,8 @@
         }
         if (!esNewJersey) {
             selectorModalidadNewJersey.val('').trigger('change.select2');
+        } else if (!selectorModalidadNewJersey.val()) {
+            selectorModalidadNewJersey.val(selectorModalidadNewJersey.find('option[value!=""]').first().val()).trigger('change.select2');
         }
 
         const secuenciaId = esProsesa
@@ -157,7 +171,6 @@
         etiquetasModalidad[CODIGO_PROSESA_PISO_2] = 'Contenedor a Piso 2';
         const etiquetasModalidadNewJersey = {};
         etiquetasModalidadNewJersey[CODIGO_NEW_JERSEY_P1_CON_CALIDAD] = 'Contenedor a Piso con Calidad';
-        etiquetasModalidadNewJersey[CODIGO_NEW_JERSEY_P1_SIN_CALIDAD] = 'Contenedor a Piso sin Calidad';
 
         selectorPrincipal.empty().append(new Option('Seleccione flujo operacional', ''));
         selectorModalidad.empty().append(new Option('Seleccione modalidad', ''));
@@ -171,6 +184,7 @@
                 (tipoSeleccionado && tipoOpcion !== tipoSeleccionado)
                 || CODIGOS_MODALIDAD_PROSESA.includes(codigo)
                 || CODIGOS_MODALIDAD_NEW_JERSEY.includes(codigo)
+                || codigo === CODIGO_NEW_JERSEY_P1_SIN_CALIDAD_HISTORICO
             ) {
                 return;
             }
@@ -234,9 +248,9 @@
     function invalidarDatosProsesaPiso2() {
         if (origenProsesaPiso2Cargado) {
             [
-                'codigo', 'sap_opor_id', 'cantidad_disponible', 'docentry',
+                'codigo', 'sap_opor_id', 'cantidad_disponible', 'docentry', 'line_num',
                 'proveedor_codigo', 'codigo_proveedor_sap', 'contenedor', 'bl',
-                'guia', 'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
+                'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
                 'sui', 'nave_naviera', 'booking', 'inf_24hrs', 'observacion'
             ].forEach(function (id) { setValue(id, ''); });
             ['cliente', 'insumo', 'pedido', 'proveedor'].forEach(function (id) {
@@ -280,7 +294,8 @@
             ['BaseEntry / DocEntry', datos.docentry || datos.sap_opor_id],
             ['BaseLine', datos.base_line],
             ['Almac\u00e9n destino', datos.almacen_destino],
-            ['Estanque destino', datos.estanque_destino],
+            ['Destino de Piso 1', datos.destino_preliminar_piso_1 === 'PROSESA_PISO'
+                ? 'PROSESA A PISO' : datos.destino_preliminar_piso_1],
             ['Contenedor', datos.contenedor],
             ['BL', datos.bl],
             ['Booking', datos.booking],
@@ -329,7 +344,7 @@
             dataType: 'json',
             data: { guia: guia },
             success: function (respuesta) {
-                if (getValue('guia_origen_prosesa').trim() !== guia) return;
+                if (!esProsesaPiso2Seleccionado() || getValue('guia_origen_prosesa').trim() !== guia) return;
                 if (!respuesta.success) {
                     swalFront({ title: 'Error', text: respuesta.message, icon: 'error' });
                     return;
@@ -357,7 +372,6 @@
                     ['codigo_proveedor_sap', 'codigo_proveedor_sap'],
                     ['contenedor', 'contenedor'],
                     ['bl', 'bl'],
-                    ['guia', 'guia'],
                     ['fecha_produccion', 'fecha_produccion'],
                     ['fecha_vencimiento', 'fecha_vencimiento'],
                     ['cda', 'cda'],
@@ -375,6 +389,7 @@
                 $('#recepcion_sbh_estanque_destino')
                     .val(datos.estanque_destino || '').trigger('change.select2');
                 mostrarSnapshotProsesaPiso2(respuesta.citacion_piso_1, datos);
+                setValue('line_num', datos.base_line !== null && datos.base_line !== undefined ? datos.base_line : '');
                 actualizarModoProsesa();
             },
             error: function (xhr) {
@@ -395,6 +410,39 @@
 
     function actualizarModoProsesa() {
         const piso2 = esProsesaPiso2Seleccionado();
+        const secuenciaActual = codigoSecuenciaRecepcionSeleccionada();
+        const piso1 = secuenciaActual === CODIGO_PROSESA_PISO_1;
+        $('#recepcion_sbh_destino_label').text(piso1 ? 'Destino preliminar' : piso2 ? 'Estanque final' : 'Estanque destino');
+        $('#recepcion_sbh_destino_ayuda').toggleClass('d-none', !piso1);
+        const esNewJersey = CODIGOS_MODALIDAD_NEW_JERSEY.includes(secuenciaActual);
+        if (ES_RECEPCION_SBH && secuenciaActual !== secuenciaDestinoAnterior) {
+            if (secuenciaDestinoAnterior) {
+                // Cada selección es una citación nueva: no heredar pedido, línea,
+                // proveedor, origen ni datos SAP del flujo anterior.
+                invalidarDatosProsesaPiso2();
+                limpiarDatosProducto(true);
+                limpiarDatosPedido(true);
+                $('#cliente').val('').trigger('change');
+                ['tipo_origen_recepcion', 'tipo_carga', 'guia_origen_prosesa',
+                    'prosesa_piso2_patente_retiro', 'prosesa_piso2_empresa_transporte_id'
+                ].forEach(function (id) { setValue(id, ''); });
+                $('#prosesa_piso2_empresa_transporte').val(null).trigger('change.select2');
+                $('#recepcion_sbh_almacen_destino').val('').trigger('change');
+                $('#recepcion_sbh_estanque_destino').val('').trigger('change.select2');
+            }
+            if (esNewJersey) {
+                $('#recepcion_sbh_almacen_destino').val('PATIO SBH').trigger('change');
+                $('#recepcion_sbh_estanque_destino').val('PATIO_LF');
+            } else if (secuenciaActual === CODIGO_PROSESA_PISO_1) {
+                $('#recepcion_sbh_almacen_destino').val('PROSESA').trigger('change');
+            } else if (CODIGOS_MODALIDAD_NEW_JERSEY.includes(secuenciaDestinoAnterior)
+                && $('#recepcion_sbh_almacen_destino').val() === 'PATIO SBH'
+                && $('#recepcion_sbh_estanque_destino').val() === 'PATIO_LF') {
+                $('#recepcion_sbh_almacen_destino').val('').trigger('change');
+            }
+            poblarEstanquesRecepcionSbh();
+            secuenciaDestinoAnterior = secuenciaActual;
+        }
         if (!piso2 && origenProsesaPiso2Cargado) invalidarDatosProsesaPiso2();
         $('#prosesa_piso2_busqueda').toggleClass('d-none', !piso2);
         $('#guia_origen_prosesa').prop('required', piso2);
@@ -403,10 +451,10 @@
 
         const controlesHeredados = [
             'cliente', 'inf_24hrs', 'tipo_carga', 'codigo', 'insumo', 'pedido',
-            'proveedor', 'tipo_origen_recepcion', 'contenedor', 'bl', 'guia',
+            'proveedor', 'tipo_origen_recepcion', 'contenedor', 'bl',
             'fecha_produccion', 'fecha_vencimiento', 'cda', 'di', 'sui',
             'nave_naviera', 'booking', 'recepcion_sbh_almacen_destino',
-            'recepcion_sbh_estanque_destino', 'estanque_destino', 'observacion'
+            'observacion'
         ];
         controlesHeredados.forEach(function (id) {
             const control = $('#' + id);
@@ -417,6 +465,10 @@
                 control.removeAttr('data-prosesa-piso2-disabled').prop('disabled', false);
             }
         });
+        if (ES_RECEPCION_SBH) {
+            $('#recepcion_sbh_almacen_destino').prop('disabled', piso1 || piso2);
+            $('#recepcion_sbh_estanque_destino').prop('disabled', piso1 || !$('#recepcion_sbh_almacen_destino').val());
+        }
 
         const cantidad = $('#cantidad_repetir');
         if (piso2) cantidad.val(1).prop('readonly', true);
@@ -589,7 +641,7 @@
                 proveedorSelect2Config.tags = true;
                 proveedorSelect2Config.createTag = function (params) {
                     const term = $.trim(params.term);
-                    return term ? { id: term, text: term, nuevo: true } : null;
+                    return term ? { id: 'manual:' + term, text: term, nuevo: true } : null;
                 };
             }
 
@@ -811,6 +863,7 @@
 
     function abrirModalRecepcionTerramar() {
         inicializarRecepcionTerramar();
+        prepararFormularioRecepcionTerramarNuevo();
         $('#ModalCrearRecepcionTerramar').modal('show');
     }
 
@@ -1016,12 +1069,107 @@
         cerrarModalEtapa0YMostrarResumen('#ModalCrearRecepcionTransferencia');
     }
 
+    function configuracionDocumentoConductorRecepcionTerramar(codigoPais) {
+        return {label:'Documento conductor', placeholder:'Documento del conductor', ayuda:'Se aceptan letras, números, puntos, guiones, barras y espacios.'};
+    }
+
+    function actualizarAyudaDocumentoConductorRecepcionTerramar() {
+        const configuracion = configuracionDocumentoConductorRecepcionTerramar($('#rt_codigo_pais').val() || '');
+        $('#rt_rut_conductor_label').text(configuracion.label).addClass('required-label');
+        $('#rt_rut_conductor').attr('placeholder', configuracion.placeholder);
+        $('#rt_documento_conductor_ayuda').text(configuracion.ayuda);
+    }
+
+    function limpiarErrorDocumentoConductorRecepcionTerramar() {
+        const campo = document.getElementById('rt_rut_conductor');
+        if (campo) campo.setCustomValidity('');
+        $('#rt_rut_conductor').removeClass('is-invalid');
+        $('#rt_documento_conductor_error').text('');
+    }
+
+    function mostrarErrorDocumentoConductorRecepcionTerramar(mensaje) {
+        const campo = document.getElementById('rt_rut_conductor');
+        if (campo) {
+            campo.setCustomValidity(mensaje);
+            campo.classList.add('is-invalid');
+            campo.focus();
+        }
+        $('#rt_documento_conductor_error').text(mensaje);
+    }
+
+    function validarDocumentoConductorRecepcionTerramar(valor, codigoPais) {
+        const texto = String(valor || '').trim();
+        if (!texto) return {valido:false, mensaje:'Debe ingresar el documento del conductor.'};
+        if (texto.length > 32
+            || !/^[A-Za-z0-9](?:[A-Za-z0-9.\/\- ]*[A-Za-z0-9])?$/.test(texto)
+            || texto.replace(/[^A-Za-z0-9]/g, '').length < 5) {
+            return {valido:false, mensaje:'Documento del conductor inválido.'};
+        }
+        return {valido:true, normalizado:texto};
+    }
+
+    function prepararFormularioRecepcionTerramarNuevo() {
+        const form = document.getElementById('form_recepcion_terramar');
+        if (form) form.reset();
+        indiceRecepcionTerramarEdicion = null;
+        $('#ModalCrearRecepcionTerramar .modal-title').text('Crear recepción – Etapa 0');
+        $('#rt_guardar_temporal').text('Crear');
+        $('#rt_empresa_transporte,#rt_conductor').empty().val(null).trigger('change.select2');
+        $('#rt_empresa_transporte_id,#rt_conductor_id,#rt_ruta_id,#rt_tarifa_id').val('');
+        $('#rt_codigo_pais').val('+56');
+        limpiarErrorDocumentoConductorRecepcionTerramar();
+        actualizarAyudaDocumentoConductorRecepcionTerramar();
+        actualizarModoRecepcionTerramarTransporte();
+    }
+
+    function asignarOpcionRecepcionTerramar(selector, valor, texto) {
+        const control = $(selector).empty();
+        if (valor) control.append(new Option(texto || valor, valor, true, true));
+        control.trigger('change.select2');
+    }
+
+    function abrirEditarRecepcionTerramarTemporal(index) {
+        const item = citacionesTemporales[index];
+        if (!item || !item.recepcion_terramar) return;
+        inicializarRecepcionTerramar();
+        prepararFormularioRecepcionTerramarNuevo();
+        indiceRecepcionTerramarEdicion = index;
+        $('#ModalCrearRecepcionTerramar .modal-title').text('Editar recepción – Etapa 0');
+        $('#rt_guardar_temporal').text('Guardar cambios');
+        $('#rt_fecha_llegada').val(item.fecha_llegada || '');
+        $('#rt_contenedor_crt').val(item.contenedor_crt || '');
+        $('#rt_insumo').val(String(item.item_id || ''));
+        $('#rt_bodega').val(item.bodega || '');
+        $('#rt_numero_guia').val(item.numero_guia || '');
+        $('#rt_hora_citacion').val(item.hora_citacion || '');
+        $('#rt_secuencia').val(String(item.secuencia_id || ''));
+        $('#rt_transporte_a_cargo').val(item.transporte_a_cargo || '');
+        actualizarModoRecepcionTerramarTransporte();
+        if (item.transporte_a_cargo === 'Terramar') {
+            asignarOpcionRecepcionTerramar('#rt_empresa_transporte', item.empresa_transporte || '', item.empresa_transporte || '');
+            $('#rt_empresa_transporte_id').val(item.empresa_transporte_id || '');
+            asignarOpcionRecepcionTerramar('#rt_conductor', item.conductor || '', item.conductor || '');
+            $('#rt_conductor_id').val(item.conductor_id || '');
+            cargarRutasTransportistaRecepcionTerramar(item.ruta_id || '', item.tarifa_id || '');
+        } else {
+            $('#rt_conductor_manual').val(item.conductor || '');
+            $('#rt_rut_conductor').val(item.conductor_rut || '');
+        }
+        $('#rt_codigo_pais').val(item.telefono_codigo_pais || '+56').trigger('change');
+        $('#rt_telefono').val(item.telefono_conductor || '');
+        $('#rt_patente').val(item.patente || '');
+        $('#ModalCrearRecepcionTerramar').modal('show');
+    }
+
     function inicializarRecepcionTerramar() {
         if ($('#rt_empresa_transporte').data('rt-inicializado')) return;
         $('#rt_empresa_transporte').data('rt-inicializado', true).select2({placeholder:'Seleccione empresa transporte',allowClear:true,width:'100%',dropdownParent:$('#ModalCrearRecepcionTerramar'),ajax:{url:'{% url "ajax_transportistas_ingreso_camion" %}',dataType:'json',delay:250,data:function(params){return {q:params.term||'',empresa_id:$('#empresa_id').val(),estricto_empresa:'1'};},processResults:function(data){return {results:data.results||[]};}}}).on('select2:select',function(e){$('#rt_empresa_transporte_id').val(e.params.data.socionegocio_id||''); $('#rt_conductor').val(null).trigger('change'); $('#rt_conductor_id').val(''); cargarRutasTransportistaRecepcionTerramar();}).on('select2:clear',function(){$('#rt_empresa_transporte_id,#rt_conductor_id').val('');$('#rt_conductor').val(null).trigger('change'); cargarRutasTransportistaRecepcionTerramar();});
-        $('#rt_conductor').select2({placeholder:'Seleccione conductor',allowClear:true,width:'100%',dropdownParent:$('#ModalCrearRecepcionTerramar'),ajax:{url:'{% url "ajax_conductores_ingreso_camion" %}',dataType:'json',delay:250,data:function(params){return {q:params.term||'',empresa_id:$('#empresa_id').val(),transportista_id:$('#rt_empresa_transporte_id').val(),transportista:$('#rt_empresa_transporte').val()||'',estricto_empresa:'1'};},processResults:function(data){return {results:data.results||[]};}}}).on('select2:select',function(e){const d=e.params.data||{};$('#rt_conductor_id').val(d.conductor_id||'');$('#rt_patente').val((d.patente_sugerida||'').toUpperCase()).trigger('blur');$('#rt_telefono').val(d.telefono||'');$('#rt_codigo_pais').val(d.telefono_codigo_pais||'+56');}).on('select2:clear',function(){$('#rt_conductor_id,#rt_telefono').val('');});
+        $('#rt_conductor').select2({placeholder:'Seleccione conductor',allowClear:true,width:'100%',dropdownParent:$('#ModalCrearRecepcionTerramar'),ajax:{url:'{% url "ajax_conductores_ingreso_camion" %}',dataType:'json',delay:250,data:function(params){return {q:params.term||'',empresa_id:$('#empresa_id').val(),transportista_id:$('#rt_empresa_transporte_id').val(),transportista:$('#rt_empresa_transporte').val()||'',estricto_empresa:'1'};},processResults:function(data){return {results:data.results||[]};}}}).on('select2:select',function(e){const d=e.params.data||{};$('#rt_conductor_id').val(d.conductor_id||'');$('#rt_patente').val((d.patente_sugerida||'').toUpperCase()).trigger('blur');$('#rt_telefono').val(d.telefono||'');$('#rt_codigo_pais').val(d.telefono_codigo_pais||'+56').trigger('change');}).on('select2:clear',function(){$('#rt_conductor_id,#rt_telefono').val('');});
         $('#rt_transporte_a_cargo').on('change',actualizarModoRecepcionTerramarTransporte);
+        $('#rt_codigo_pais').on('change.documento-conductor',function(){limpiarErrorDocumentoConductorRecepcionTerramar();actualizarAyudaDocumentoConductorRecepcionTerramar();});
+        $('#rt_rut_conductor').on('input.documento-conductor',limpiarErrorDocumentoConductorRecepcionTerramar);
         $('#rt_patente').on('input blur',function(){this.value=String(this.value||'').replace(/\s+/g,' ').trim().toUpperCase();});
+        actualizarAyudaDocumentoConductorRecepcionTerramar();
     }
 
     function limpiarRutaTransportistaRecepcionTerramar(mensaje) {
@@ -1030,7 +1178,7 @@
         $('#rt_ruta_ayuda').text(mensaje || '');
     }
 
-    function cargarRutasTransportistaRecepcionTerramar() {
+    function cargarRutasTransportistaRecepcionTerramar(rutaSeleccionada, tarifaSeleccionada) {
         const transportistaId = $('#rt_empresa_transporte_id').val();
         limpiarRutaTransportistaRecepcionTerramar();
         if (!transportistaId || $('#rt_transporte_a_cargo').val() !== 'Terramar') return;
@@ -1053,6 +1201,13 @@
                 });
                 selector.prop('disabled', !rutas.length);
                 $('#rt_ruta_ayuda').text(response.message || '');
+                const tarifaObjetivo = String(tarifaSeleccionada || '');
+                const rutaObjetivo = String(rutaSeleccionada || '');
+                const opcionObjetivo = selector.find('option').filter(function() {
+                    return (tarifaObjetivo && String($(this).data('tarifa-id') || this.value) === tarifaObjetivo)
+                        || (rutaObjetivo && String($(this).data('ruta-id') || '') === rutaObjetivo);
+                }).first();
+                if (opcionObjetivo.length) selector.val(opcionObjetivo.val()).trigger('change');
             },
             error: function(xhr) {
                 selector.empty().append(new Option('No fue posible cargar rutas', '')).prop('disabled', true);
@@ -1096,10 +1251,21 @@
         const terramar=$('#rt_transporte_a_cargo').val()==='Terramar';
         const cliente=$('#rt_transporte_a_cargo').val()==='Cliente';
         const conductorManual=$('#rt_conductor_manual').val().trim();
-        const rutConductor=$('#rt_rut_conductor').val().trim();
+        let rutConductor=$('#rt_rut_conductor').val().trim();
+        const codigoPais=$('#rt_codigo_pais').val()||'';
         const patente=$('#rt_patente').val().trim().toUpperCase();
         if(cliente && !conductorManual) { swalFront({title:'Atención',text:'Debe ingresar el nombre del conductor.',icon:'warning'});return; }
-        if(cliente && !rutConductor) { swalFront({title:'Atención',text:'Debe ingresar el RUT del conductor.',icon:'warning'});return; }
+        if(cliente) {
+            const validacionDocumento=validarDocumentoConductorRecepcionTerramar(rutConductor,codigoPais);
+            if(!validacionDocumento.valido) {
+                mostrarErrorDocumentoConductorRecepcionTerramar(validacionDocumento.mensaje);
+                swalFront({title:'Identificación inválida',text:validacionDocumento.mensaje,icon:'warning'});
+                return;
+            }
+            limpiarErrorDocumentoConductorRecepcionTerramar();
+            rutConductor=validacionDocumento.normalizado;
+            $('#rt_rut_conductor').val(rutConductor);
+        }
         if(cliente && !patente) { swalFront({title:'Atención',text:'Debe ingresar la patente del camión.',icon:'warning'});return; }
         if(!form.checkValidity()){form.reportValidity();return;}
         const secuenciaId=$('#rt_secuencia').val();
@@ -1122,7 +1288,7 @@
         }
         if (rutaSelector) { rutaSelector.setCustomValidity(''); rutaSelector.classList.remove('is-invalid'); }
         const conductor=terramar?$('#rt_conductor').val()||'':conductorManual;
-        citacionesTemporales.push({
+        const citacionRecepcionTerramar={
             recepcion_terramar:true,tipo_operacion:'RECEPCION',tipo_operacion_texto:'Recepción',
             fecha_llegada:$('#rt_fecha_llegada').val(),hora_citacion:$('#rt_hora_citacion').val(),
             secuencia_id:$('#rt_secuencia').val(),secuencia_nombre:$('#rt_secuencia option:selected').text(),
@@ -1134,16 +1300,19 @@
             empresa_transporte_id:terramar?$('#rt_empresa_transporte_id').val():'',
             ruta_id:terramar?rutaId:'',tarifa_id:terramar?tarifaId:'',conductor:conductor,
             conductor_id:terramar?$('#rt_conductor_id').val():'',conductor_rut:terramar?'':rutConductor,
-            telefono_codigo_pais:$('#rt_codigo_pais').val()||'',telefono_conductor:$('#rt_telefono').val().trim(),
+            telefono_codigo_pais:codigoPais,telefono_conductor:$('#rt_telefono').val().trim(),
             patente:patente,cliente:'',cliente_nombre:'',cliente_codigo:'',inf_24hrs:'',tipo_carga:'',
             tipo_carga_texto:'',codigo:itemOption.data('codigo')||'',pedido:'',proveedor:'',proveedor_nombre:'',
             cantidad_disponible:'',observacion:''
-        });
+        };
+        if (Number.isInteger(indiceRecepcionTerramarEdicion) && citacionesTemporales[indiceRecepcionTerramarEdicion]) {
+            citacionesTemporales[indiceRecepcionTerramarEdicion]=citacionRecepcionTerramar;
+        } else {
+            citacionesTemporales.push(citacionRecepcionTerramar);
+        }
         renderizarCitacionesTemporales();
         cerrarModalEtapa0YMostrarResumen('#ModalCrearRecepcionTerramar');
-        form.reset();
-        $('#rt_codigo_pais').val('+56');
-        actualizarModoRecepcionTerramarTransporte();
+        prepararFormularioRecepcionTerramarNuevo();
     }
     function abrirModalDespachoTerramar() {
         inicializarDespachoTerramar();
@@ -1157,7 +1326,8 @@
         const selector = $('#despacho_terramar_cliente');
         if (selector.data('catalogo-sap-cargado') || selector.data('catalogo-sap-cargando')) return;
         selector.data('catalogo-sap-cargando', true).prop('disabled', true);
-        $.ajax({url: '{% url "api_sap_clientes" %}', type: 'GET', dataType: 'json'})
+        $.ajax({url: '{% url "api_sap_clientes" %}', type: 'GET', dataType: 'json',
+            data: {_empresa_id: $('#empresa_id').val()}})
             .done(function(response) {
                 if (!response || !response.ok) {
                     selector.empty().append(new Option('No fue posible cargar clientes SAP', ''));
@@ -1787,7 +1957,7 @@
         const element = document.getElementById(id);
 
         if (element) {
-            element.value = value || '';
+            element.value = value === undefined || value === null ? '' : value;
         }
     }
 
@@ -2120,7 +2290,8 @@
                 : ''
         );
         setValue('docentry', item.docentry || '');
-        setValue('line_num', item.line_num !== undefined && item.line_num !== null ? item.line_num : item.linenum || '');
+        setValue('line_num', item.line_num !== undefined && item.line_num !== null
+            ? item.line_num : (item.linenum !== undefined && item.linenum !== null ? item.linenum : ''));
         const saldoSeleccionado = Number(String(getValue('cantidad_disponible')).trim().replace(',', '.'));
         const sinSaldoSeleccionado = Number.isFinite(saldoSeleccionado) && saldoSeleccionado <= 0;
         $('#saldo_sap_mensaje').toggleClass('d-none', !sinSaldoSeleccionado);
@@ -2128,7 +2299,6 @@
         if (ES_RECEPCION_SBH) {
             setValue('contenedor', item.contenedor || '');
             actualizarBlRecepcionSbh(item.bl);
-            setValue('guia', item.guia || '');
             setValue('fecha_produccion', item.fecha_produccion || '');
             setValue('fecha_vencimiento', item.fecha_vencimiento || '');
             setValue('cda', item.cda || '');
@@ -2165,7 +2335,7 @@
         if (!ES_RECEPCION_SBH) return;
 
         const bl = String(blSap || '').trim();
-        $('#bl').val(bl).prop('readonly', bl.length > 0);
+        $('#bl').val(bl);
     }
 
     function cargarProductoSapEnSelect(codigo, nombre) {
@@ -2199,8 +2369,12 @@
 
     function limpiarProveedorSap() {
         if ($('#proveedor').length) {
-            $('#proveedor').empty().append(new Option('Proveedor desde Pedido SAP', '', false, false));
-            $('#proveedor').val('').trigger('change');
+            const proveedorSelect = $('#proveedor');
+            const opcionesMaestro = ES_INGRESO_MERCADERIA_SBH
+                ? proveedorSelect.find('option[value^="maestro:"]').detach()
+                : $();
+            proveedorSelect.empty().append(new Option('Proveedor desde Pedido SAP', '', false, false));
+            proveedorSelect.append(opcionesMaestro).val('').trigger('change');
         }
 
         setValue('proveedor_codigo', '');
@@ -2871,7 +3045,6 @@
 
                 contenedor: ES_RECEPCION_SBH ? getValue('contenedor') : '',
                 bl: getValue('bl'),
-                guia: ES_RECEPCION_SBH ? getValue('guia') : '',
                 guia_origen_prosesa: esProsesaPiso2Seleccionado() ? getValue('guia_origen_prosesa').trim() : '',
                 fecha_produccion: ES_RECEPCION_SBH ? getValue('fecha_produccion') : '',
                 fecha_vencimiento: ES_RECEPCION_SBH ? getValue('fecha_vencimiento') : '',
@@ -2893,6 +3066,8 @@
 
             if (codigoSecuencia === CODIGO_PROSESA_PISO_2) {
                 Object.assign(citacion, origenProsesaPiso2Cargado.datos, {
+                    estanque_destino: citacion.estanque_destino,
+                    estanque_destino_texto: citacion.estanque_destino_texto,
                     guia_origen_prosesa: origenProsesaPiso2Cargado.guia,
                     _prosesa_origen_id: origenProsesaPiso2Cargado.origen_id,
                     patente_retiro_prosesa: normalizarPatenteRetiroProsesa(
@@ -2906,6 +3081,7 @@
                     )
                 });
             }
+            delete citacion.guia;
             citacionesTemporales.push(citacion);
         }
 
@@ -2957,9 +3133,7 @@
         const estado = estadoTotalDespachoSbh();
         const formato = $('#despacho_formato');
         $('#despacho_total_planificado').text(toneladasNaturalesSbh(estado.total));
-        formato.prop('disabled', !estado.valido);
         if (!estado.valido) {
-            formato.val('').trigger('change.select2');
             camionesPlanificadosDespachoSbh = [];
             firmaCalculoCamionesDespachoSbh = '';
             $('#despacho_resumen_capacidad, #despacho_camiones_planificados_seccion').addClass('d-none');
@@ -3613,7 +3787,10 @@
     function renderizarFilaRecepcionTerramar(item, index) {
         return `
             <td class="col-acciones">
-                <button type="button" class="btn btn-sm btn-danger" onclick="eliminarCitacionTemporal(${index})">Eliminar</button>
+                <div class="acciones-recepcion-terramar-temporal">
+                    <button type="button" class="btn btn-sm btn-warning" onclick="abrirEditarRecepcionTerramarTemporal(${index})"><i class="fas fa-edit" aria-hidden="true"></i> Editar</button>
+                    <button type="button" class="btn btn-sm btn-danger" onclick="eliminarCitacionTemporal(${index})"><i class="fas fa-trash" aria-hidden="true"></i> Eliminar</button>
+                </div>
             </td>
             <td>${formatearFechaTabla(item.fecha_llegada)}</td>
             <td>${escapeHtml(item.tipo_operacion_texto || 'Recepción')}</td>
@@ -3902,6 +4079,7 @@
     }
 
     function guardarPlanificacionConCitaciones() {
+        if (guardandoPlanificacion) return;
         if (citacionesTemporales.length === 0) {
             swalFront({
                 title: 'Atención',
@@ -3919,6 +4097,7 @@
 
         formData.append('citaciones_json', JSON.stringify(citacionesTemporales));
         formData.append('cantidad_repetir', citacionesTemporales.length);
+        if (ES_RECEPCION_SBH) formData.append('idempotency_key', CLAVE_IDEMPOTENCIA_PLANIFICACION);
         if (PLANIFICACION_EXISTENTE_ID) formData.append('planificacion_existente_id', PLANIFICACION_EXISTENTE_ID);
         if (ES_DESPACHO_SBH_ETAPA0) formData.append('despacho_sbh_etapa0', '1');
         formData.append('es_sobrecupo', esSobrecupo);
@@ -3930,6 +4109,8 @@
             formData.append('solicitud_no_planificado_id', SOLICITUD_NO_PLANIFICADO_ID);
         }
 
+        guardandoPlanificacion = true;
+        $('.btn-guardar-planificacion').prop('disabled', true);
         $.ajax({
             url: '/crear-planificacion-citacion/',
             type: 'POST',
@@ -3943,6 +4124,8 @@
                 console.log('Respuesta guardar planificación:', response);
 
                 if (!response.success) {
+                    guardandoPlanificacion = false;
+                    $('.btn-guardar-planificacion').prop('disabled', false);
                     swalFront({
                         title: 'Error',
                         text: response.message || 'No fue posible crear la planificación.',
@@ -3963,6 +4146,8 @@
                 });
             },
             error: function (xhr) {
+                guardandoPlanificacion = false;
+                $('.btn-guardar-planificacion').prop('disabled', false);
                 console.error('Error guardar planificación:', xhr.responseText);
 
                 swalFront({
@@ -4307,7 +4492,6 @@
             'codigo_proveedor_sap',
             'bl',
             'contenedor',
-            'guia',
             'fecha_produccion',
             'fecha_vencimiento',
             'cda',
@@ -4352,7 +4536,6 @@
             'line_num',
             'bl',
             'contenedor',
-            'guia',
             'fecha_produccion',
             'fecha_vencimiento',
             'cda',

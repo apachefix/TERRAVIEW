@@ -42,6 +42,7 @@ class RecepcionSbhPesoWorkflowTests(SimpleTestCase):
             'RECEPCION_BODEGA_EXTERNA', 'RECEPCION_PROSESA_PISO_1',
             'RECEPCION_PROSESA_PISO_2', 'RECEPCION_ESTANQUE_SBH',
             'RECEPCION_TRASVASIJE',
+            'RECEPCION_TRANSFERENCIA_SBH',
             'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD',
             'RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD',
             'RECEPCION_PATIO_LF_CON_CALIDAD',
@@ -63,7 +64,6 @@ class RecepcionSbhPesoWorkflowTests(SimpleTestCase):
 
     def test_flujos_sin_peso_guia_no_se_obligan(self):
         for codigo in (
-            'RECEPCION_TRANSFERENCIA_SBH',
             'RECEPCION_NEW_JERSEY_P2_OPERACION_INTERNA',
             'RECEPCION_NEW_JERSEY_P3_RETIRO_VACIO',
         ):

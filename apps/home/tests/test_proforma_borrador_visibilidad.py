@@ -151,6 +151,26 @@ class ProformaBorradorVisibilidadTests(
         ) or []
         return [fila[0] for fila in filas]
 
+    def test_post_manipulado_con_recepcion_y_despacho_es_rechazado(self):
+        despacho = self._crear_citacion_compatible('MIXTO02')
+        despacho.CI_CTIPO = 'DESPACHO'
+        despacho.save(update_fields=['CI_CTIPO'])
+
+        respuesta = self._post_continuar([self.citacion, despacho], follow=True)
+
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(
+            respuesta,
+            'No es posible crear una misma proforma con citaciones de '
+            'Recepción y Despacho.',
+        )
+        self.assertEqual(PROFORMA.objects.count(), 0)
+        self.assertEqual(CITACION_PROFORMA.objects.count(), 0)
+        self.citacion.refresh_from_db()
+        despacho.refresh_from_db()
+        self.assertFalse(self.citacion.CI_BCONFORME)
+        self.assertFalse(despacho.CI_BCONFORME)
+
     def test_flujo_crea_asocia_oculta_lista_y_abre_detalle(self):
         self.citacion.CI_NVALORTARIFA = 127670
         self.citacion.save(update_fields=['CI_NVALORTARIFA'])
@@ -162,7 +182,7 @@ class ProformaBorradorVisibilidadTests(
         asociacion = CITACION_PROFORMA.objects.get(CI_NID=self.citacion)
         self.assertRedirects(
             respuesta,
-            reverse('proforma_listone', args=[proforma.pk]),
+            reverse('proforma_terramar_detalle', args=[proforma.pk]),
             fetch_redirect_response=False,
         )
         self.assertEqual(asociacion.PRO_NID, proforma)
@@ -181,6 +201,20 @@ class ProformaBorradorVisibilidadTests(
         self.assertContains(listado, TRANSPORTE)
         self.assertContains(listado, 'RECEPCION')
         self.assertEqual(detalle.status_code, 200)
+
+    def test_salida_confirmada_visible_puede_generar_borrador(self):
+        self.camion.CPA_CESTADO = self.camion.ESTADO_SALIDA_CONFIRMADA
+        self.camion.save(update_fields=['CPA_CESTADO'])
+        self.citacion.CI_NVALORTARIFA = 127670
+        self.citacion.save(update_fields=['CI_NVALORTARIFA'])
+        self.assertIn(self.citacion.pk, self._ids_pendientes())
+
+        respuesta = self._post_continuar([self.citacion])
+
+        self.assertEqual(respuesta.status_code, 302)
+        asociacion = CITACION_PROFORMA.objects.get(CI_NID=self.citacion)
+        self.assertEqual(asociacion.CIP_NSUBTOTAL, 127670)
+        self.assertNotIn(self.citacion.pk, self._ids_pendientes())
 
     @patch(
         'apps.home.services.proforma_mensual.crear_o_ampliar_proforma_mensual',
@@ -211,7 +245,7 @@ class ProformaBorradorVisibilidadTests(
         self.assertEqual(primera_respuesta.status_code, 302)
         self.assertRedirects(
             segunda_respuesta,
-            reverse('proforma_listone', args=[proforma.pk]),
+            reverse('proforma_terramar_detalle', args=[proforma.pk]),
             fetch_redirect_response=False,
         )
         self.assertEqual(PROFORMA.objects.count(), 1)
@@ -219,7 +253,7 @@ class ProformaBorradorVisibilidadTests(
             CITACION_PROFORMA.objects.filter(PRO_NID=proforma).count(), 2
         )
 
-    def test_autorizada_no_se_modifica(self):
+    def test_autorizada_permanece_y_nueva_citacion_crea_otro_borrador(self):
         inicio, fin = periodo_citacion(self.citacion)
         autorizada = PROFORMA.objects.create(
             EP_NID=self.empresa,
@@ -242,10 +276,13 @@ class ProformaBorradorVisibilidadTests(
         self.assertEqual(respuesta.status_code, 302)
         self.citacion.refresh_from_db()
         autorizada.refresh_from_db()
-        self.assertFalse(self.citacion.CI_BCONFORME)
+        self.assertTrue(self.citacion.CI_BCONFORME)
         self.assertIsNone(self.citacion.PRO_NID_id)
-        self.assertFalse(CITACION_PROFORMA.objects.exists())
+        nueva = CITACION_PROFORMA.objects.get(CI_NID=self.citacion).PRO_NID
+        self.assertNotEqual(nueva.pk, autorizada.pk)
+        self.assertEqual(nueva.PRO_CESTADO, 'CREADO')
         self.assertEqual(autorizada.PRO_CESTADO, 'AUTORIZADO')
+        self.assertFalse(autorizada.PRO_BBORRADOR)
 
     def test_tres_historicas_crean_un_borrador_sin_reescribir_pro_nid(self):
         segunda = self._crear_citacion_compatible('VIS003')
@@ -347,7 +384,7 @@ class ProformaBorradorVisibilidadTests(
         proforma = PROFORMA.objects.get()
         self.assertRedirects(
             respuesta,
-            reverse('proforma_listone', args=[proforma.pk]),
+            reverse('proforma_terramar_detalle', args=[proforma.pk]),
             fetch_redirect_response=False,
         )
         self.assertTrue(CITACION_PROFORMA.objects.filter(

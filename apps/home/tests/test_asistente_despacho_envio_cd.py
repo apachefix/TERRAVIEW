@@ -199,8 +199,8 @@ class AccionesAsistenteDespachoTemplateTests(SimpleTestCase):
             template,
         )
         self.assertIn('id="btn_revision_aprobar"', template)
-        self.assertIn('Enviar a Asistente_C_D', template)
-        self.assertGreaterEqual(template.count('<div class="accion-log-asociacion">'), 4)
+        self.assertIn('response.accion_revision_display', template)
+        self.assertGreaterEqual(template.count('accion-log-asociacion'), 4)
         self.assertIn('.accion-log-asociacion {', template)
         regla = template[template.index('.accion-log-asociacion {'):template.index('.acciones-enviada {')]
         self.assertIn('display: inline-flex;', regla)

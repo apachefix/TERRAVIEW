@@ -2,18 +2,56 @@ $(document).ready(function() {
     setTimeout(function() {
 
         // [ HTML5 Export Buttons ]
-        $('#basic-btn').DataTable({
+        var basicBtnOptions = {
             dom: 'Bfrtip',
             buttons: ['copy', 'csv', 'excel',  'print'],
             // buttons: ['copy', 'csv', 'excel', 'pdf', 'print'],
             aaSorting: [],
-        });
-        $('#basic-btn1').DataTable({
+        };
+        if ($('#basic-btn').hasClass('despacho-sbh-citations')) {
+            basicBtnOptions.columnDefs = [{
+                targets: 0,
+                width: '220px'
+            }];
+        }
+        $('#basic-btn').DataTable(basicBtnOptions);
+        var basicBtn1Options = {
             dom: 'Bfrtip',
             buttons: ['copy', 'csv', 'excel',  'print'],
             // buttons: ['copy', 'csv', 'excel', 'pdf', 'print'],
             aaSorting: [],
-        });
+        };
+        if ($('#basic-btn1').hasClass('asistente-cd-sbh-summary')) {
+            var columnasResumenAsistenteCd = [1, 2, 3, 4, 5, 6, 7];
+            var formatoExportacionResumenAsistenteCd = {
+                body: function(data, row, column, node) {
+                    var valorExportacion = $(node).attr('data-export');
+                    var valor = valorExportacion || $('<div>').html(data).text();
+                    return valor.replace(/\s+/g, ' ').trim();
+                }
+            };
+            basicBtn1Options.buttons = [
+                {extend: 'copyHtml5', exportOptions: {columns: columnasResumenAsistenteCd, format: formatoExportacionResumenAsistenteCd}},
+                {extend: 'csvHtml5', exportOptions: {columns: columnasResumenAsistenteCd, format: formatoExportacionResumenAsistenteCd}},
+                {extend: 'excelHtml5', exportOptions: {columns: columnasResumenAsistenteCd, format: formatoExportacionResumenAsistenteCd}},
+                {extend: 'print', exportOptions: {columns: columnasResumenAsistenteCd, format: formatoExportacionResumenAsistenteCd}}
+            ];
+            basicBtn1Options.columnDefs = [
+                {
+                    targets: 0,
+                    orderable: false,
+                    searchable: false,
+                    width: '60px',
+                    className: 'text-center'
+                },
+                {
+                    targets: columnasResumenAsistenteCd,
+                    orderable: true,
+                    searchable: true
+                }
+            ];
+        }
+        $('#basic-btn1').DataTable(basicBtn1Options);
         $('#basic-btn2').DataTable({
             dom: 'Bfrtip',
             buttons: ['copy', 'csv', 'excel',  'print'],

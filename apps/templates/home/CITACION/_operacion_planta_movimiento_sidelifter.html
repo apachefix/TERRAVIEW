@@ -1,0 +1,63 @@
+<div class="op-lab-panel op-result-dashboard-panel movimiento-sidelifter-box">
+    <div class="op-lab-title"><i class="fas fa-truck-loading"></i> Movimiento de contenedor</div>
+    <div class="op-field-summary-grid mb-3">
+        <div class="op-field-summary-card">
+            <div class="op-field-summary-label">Estado</div>
+            <div class="op-field-summary-value">{{ paso.movimiento_sidelifter.estado }}</div>
+        </div>
+        <div class="op-field-summary-card">
+            <div class="op-field-summary-label">Inicio</div>
+            <div class="op-field-summary-value">{{ paso.movimiento_sidelifter.inicio_iso|default:'Sin iniciar' }}</div>
+            {% if paso.movimiento_sidelifter.usuario_inicio %}<small>Por {{ paso.movimiento_sidelifter.usuario_inicio }}</small>{% endif %}
+        </div>
+        <div class="op-field-summary-card">
+            <div class="op-field-summary-label">Fin</div>
+            <div class="op-field-summary-value">{{ paso.movimiento_sidelifter.fin_iso|default:'Sin finalizar' }}</div>
+            {% if paso.movimiento_sidelifter.usuario_fin %}<small>Por {{ paso.movimiento_sidelifter.usuario_fin }}</small>{% endif %}
+        </div>
+        <div class="op-field-summary-card">
+            <div class="op-field-summary-label">Duración</div>
+            <div class="op-field-summary-value movimiento-sidelifter-tiempo"
+                 {% if paso.movimiento_sidelifter.iniciada and not paso.movimiento_sidelifter.finalizada %}data-inicio-iso="{{ paso.movimiento_sidelifter.inicio_iso }}"{% endif %}>{{ paso.movimiento_sidelifter.duracion_legible }}</div>
+        </div>
+    </div>
+    {% if paso.activo and paso.puede_editar and not paso.movimiento_sidelifter.finalizada %}
+    <form method="post" action="{% url 'operacion_planta_guardar_paso' citacion.id %}" class="form-movimiento-sidelifter">
+        {% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
+        <input type="hidden" name="empresa_id" value="{{ empresa_activa_id }}">
+        <input type="hidden" name="paso" value="{{ paso.nombre }}">
+        <input type="hidden" name="accion" value="guardar_comentario">
+        <label for="observacion-movimiento-{{ citacion.id }}">Observación</label>
+        <textarea id="observacion-movimiento-{{ citacion.id }}" name="observacion" class="form-control mb-3" rows="2">{{ paso.movimiento_sidelifter.observacion|default:'' }}</textarea>
+        <button type="submit" class="op-glass-button is-secondary mb-3">Guardar comentario</button>
+    </form>
+    <form method="post" action="{% url 'operacion_planta_guardar_paso' citacion.id %}" class="form-movimiento-sidelifter">
+        {% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
+        <input type="hidden" name="empresa_id" value="{{ empresa_activa_id }}">
+        <input type="hidden" name="paso" value="{{ paso.nombre }}">
+        {% if paso.movimiento_sidelifter.iniciada %}
+        <input type="hidden" name="accion" value="finalizar">
+        <button type="submit" class="op-glass-button is-success">Finalizar movimiento</button>
+        {% else %}
+        <input type="hidden" name="accion" value="iniciar">
+        <button type="submit" class="op-glass-button is-secondary">Iniciar movimiento</button>
+        {% endif %}
+    </form>
+    {% endif %}
+    {% if paso.movimiento_sidelifter.observacion %}
+    <div class="mt-3">
+        <strong>Observación guardada</strong>
+        <div>{{ paso.movimiento_sidelifter.observacion }}</div>
+    </div>
+    {% endif %}
+    {% if paso.movimiento_sidelifter.historial_observaciones %}
+    <div class="mt-3">
+        <strong>Historial de comentarios</strong>
+        {% for comentario in paso.movimiento_sidelifter.historial_observaciones %}
+        <div class="mt-2">{{ comentario.texto }} <small>— {{ comentario.usuario }} · {{ comentario.fecha_iso }}</small></div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>

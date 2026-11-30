@@ -4,7 +4,6 @@ import json
 import re
 from decimal import Decimal, InvalidOperation
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from requests.exceptions import HTTPError
@@ -14,6 +13,7 @@ from apps.integrations.sap_b1.sap_recepcion import (
     LOG_PURCHASE_DELIVERY_NOTE_PROSESA_PISO_1,
     obtener_fecha_sistema_sap,
     obtener_lote_sap_prosesa_piso_1,
+    resolver_bodega_virtual_prosesa,
 )
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
 
@@ -217,13 +217,13 @@ def build_stock_transfer_prosesa_piso_2(citacion):
     source['citacion_piso_1'] = relacion.CI_NID_ORIGEN_id
     detalle = getattr(citacion, 'detalle_operacional', None)
     item_code = str(getattr(detalle, 'CDO_CCODIGO_SAP', '') or '').strip()
-    origen = str(getattr(settings, 'BODEGA_VIRTUAL', '') or '').strip()
+    origen = resolver_bodega_virtual_prosesa()
     destino = str(getattr(detalle, 'CDO_CESTANQUE_DESTINO', '') or '').strip()
     source.update({'item_code': item_code, 'origen': origen, 'destino': destino})
     if not item_code:
         errors.append('Falta ItemCode SAP de Piso 2.')
     if not origen:
-        errors.append('Falta settings.BODEGA_VIRTUAL.')
+        errors.append('Falta BODEGA_VIRTUAL para el origen SAP intermedio PROSESA.')
     if not destino:
         errors.append('Falta el TK/estanque destino PROSESA.')
     if origen and destino and origen == destino:
@@ -399,7 +399,7 @@ def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user):
     }
     with transaction.atomic():
         CITACION.objects.select_for_update().get(
-            pk=citacion.pk, EP_NID_id=2, CI_BHABILITADO=True,
+            pk=citacion.pk, EP_NID_id=2, CI_BHABILITADO=True, CI_BARCHIVADO=False,
         )
         estado = estado_local_transferencia_prosesa_piso_2(citacion)
         if estado['bloqueada']:

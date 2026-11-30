@@ -1,0 +1,65 @@
+{% extends "layouts/base.html" %}
+{% block title %}Traslado #{{ detalle.CI_NID_id }}{% endblock %}
+{% block content %}
+<section class="pcoded-main-container"><div class="pcoded-content">
+  {% for message in messages %}<div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>{% endfor %}
+  <div class="page-header"><div class="page-block"><div class="page-header-title"><h4>Traslado entre bodegas #{{ detalle.CI_NID_id }}</h4></div>
+    <ul class="breadcrumb"><li class="breadcrumb-item"><a href="{% url 'traslado_bodegas_registro' %}?_empresa_id=1">Traslados</a></li><li class="breadcrumb-item">Operaci&oacute;n Planta</li></ul>
+  </div></div>
+  <div class="card"><div class="card-body"><div class="row">
+    <div class="col-md-3"><strong>Patente</strong><div>{{ detalle.TBD_CPATENTE }}</div></div><div class="col-md-3"><strong>Origen</strong><div>{{ detalle.origen_nombre }} <small class="text-muted">({{ detalle.origen_ambito_display }})</small></div></div>
+    <div class="col-md-3"><strong>Destino</strong><div>{{ detalle.destino_nombre }} <small class="text-muted">({{ detalle.destino_ambito_display }})</small></div></div><div class="col-md-3"><strong>Insumo</strong><div>{{ detalle.insumo_display }}</div></div>
+    <div class="col-md-3 mt-3"><strong>Conductor</strong><div>{{ detalle.TBD_CCONDUCTOR }}</div></div><div class="col-md-3 mt-3"><strong>Celular</strong><div>{{ detalle.TBD_CCELULAR }}</div></div>
+    <div class="col-md-3 mt-3"><strong>Transportista</strong><div>{{ detalle.TBD_CTRANSPORTISTA }}</div></div><div class="col-md-3 mt-3"><strong>Tarifa</strong><div>{{ detalle.TBD_CTARIFA }}</div></div>
+  </div></div></div>
+  <div class="card"><div class="card-header"><h5>Flujo operacional sin pesajes</h5></div><div class="card-body"><ol class="mb-0">
+    {% for codigo, nombre, perfil in pasos %}<li class="mb-2 {% if paso_actual.0 == codigo %}font-weight-bold text-primary{% endif %}">{{ nombre }} <small class="text-muted">&mdash; {{ perfil }}</small>{% if paso_actual.0 == codigo %} <span class="badge badge-primary">ACTUAL</span>{% endif %}</li>{% endfor %}
+  </ol></div></div>
+  {% if paso_actual %}
+  <div class="card"><div class="card-header"><h5>{{ paso_actual.1 }}</h5></div><div class="card-body">
+    <p>Responsable: <strong>{{ paso_actual.2 }}</strong></p>
+    {% if puede_operar %}
+      {% if paso_actual.0 == 'LLEGADA_PATIO' %}
+      <form method="post" action="{% url 'traslado_bodegas_confirmar_llegada' detalle.CI_NID_id %}">{% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="1">
+        <div class="form-group"><label>Observaci&oacute;n</label><textarea name="observacion" class="form-control"></textarea></div>
+        <button class="btn btn-primary">Confirmar llegada y asociar cami&oacute;n</button>
+      </form>
+      {% elif paso_actual.0 == 'CARGA_CONFORME' or paso_actual.0 == 'DESCARGA_CONFORME' %}
+      <form method="post" action="{% url 'traslado_bodegas_guardar_comentario' detalle.CI_NID_id %}">{% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="1">
+        <div class="form-group">
+          <label>Comentario de revisi&oacute;n</label>
+          <textarea name="observacion" class="form-control">{{ comentario_paso.TBC_COBSERVACION|default:'' }}</textarea>
+          {% if comentario_paso %}<small class="form-text text-muted">&Uacute;ltima modificaci&oacute;n: {{ comentario_paso.TBC_FFECHAMODIFICACION|date:"d/m/Y H:i" }} por {{ comentario_paso.US_NID.username }}.</small>{% endif %}
+        </div>
+        <button class="btn btn-outline-primary" type="submit">Guardar comentario</button>
+      </form>
+      <hr>
+      <h6>Adjuntar documento</h6>
+      <form enctype="multipart/form-data" method="post" action="{% url 'traslado_bodegas_subir_documento' detalle.CI_NID_id %}">{% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="1">
+        <div class="form-row">
+          <div class="form-group col-md-4"><select class="form-control" name="tipo" required><option value="GUIA">Gu&iacute;a</option><option value="FOTO">Foto</option><option value="ENTREGA">Documento de entrega</option><option value="OTRO">Otro</option></select></div>
+          <div class="form-group col-md-6"><input class="form-control" type="file" name="archivo" required></div>
+          <div class="col-md-2"><button class="btn btn-outline-primary" type="submit">Adjuntar</button></div>
+        </div>
+      </form>
+      {% if paso_actual.0 == 'CARGA_CONFORME' and not tiene_guia_carga %}<div class="alert alert-warning">Debe adjuntar la Gu&iacute;a antes de finalizar Carga Conforme.</div>{% endif %}
+      <form method="post" action="{% url 'traslado_bodegas_completar_paso' detalle.CI_NID_id %}">{% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="1">
+        {% if paso_actual.0 == 'CARGA_CONFORME' %}<button class="btn btn-primary" type="submit">FINALIZAR CARGA CONFORME</button>{% else %}<button class="btn btn-primary" type="submit">FINALIZAR DESCARGA CONFORME</button>{% endif %}
+      </form>
+      {% else %}
+      <form method="post" action="{% url 'traslado_bodegas_completar_paso' detalle.CI_NID_id %}">{% csrf_token %}
+        <input type="hidden" name="_empresa_id" value="1">
+        <div class="form-group"><label>Observaci&oacute;n</label><textarea name="observacion" class="form-control"></textarea></div>
+        <button class="btn btn-primary">Finalizar {{ paso_actual.1 }}</button>
+      </form>
+      {% endif %}
+    {% else %}<div class="alert alert-info mb-0">Paso disponible en modo lectura. La acci&oacute;n corresponde a {{ paso_actual.2 }}.</div>{% endif %}
+  </div></div>
+  {% else %}<div class="alert alert-success">Traslado terminado y patente liberada. La tarifa qued&oacute; disponible para Proforma.</div>{% endif %}
+  <div class="card"><div class="card-header"><h5>Documentos</h5></div><div class="card-body"><ul class="mb-0">{% for d in documentos %}<li>{{ d.get_CD_CTIPO_display }} &mdash; <a target="_blank" rel="noopener" href="{% url 'traslado_bodegas_documento' d.id %}">{{ d.CD_CNOMBRE_ARCHIVO }}</a>{% if d.CD_CETAPA %} <small class="text-muted">({{ d.CD_CETAPA }})</small>{% endif %}</li>{% empty %}<li class="text-muted">Sin documentos adjuntos.</li>{% endfor %}</ul></div></div>
+</div></section>
+{% endblock content %}

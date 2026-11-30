@@ -32,6 +32,7 @@ from apps.home.models import (
     PERFIL_USUARIO,
     PLANIFICACION,
     SECUENCIA,
+    SOCIONEGOCIO,
     SYSLOGGER,
     USERS_EMPRESA,
 )
@@ -62,6 +63,13 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
             EP_CBASEDATOS='otra_test',
             EP_CUSUARIOSBD='test',
             EP_CPORT='5432',
+        )
+        cls.transportista = SOCIONEGOCIO.objects.create(
+            EP_NID=cls.empresa,
+            SN_CCODIGO_SAP='TR-ETAPA2',
+            SN_CRAZONSOCIAL='TRANSPORTES ETAPA 2',
+            SN_CRUT='76.000.000-1',
+            SN_CTIPO='S',
         )
         for user in (cls.operador, cls.bodega, cls.recepcion, cls.despacho, cls.guardia):
             USERS_EMPRESA.objects.create(US_NID=user, EP_NID=cls.empresa)
@@ -194,6 +202,8 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
         self.camion = CAMION_PATIO.objects.create(
             EP_NID=self.empresa,
             CI_NID=self.citacion,
+            transporte_a_cargo='TERRAMAR',
+            CPA_CTRANSPORTISTA_DECLARADO=self.transportista.SN_CRAZONSOCIAL,
             CPA_CPATENTE='ABCD12',
             CPA_CNOMBRE_CONDUCTOR='Conductor Terramar',
             CPA_CTELEFONO_CONDUCTOR='912345678',
@@ -278,13 +288,20 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
             {'documentacion_validada': '1', 'observacion': 'Documentos revisados y conformes.'},
         )
 
+    def conformidad_externa(self):
+        return self.post(self.recepcion, 'ajax_operacion_planta_validar_documentacion_terramar', {
+            'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI',
+            'observacion_conformidad': 'Recepción externa conforme.',
+        })
+
     def timbrar(self, user=None):
         paso_activo = views.obtener_paso_activo_operacion(self.citacion)[0]
         responsable = user or (
             self.recepcion
             if (
-                self.secuencia.SE_CCODIGO == 'RECEPCION_TERRAMAR'
-                and paso_activo == views.PASO_DOCUMENTACION_TERRAMAR
+                (self.secuencia.SE_CCODIGO == 'RECEPCION_TERRAMAR'
+                 and paso_activo == views.PASO_DOCUMENTACION_TERRAMAR)
+                or self.secuencia.SE_CCODIGO == 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
             )
             else self.despacho
         )
@@ -574,17 +591,49 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
     def test_exportacion_admite_bodega_externa_y_restringe_perfil(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
         self.secuencia.save(update_fields=['SE_CCODIGO'])
-        self.assertEqual(self.validar_documentacion().status_code, 200)
         _, pasos = views.obtener_pasos_operacion_citacion(self.citacion)
-        self.assertEqual(dict(pasos)['Autorizar Salida'], ['ASISTENTE DESPACHO'])
+        self.assertNotIn('Autorizar Salida', dict(pasos))
+        self.client.force_login(self.recepcion)
+        panel = self.client.get(self.endpoint('operacion_planta_citacion'))
+        self.assertContains(panel, 'Documentos de salida obligatorios')
+        paso = next(item for item in panel.context['pasos'] if item['nombre'] == 'Documentación')
+        self.assertTrue(paso['puede_editar'])
+        self.assertEqual(paso['responsable'], 'Asistente Recepción')
+        self.assertEqual(self.timbrar(self.recepcion).status_code, 200)
+        forbidden = self.exportar(self.despacho)
+        self.assertEqual(forbidden.status_code, 403, forbidden.content)
+        allowed = self.exportar(self.recepcion)
+        self.assertEqual(allowed.status_code, 200, allowed.content)
+
+    def test_bodega_externa_indicador_por_perfil_y_multiperfil(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
+        self.secuencia.save(update_fields=['SE_CCODIGO'])
+        OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.guardia, EP_NID=self.empresa, PL_NID=self.planificacion,
+            CI_NID=self.citacion, OPL_CPASO='Habilitar Operacion Planta',
+            OPL_CPERFIL_RESPONSABLE='GUARDIA PORTERIA',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        )
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[:2],
+                         ('Documentación', ['ASISTENTE RECEPCION']))
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(self.recepcion, 1))
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(self.despacho, 1))
+        self.client.force_login(self.recepcion)
+        panel = self.client.get(self.endpoint('operacion_planta_citacion'))
+        self.assertTrue(panel.context['operacion_planta_tiene_pendiente'])
         self.client.force_login(self.despacho)
         panel = self.client.get(self.endpoint('operacion_planta_citacion'))
-        self.assertContains(panel, 'Paquete documental de salida')
-        self.assertEqual(self.timbrar().status_code, 200)
-        forbidden = self.exportar(self.recepcion)
-        self.assertEqual(forbidden.status_code, 403, forbidden.content)
-        allowed = self.exportar()
-        self.assertEqual(allowed.status_code, 200, allowed.content)
+        self.assertFalse(panel.context['operacion_planta_tiene_pendiente'])
+        paso = next(item for item in panel.context['pasos'] if item['nombre'] == 'Documentación')
+        self.assertFalse(paso['puede_editar'])
+        perfil_recepcion = PERFIL.objects.create(
+            US_NID=self.recepcion, PR_CCODIGO='ASISTENTE_RECEPCION',
+            PR_CNOMBRE='Asistente Recepción', PR_BHABILITADO=True,
+        )
+        PERFIL_USUARIO.objects.create(US_NID=self.despacho, PR_NID=perfil_recepcion, PE_BHABILITADO=True)
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(self.despacho, 1))
+        self.assertNotIn('Autorizar Salida', dict(views.PASOS_DESPACHO_TERRAMAR))
+        self.assertNotIn('Autorizar Salida', dict(views.PASOS_DESPACHO_TERRAMAR_BODEGA_EXTERNA_RELLENO))
 
     def test_exportacion_rechaza_sbh_sin_carpeta_ni_auditoria(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_ESTANQUE_SBH'
@@ -677,15 +726,16 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
         self.assertEqual(response.status_code, 409, response.content)
         self.assertIn('ticket', response.json()['message'].lower())
 
-    def test_timbraje_en_documentacion_no_se_renderiza_en_bodega_externa(self):
+    def test_timbraje_en_documentacion_se_renderiza_en_bodega_externa(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
         self.secuencia.save(update_fields=['SE_CCODIGO'])
         self.client.force_login(self.recepcion)
         response = self.client.get(self.endpoint('operacion_planta_citacion'))
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertNotContains(response, 'class="btn btn-dark btn-timbrar-documentos-terramar"')
-        self.assertEqual(self.validar_documentacion().status_code, 200)
+        self.assertContains(response, 'class="btn btn-dark btn-timbrar-documentos-terramar"')
         self.assertEqual(self.timbrar().status_code, 200)
+        self.assertEqual(self.conformidad_externa().status_code, 200)
+        self.assertEqual(self.validar_documentacion().status_code, 200)
 
     def test_panel_documentacion_renderiza_autorizacion_final_y_cinco_etapas(self):
         _, pasos = views.obtener_pasos_operacion_citacion(self.citacion)
@@ -1051,8 +1101,13 @@ class OperacionPlantaTerramarEtapa2Tests(TestCase):
     def test_segunda_secuencia_terramar_comparte_etapa2(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_TERRAMAR_BODEGA_EXTERNA'
         self.secuencia.save(update_fields=['SE_CCODIGO'])
+        self.assertEqual(self.timbrar(self.recepcion).status_code, 200)
+        self.assertEqual(self.conformidad_externa().status_code, 200)
         self.assertEqual(self.validar_documentacion().status_code, 200)
-        self.assertEqual(self.timbrar().status_code, 200)
-        self.assertEqual(self.post(self.despacho, 'ajax_operacion_planta_autorizar_salida').status_code, 200)
+        self.assertEqual(self.post(self.despacho, 'ajax_operacion_planta_autorizar_salida').status_code, 403)
+        self.assertEqual(self.post(self.recepcion, 'ajax_operacion_planta_autorizar_salida').status_code, 409)
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO='Autorizar Salida',
+        ).exists())
         confirmed = self.post(self.guardia, 'operacion_planta_guardar_paso', {'paso': 'Confirmar Salida'})
         self.assertEqual(confirmed.status_code, 200, confirmed.content)

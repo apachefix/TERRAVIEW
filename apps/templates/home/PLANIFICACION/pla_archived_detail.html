@@ -1,4 +1,5 @@
 {% extends 'layouts/base.html' %}
+{% load planificacion_presentacion %}
 
 {% block title %}Resumen histórico de planificación{% endblock title %}
 
@@ -125,7 +126,7 @@
                         <div class="card-body">
                             <dl class="row history-meta">
                                 <dt class="col-sm-3 col-lg-2">Tipo</dt>
-                                <dd class="col-sm-9 col-lg-4">{{ planificacion.PL_CTIPOCUPO }}</dd>
+                                <dd class="col-sm-9 col-lg-4">{{ planificacion|tipo_planificacion_visible }}</dd>
                                 <dt class="col-sm-3 col-lg-2">Fecha</dt>
                                 <dd class="col-sm-9 col-lg-4">{{ planificacion.PL_FFECHAINICIO|date:'d/m/Y' }}</dd>
                                 <dt class="col-sm-3 col-lg-2">Empresa</dt>
@@ -140,6 +141,21 @@
                 </div>
             </div>
 
+            {% if planificacion.EP_NID_id == 1 %}
+            <div class="card"><div class="card-body">
+                <h5>Archivadas individualmente: {{ summary.citaciones_archivadas }}</h5>
+                <p>Son antecedentes históricos; no se contabilizan como citaciones abiertas.</p>
+                <p>Total de camiones recibidos: citaciones terminadas con asociación válida, sin sumar nuevamente solicitudes no planificadas vinculadas.</p>
+                <div class="table-responsive"><table class="table table-sm table-bordered">
+                    <thead><tr><th>Citación</th><th>Patente</th><th>Estado operacional conservado</th></tr></thead>
+                    <tbody>{% for fila in archived_citations %}<tr><td>{{ fila.numero }}</td><td>{{ fila.patente|default:'Sin registrar' }}</td><td>{{ fila.estado }}</td></tr>
+                    {% empty %}<tr><td colspan="3">Sin citaciones archivadas individualmente.</td></tr>{% endfor %}</tbody>
+                </table></div>
+                {% for fila in association_history %}<p>Citación {{ fila.numero }} — antecedentes:
+                    {% for camion in fila.asociaciones %}Patio #{{ camion.id }} ({{ camion.CPA_CESTADO }}){% if not forloop.last %}; {% endif %}{% endfor %}.
+                    CANCELADO y RECHAZADO no suman como asociación válida.</p>{% endfor %}
+            </div></div>
+            {% endif %}
             <div class="row">
                 <div class="col-xl-3 col-md-6 col-sm-12 mb-3">
                     <div class="card history-summary-card"><div class="card-body"><span class="history-summary-label">Cupos planificados</span><p class="history-summary-value">{{ summary.cupos_planificados }}</p></div></div>

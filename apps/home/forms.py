@@ -43,6 +43,14 @@ class formEMPRESA(forms.ModelForm):
 ###      FORMULARIO CONDUCTOR         ###
 #########################################
 class formCONDUCTOR(forms.ModelForm):
+    def clean_CON_CRUT(self):
+        from apps.home.conductor_utils import DocumentoConductorInvalido, validar_documento_conductor
+
+        try:
+            return validar_documento_conductor(self.cleaned_data.get('CON_CRUT'))
+        except DocumentoConductorInvalido as exc:
+            raise forms.ValidationError(str(exc)) from exc
+
     class Meta:
         #Asignacion de la tabla CONDUCTOR para crear el formulario
         model = CONDUCTOR

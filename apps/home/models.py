@@ -314,7 +314,7 @@ class PLANIFICACION(models.Model):
     @property
     def TOTAL_CITACIONES(self):
         return CITACION.objects.filter(
-            PL_NID_id=self.pk, CI_BHABILITADO=True,
+            PL_NID_id=self.pk, CI_BHABILITADO=True, CI_BARCHIVADO=False,
         ).exclude(
             EP_NID_id=2,
             SC_NID__SE_CCODIGO='RECEPCION_NEW_JERSEY_P2_OPERACION_INTERNA',
@@ -1016,6 +1016,34 @@ class CITACION(models.Model):
         return True
 
 
+class CITACION_ARCHIVO(models.Model):
+    """Evento administrativo de archivo; no sustituye logs operacionales."""
+
+    CI_NID = models.ForeignKey(CITACION, on_delete=models.PROTECT, related_name='archivos_forzados')
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    PL_NID = models.ForeignKey(PLANIFICACION, on_delete=models.PROTECT)
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT)
+    CAF_FFECHA = models.DateTimeField(default=timezone.now)
+    CAF_CMOTIVO = models.TextField()
+    CAF_CESTADO_PREVIO = models.CharField(max_length=128, blank=True)
+    CAF_CETAPA_PREVIA = models.CharField(max_length=128, blank=True)
+    CAF_CPASO_PREVIO = models.CharField(max_length=128, blank=True)
+    CAF_CPATENTE = models.CharField(max_length=32, blank=True)
+    CPA_NID = models.ForeignKey('CAMION_PATIO', on_delete=models.PROTECT, null=True, blank=True)
+    CAF_CAMIONES_IDS = models.JSONField(default=list, blank=True)
+    CAF_REFERENCIAS_SAP = models.JSONField(default=dict, blank=True)
+    CAF_CONFLICTOS = models.JSONField(default=list, blank=True)
+    CAF_CORIGEN = models.CharField(max_length=32, default='ARCHIVO_FORZADO')
+    CAF_CRESULTADO = models.CharField(max_length=16, default='ARCHIVADA')
+    CAF_FFECHA_REVERSION = models.DateTimeField(null=True, blank=True)
+    US_REVIERTE_NID = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='archivos_revertidos')
+    CAF_CMOTIVO_REVERSION = models.TextField(blank=True)
+
+    class Meta:
+        db_table = 'CITACION_ARCHIVO'
+        indexes = [models.Index(fields=['CI_NID', 'CAF_FFECHA'], name='CIT_ARCH_CI_FECHA_IDX')]
+
+
 class CITACION_DETALLE_OPERACIONAL(models.Model):
     CI_NID = models.OneToOneField(CITACION, verbose_name='Id citacion', on_delete=models.CASCADE, related_name='detalle_operacional')
     EP_NID = models.ForeignKey(EMPRESA, verbose_name='Id empresa', on_delete=models.PROTECT)
@@ -1270,6 +1298,7 @@ class CITACION_DESPACHO_DETALLE(models.Model):
     CDD_NCANTIDAD_INTENTADA_DESPACHAR = models.DecimalField('Cantidad intentada a despachar', max_digits=18, decimal_places=5, null=True, blank=True)
     CDD_CCONDICION_ENTREGA = models.CharField('Condicion de entrega', max_length=128, null=True, blank=True)
     CDD_CSALIDA_DOCUMENTO = models.CharField('Salida de documento', max_length=128, null=True, blank=True)
+    CDD_CGUIA = models.CharField('Guia despacho', max_length=128, null=True, blank=True)
     CDD_CEMPRESA_TRANSPORTE = models.CharField('Empresa transporte', max_length=256, null=True, blank=True)
     CDD_CCONDUCTOR = models.CharField('Conductor', max_length=256, null=True, blank=True)
     CDD_CTELEFONO_CONDUCTOR = models.CharField('Telefono conductor', max_length=64, null=True, blank=True)
@@ -1779,6 +1808,10 @@ class CITACION_DOCUMENTO(models.Model):
     TIPO_SERNAPESCA = 'SERNAPESCA'
     TIPO_IMAGEN_SELLO_DESPACHO = 'IMAGEN_SELLO_DESPACHO'
     TIPO_RECEPCION_SERVICIO = 'RECEPCION_SERVICIO'
+    TIPO_TRASLADO_GUIA = 'TRASLADO_GUIA'
+    TIPO_TRASLADO_FOTO = 'TRASLADO_FOTO'
+    TIPO_TRASLADO_ENTREGA = 'TRASLADO_ENTREGA'
+    TIPO_TRASLADO_OTRO = 'TRASLADO_OTRO'
 
     TIPOS_INICIALES = (
         (TIPO_GUIA, 'Guia'),
@@ -1786,6 +1819,10 @@ class CITACION_DOCUMENTO(models.Model):
         (TIPO_SERNAPESCA, 'Sernapesca'),
         (TIPO_IMAGEN_SELLO_DESPACHO, 'Imagen sello despacho'),
         (TIPO_RECEPCION_SERVICIO, 'Recepcion Servicio'),
+        (TIPO_TRASLADO_GUIA, 'Guía traslado'),
+        (TIPO_TRASLADO_FOTO, 'Foto traslado'),
+        (TIPO_TRASLADO_ENTREGA, 'Documento de entrega traslado'),
+        (TIPO_TRASLADO_OTRO, 'Otro documento traslado'),
     )
 
     CI_NID = models.ForeignKey(
@@ -1804,6 +1841,8 @@ class CITACION_DOCUMENTO(models.Model):
         related_name='documentos_expediente'
     )
     CD_CTIPO = models.CharField('Tipo documento', max_length=64, choices=TIPOS_INICIALES)
+    CD_CORIGEN = models.CharField('Origen funcional', max_length=64, blank=True, default='')
+    CD_CETAPA = models.CharField('Etapa funcional', max_length=64, blank=True, default='')
     CD_CRUTA_ARCHIVO = models.TextField('Ruta archivo')
     CD_CNOMBRE_ARCHIVO = models.CharField('Nombre archivo', max_length=255)
     CD_FFECHASUBIDA = models.DateTimeField('Fecha subida', auto_now_add=True)
@@ -1843,6 +1882,7 @@ class RECEPCION_SERVICIO_DETALLE(models.Model):
         MAXIS = 'MAXIS', 'Maxis'
         PETROLEO = 'PETROLEO', 'Petróleo'
         NITROGENO = 'NITROGENO', 'Nitrógeno'
+        SIDELIFTER = 'SIDELIFTER', 'Sidelifter'
 
     EP_NID = models.ForeignKey(
         EMPRESA,
@@ -1906,6 +1946,319 @@ class RECEPCION_SERVICIO_DETALLE(models.Model):
 
     def __str__(self):
         return f'{self.get_RSD_CTIPO_SERVICIO_display()} - {self.RSD_CPATENTE} - Citación #{self.CI_NID_id}'
+
+
+class DESPACHO_SERVICIO_DETALLE(models.Model):
+    """Detalle independiente: el socio principal del despacho es un cliente SAP."""
+
+    class TipoServicio(models.TextChoices):
+        DESPUNTE = 'DESPUNTE', 'Despunte'
+        MAXIS_INUTILIZADOS = 'MAXIS_INUTILIZADOS', 'Maxis Inutilizados'
+        CARTONES = 'CARTONES', 'Cartones'
+        TOLVA_BASURA = 'TOLVA_BASURA', 'Tolva de basura'
+        INSUMOS_DISPOSICION_FINAL = 'INSUMOS_DISPOSICION_FINAL', 'Insumos disposición final'
+        RESPEL = 'RESPEL', 'Respel'
+
+    class TipoTransportista(models.TextChoices):
+        MAESTRO = 'MAESTRO', 'Maestro'
+        MANUAL = 'MANUAL', 'Externo / Manual'
+
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    CI_NID = models.OneToOneField(
+        CITACION, on_delete=models.CASCADE, related_name='detalle_despacho_servicio',
+    )
+    CLI_NID = models.ForeignKey(SOCIONEGOCIO, on_delete=models.PROTECT)
+    DSD_CTIPO_SERVICIO = models.CharField(
+        'Tipo de servicio', max_length=32,
+        choices=TipoServicio.choices,
+    )
+    DSD_CPATENTE = models.CharField('Patente', max_length=32, db_index=True)
+    DSD_CNOMBRE_CHOFER = models.CharField('Nombre chofer', max_length=256)
+    DSD_CTRANSPORTISTA = models.CharField('Transportista', max_length=128, blank=True)
+    DSD_CTIPO_TRANSPORTISTA = models.CharField(
+        'Tipo de transportista', max_length=16,
+        choices=TipoTransportista.choices, null=True, blank=True,
+    )
+    DSD_TRANSPORTISTA_NID = models.ForeignKey(
+        SOCIONEGOCIO, verbose_name='Transportista maestro',
+        on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    DSD_CRUT_TRANSPORTISTA = models.CharField(
+        'RUT transportista declarado', max_length=32, null=True, blank=True,
+    )
+    DSD_COBSERVACION = models.TextField('Observación', blank=True)
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT)
+    DSD_FFECHACREACION = models.DateTimeField(auto_now_add=True)
+    DSD_CIDEMPOTENCIA = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+
+    class Meta:
+        db_table = 'DESPACHO_SERVICIO_DETALLE'
+
+    def clean(self):
+        super().clean()
+        if self.EP_NID_id and self.CI_NID.EP_NID_id != self.EP_NID_id:
+            raise ValidationError('La citación debe pertenecer a la empresa del servicio.')
+        if self.EP_NID_id and self.CLI_NID.EP_NID_id != self.EP_NID_id:
+            raise ValidationError('El cliente debe pertenecer a la empresa del servicio.')
+        if self.CLI_NID.SN_CTIPO != 'C':
+            raise ValidationError('El socio principal de Despacho Servicio debe ser cliente.')
+        if self.DSD_CTIPO_TRANSPORTISTA == self.TipoTransportista.MANUAL:
+            if not str(self.DSD_CTRANSPORTISTA or '').strip():
+                raise ValidationError('Debe ingresar el nombre del transportista externo/manual.')
+            if self.DSD_TRANSPORTISTA_NID_id:
+                raise ValidationError('Un transportista manual no debe asociarse al maestro.')
+        elif self.DSD_CTIPO_TRANSPORTISTA == self.TipoTransportista.MAESTRO:
+            if not self.DSD_TRANSPORTISTA_NID_id:
+                raise ValidationError('Debe seleccionar un transportista del maestro.')
+            transportista = self.DSD_TRANSPORTISTA_NID
+            if (
+                transportista.EP_NID_id != self.EP_NID_id
+                or transportista.SN_CTIPO != 'S'
+                or not transportista.SN_BHABILITADO
+            ):
+                raise ValidationError(
+                    'La empresa de transporte no pertenece al maestro habilitado de la empresa activa.'
+                )
+
+    @property
+    def tipo_transportista_visible(self):
+        if self.DSD_CTIPO_TRANSPORTISTA:
+            return self.get_DSD_CTIPO_TRANSPORTISTA_display()
+        return 'Histórico'
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class TRASLADO_BODEGA_UBICACION(models.Model):
+    """Catálogo operacional de puntos válidos para traslados Terramar."""
+
+    AMBITO_PLANTA = 'PLANTA'
+    AMBITO_EXTERNO = 'EXTERNO'
+    AMBITOS = (
+        (AMBITO_PLANTA, 'Dentro de Planta'),
+        (AMBITO_EXTERNO, 'Fuera de Planta'),
+    )
+
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    TBU_CCODIGO = models.CharField('Código', max_length=32)
+    TBU_CNOMBRE = models.CharField('Nombre', max_length=128)
+    TBU_CAMBITO = models.CharField('Ambito', max_length=16, choices=AMBITOS)
+    TBU_BHABILITADO = models.BooleanField('Habilitado', default=True)
+
+    class Meta:
+        db_table = 'TRASLADO_BODEGA_UBICACION'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['EP_NID', 'TBU_CCODIGO'],
+                name='uq_traslado_bodega_ubicacion_codigo',
+            ),
+        ]
+        ordering = ['TBU_CNOMBRE', 'id']
+
+    def __str__(self):
+        return self.TBU_CNOMBRE
+
+
+class TRASLADO_BODEGA_DETALLE(models.Model):
+    """Datos propios del traslado; evita sobrecargar CITACION_ITEM."""
+
+    ESTADO_PLANIFICADO = 'PLANIFICADO'
+    ESTADO_ACTIVO = 'EN_PROCESO'
+    ESTADO_COMPLETADO = 'COMPLETADO'
+    ESTADOS = (
+        (ESTADO_PLANIFICADO, 'Planificado'),
+        (ESTADO_ACTIVO, 'En proceso'),
+        (ESTADO_COMPLETADO, 'Completado'),
+    )
+
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    CI_NID = models.OneToOneField(
+        CITACION, on_delete=models.CASCADE, related_name='detalle_traslado_bodega',
+    )
+    TBU_ORIGEN_NID = models.ForeignKey(
+        TRASLADO_BODEGA_UBICACION, on_delete=models.PROTECT,
+        related_name='traslados_origen', null=True, blank=True,
+    )
+    TBU_DESTINO_NID = models.ForeignKey(
+        TRASLADO_BODEGA_UBICACION, on_delete=models.PROTECT,
+        related_name='traslados_destino', null=True, blank=True,
+    )
+    TBD_CORIGEN = models.CharField('Bodega de origen', max_length=256, blank=True)
+    TBD_CDESTINO = models.CharField('Bodega de destino', max_length=256, blank=True)
+    TBD_CORIGEN_AMBITO = models.CharField(
+        'Ámbito origen', max_length=16,
+        choices=TRASLADO_BODEGA_UBICACION.AMBITOS, blank=True,
+    )
+    TBD_CDESTINO_AMBITO = models.CharField(
+        'Ámbito destino', max_length=16,
+        choices=TRASLADO_BODEGA_UBICACION.AMBITOS, blank=True,
+    )
+    CON_NID = models.ForeignKey(CONDUCTOR, on_delete=models.PROTECT)
+    SN_TRANSPORTISTA_NID = models.ForeignKey(
+        SOCIONEGOCIO, on_delete=models.PROTECT, related_name='traslados_bodega',
+    )
+    TAR_NID = models.ForeignKey(TARIFA_GLOBAL, on_delete=models.PROTECT)
+    IT_NID = models.ForeignKey(
+        ITEM, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='traslados_bodega',
+    )
+    TBD_CCONTENEDOR = models.CharField('Contenedor', max_length=128, blank=True)
+    TBD_CITEM_CODE = models.CharField('Código SAP insumo', max_length=128, blank=True)
+    TBD_CINSUMO = models.CharField('Insumo', max_length=256)
+    TBD_CCONDUCTOR = models.CharField('Conductor snapshot', max_length=256)
+    TBD_CCELULAR = models.CharField('Celular conductor snapshot', max_length=64)
+    TBD_CPATENTE = models.CharField('Patente', max_length=32, db_index=True)
+    TBD_CTRANSPORTISTA = models.CharField('Transportista snapshot', max_length=256)
+    TBD_CTARIFA = models.CharField('Tarifa snapshot', max_length=256)
+    TBD_NVALOR_TARIFA = models.DecimalField(
+        'Valor tarifa snapshot', max_digits=18, decimal_places=5,
+    )
+    TBD_COBSERVACION = models.TextField('Observación', blank=True)
+    TBD_CESTADO = models.CharField(
+        'Estado', max_length=20, choices=ESTADOS, default=ESTADO_PLANIFICADO,
+    )
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT)
+    TBD_FFECHACREACION = models.DateTimeField(auto_now_add=True)
+    TBD_CIDEMPOTENCIA = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+
+    class Meta:
+        db_table = 'TRASLADO_BODEGA_DETALLE'
+        indexes = [
+            models.Index(fields=['EP_NID', 'TBD_CPATENTE'], name='TBD_EP_PAT_IDX'),
+            models.Index(fields=['EP_NID', 'TBD_CESTADO'], name='TBD_EP_EST_IDX'),
+        ]
+
+    @property
+    def cruza_porteria(self):
+        return self.origen_ambito != self.destino_ambito
+
+    @property
+    def origen_nombre(self):
+        return str(
+            self.TBD_CORIGEN
+            or getattr(self.TBU_ORIGEN_NID, 'TBU_CNOMBRE', '')
+            or ''
+        ).strip()
+
+    @property
+    def destino_nombre(self):
+        return str(
+            self.TBD_CDESTINO
+            or getattr(self.TBU_DESTINO_NID, 'TBU_CNOMBRE', '')
+            or ''
+        ).strip()
+
+    @property
+    def origen_ambito(self):
+        return str(
+            self.TBD_CORIGEN_AMBITO
+            or getattr(self.TBU_ORIGEN_NID, 'TBU_CAMBITO', '')
+            or ''
+        ).strip()
+
+    @property
+    def destino_ambito(self):
+        return str(
+            self.TBD_CDESTINO_AMBITO
+            or getattr(self.TBU_DESTINO_NID, 'TBU_CAMBITO', '')
+            or ''
+        ).strip()
+
+    @property
+    def origen_ambito_display(self):
+        return dict(TRASLADO_BODEGA_UBICACION.AMBITOS).get(
+            self.origen_ambito, self.origen_ambito,
+        )
+
+    @property
+    def destino_ambito_display(self):
+        return dict(TRASLADO_BODEGA_UBICACION.AMBITOS).get(
+            self.destino_ambito, self.destino_ambito,
+        )
+
+    @property
+    def insumo_display(self):
+        codigo = str(
+            self.TBD_CITEM_CODE
+            or getattr(self.IT_NID, 'IT_CCODIGO', '')
+            or ''
+        ).strip()
+        nombre = str(
+            self.TBD_CINSUMO
+            or getattr(self.IT_NID, 'IT_CNOMBRE', '')
+            or ''
+        ).strip()
+        return f'{codigo} — {nombre}' if codigo and nombre else (nombre or codigo)
+
+    def clean(self):
+        super().clean()
+        if self.EP_NID_id != 1:
+            raise ValidationError('Traslado entre bodegas solo está disponible para Terramar Chile.')
+        origen = self.origen_nombre
+        destino = self.destino_nombre
+        if not origen or not destino:
+            raise ValidationError('Debe ingresar la bodega de origen y la bodega de destino.')
+        normalizar = lambda valor: ' '.join(str(valor or '').split()).casefold()
+        if normalizar(origen) == normalizar(destino):
+            raise ValidationError('La bodega de origen debe ser distinta de la bodega de destino.')
+        ambitos_validos = {
+            TRASLADO_BODEGA_UBICACION.AMBITO_PLANTA,
+            TRASLADO_BODEGA_UBICACION.AMBITO_EXTERNO,
+        }
+        if self.origen_ambito not in ambitos_validos or self.destino_ambito not in ambitos_validos:
+            raise ValidationError('Debe indicar si el origen y el destino corresponden a Planta o Externa.')
+        relacionados = (
+            self.CI_NID, self.TBU_ORIGEN_NID, self.TBU_DESTINO_NID,
+            self.CON_NID, self.SN_TRANSPORTISTA_NID, self.TAR_NID, self.IT_NID,
+        )
+        if any(
+            getattr(obj, 'EP_NID_id', None) != self.EP_NID_id
+            for obj in relacionados if obj is not None
+        ):
+            raise ValidationError('Todos los datos del traslado deben pertenecer a Terramar Chile.')
+        if self.SN_TRANSPORTISTA_NID.SN_CTIPO != 'S':
+            raise ValidationError('La empresa de transporte seleccionada no es un transportista.')
+        if self.TAR_NID.SN_NID_id != self.SN_TRANSPORTISTA_NID_id:
+            raise ValidationError('La tarifa no pertenece a la empresa de transporte seleccionada.')
+
+    def save(self, *args, **kwargs):
+        self.TBD_CORIGEN = str(self.TBD_CORIGEN or '').strip()
+        self.TBD_CDESTINO = str(self.TBD_CDESTINO or '').strip()
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class TRASLADO_BODEGA_COMENTARIO(models.Model):
+    """Comentario editable de una revisión, separado del cierre operacional."""
+
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    CI_NID = models.ForeignKey(
+        CITACION, on_delete=models.CASCADE, related_name='comentarios_traslado_bodega',
+    )
+    TBD_NID = models.ForeignKey(
+        TRASLADO_BODEGA_DETALLE,
+        on_delete=models.CASCADE,
+        related_name='comentarios_operacionales',
+    )
+    TBC_CPASO = models.CharField('Paso operacional', max_length=32)
+    TBC_COBSERVACION = models.TextField('Comentario', blank=True)
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT)
+    TBC_FFECHACREACION = models.DateTimeField(auto_now_add=True)
+    TBC_FFECHAMODIFICACION = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'TRASLADO_BODEGA_COMENTARIO'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['TBD_NID', 'TBC_CPASO'],
+                name='uq_tb_comentario_detalle_paso',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['CI_NID', 'TBC_CPASO'], name='TBC_CI_PASO_IDX'),
+        ]
 
 
 class ESTANQUE_RESERVA(models.Model):
@@ -1988,6 +2341,7 @@ class RESULTADO_CALIDAD_OPERACION(models.Model):
 
     class Origen(models.TextChoices):
         OPERACION_PLANTA = 'OPERACION_PLANTA', 'Operacion Planta'
+        MANUAL_CALIDAD = 'MANUAL_CALIDAD', 'Manual Calidad'
         EXCEL_CALIDAD = 'EXCEL_CALIDAD', 'Excel Calidad'
         CORREO_CLIENTE = 'CORREO_CLIENTE', 'Correo cliente'
         REVISION_MANUAL = 'REVISION_MANUAL', 'Revision manual'
@@ -2257,7 +2611,14 @@ class CITACION_PROFORMA(models.Model):
         ]
     
     def GET_ITEM_CODE(self):
-        item_code, account_number = get_citacion_item_code(self.CI_NID.CI_CTIPO_FLETE, self.EP_NID_id)
+        tipo_operacion_contable = None
+        if self.EP_NID_id == 1 and self.CIP_BREGLA_MENSUAL:
+            tipo_operacion_contable = self.CI_NID.CI_CTIPO
+        item_code, account_number = get_citacion_item_code(
+            self.CI_NID.CI_CTIPO_FLETE,
+            self.EP_NID_id,
+            tipo_operacion_contable,
+        )
         return item_code, account_number
 
     def GET_CITACION_EXTRA(self):
@@ -2422,6 +2783,7 @@ class CAMION_PATIO(models.Model):
     transporte_a_cargo = models.CharField('Transporte a cargo de', max_length=20, choices=TRANSPORTE_A_CARGO_CHOICES, default='TERRAMAR')
     CPA_CPATENTE = models.CharField('Patente camion', max_length=32)
     CPA_CPATENTE_RAMPLA = models.CharField('Patente rampla/acoplado', max_length=32, null=True, blank=True)
+    CPA_CBODEGA = models.CharField('Bodega operacional', max_length=128, null=True, blank=True)
     CPA_CNOMBRE_CONDUCTOR = models.CharField('Nombre conductor', max_length=256)
     CPA_CRUT_CONDUCTOR = models.CharField('RUT conductor', max_length=32, null=True, blank=True)
     CPA_CTELEFONO_CONDUCTOR = models.CharField('Telefono conductor', max_length=64, null=True, blank=True)
@@ -2462,6 +2824,17 @@ class CAMION_PATIO(models.Model):
 
     def __str__(self):
         return f'{self.CPA_CPATENTE} - {self.CPA_CESTADO}'
+
+
+class CAMION_PATIO_TRANSFERENCIA_SBH(models.Model):
+    """Snapshot documental del ingreso nuevo; no altera ingresos históricos."""
+    CPA_NID = models.OneToOneField(CAMION_PATIO, on_delete=models.PROTECT, related_name='guia_transferencia_sbh')
+    CTS_JSNAPSHOT = models.JSONField()
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT)
+    CTS_FFECHA = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'CAMION_PATIO_TRANSFERENCIA_SBH'
 
 
 class CAMION_PATIO_TRAZABILIDAD_PLANIFICACION(models.Model):

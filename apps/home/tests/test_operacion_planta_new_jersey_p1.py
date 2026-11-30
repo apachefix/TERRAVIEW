@@ -13,7 +13,7 @@ from apps.home.models import (
     CALENDARIO, CAMION_PATIO, CITACION, CITACION_DETALLE_OPERACIONAL,
     DATO_OPERACION, EMPRESA, ETAPA, ETAPA_LOG, OPERACION_NEW_JERSEY,
     OPERACION_NEW_JERSEY_PROCESO, OPERACION_PLANTA_LOG,
-    PLANIFICACION, SECUENCIA, SYSLOGGER,
+    PLANIFICACION, SECUENCIA, SYSLOGGER, USERS_EMPRESA,
 )
 
 
@@ -100,6 +100,44 @@ class OperacionPlantaNewJerseyP1Tests(TestCase):
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
         )
 
+    def test_creacion_p1_persiste_line_num_incluido_cero_con_prioridad(self):
+        for line_num in (1, 0):
+            with self.subTest(line_num=line_num):
+                citacion = CITACION.objects.create(
+                    US_NID=self.user, EP_NID=self.empresa,
+                    PL_NID=self.planificacion, SC_NID=self.secuencia,
+                    CI_FFECHAREGISTRO=timezone.now(),
+                    CI_FFECHACITACION=timezone.now(),
+                    CI_NCUPO=line_num + 2, CI_CTIPO="RECEPCION",
+                    CI_CESTADO="Insumo Programado",
+                )
+                operacion = views.crear_operacion_new_jersey_proceso_1(
+                    citacion,
+                    {
+                        "codigo": "800099", "insumo": "Producto NJ",
+                        "pedido": "10001033", "docentry": "6618",
+                        "line_num": line_num, "base_line": 9,
+                    },
+                    self.user,
+                )
+                operacion.refresh_from_db()
+                self.assertEqual(operacion.ONJ_CBASE_LINE, str(line_num))
+                self.assertEqual(operacion.ONJ_CBASE_ENTRY, "6618")
+                self.assertEqual(citacion.proceso_new_jersey.ONJ_NID_id, operacion.pk)
+
+    def test_creacion_p1_conserva_clave_historica_si_falta_line_num(self):
+        citacion = CITACION.objects.create(
+            US_NID=self.user, EP_NID=self.empresa,
+            PL_NID=self.planificacion, SC_NID=self.secuencia,
+            CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=timezone.now(),
+            CI_NCUPO=4, CI_CTIPO="RECEPCION", CI_CESTADO="Insumo Programado",
+        )
+        operacion = views.crear_operacion_new_jersey_proceso_1(
+            citacion, {"codigo": "800099", "base_line": 0}, self.user,
+        )
+        operacion.refresh_from_db()
+        self.assertEqual(operacion.ONJ_CBASE_LINE, "0")
+
     def guardar(self, paso, accion="", **datos):
         data = {"paso": paso, "citacion_id": str(self.citacion.pk), **datos}
         if accion:
@@ -153,6 +191,26 @@ class OperacionPlantaNewJerseyP1Tests(TestCase):
                          "CONT-1")
         self.assertEqual(pasos[1]["descarga_contenedor_new_jersey"]["destino_fisico"],
                          "TK08")
+
+    def test_pesaje_entrada_renderiza_panel_comun_y_ticket_new_jersey(self):
+        request = RequestFactory().get(f"/operacion-planta/{self.citacion.pk}/")
+        request.user = self.user
+        request.session = {}
+        with patch.object(views, "usuario_es_operacion_planta", return_value=True), \
+             patch.object(views, "Verificar_empresa", return_value=2), \
+             patch.object(views, "citacion_habilitada_operacion", return_value=True), \
+             patch.object(views, "render") as render:
+            views.OPERACION_PLANTA_CITACION(request, self.citacion.pk)
+        contexto = render.call_args.args[2]
+        self.assertEqual(
+            [dato["label"] for dato in contexto["datos_sistema_pesaje"]],
+            ["Cliente", "Código", "Producto", "RUT conductor", "Transportista", "Patente", "Contenedor / CRT", "Guía(s)", "Observaciones"],
+        )
+        html = get_template("home/CITACION/operacion_planta.html").render(contexto, request=request)
+        self.assertEqual(html.count('class="card mb-3 datos-sistema-pesaje"'), 1)
+        self.assertIn("Ticket de pesaje de entrada", html)
+        self.assertIn("copiar-datos-pesaje-todo", html)
+        self.assertIn("Sin información", html)
 
     def test_ambas_modalidades_conservan_bloque_documental_y_condicion_visual(self):
         self.empresa.EP_CRAZONSOCIAL = "ACEITES SBH SpA"
@@ -494,4 +552,134 @@ class OperacionPlantaNewJerseyP1Tests(TestCase):
         self.citacion.SC_NID.SE_CCODIGO = views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_CON_CALIDAD
         self.citacion.EP_NID_id = 1
         self.assertFalse(views.es_recepcion_new_jersey_p1(self.citacion))
+
+    def test_p1_asociada_y_etapa_legacy_avanzada_no_equivalen_a_autorizacion(self):
+        self.assertFalse(views.citacion_habilitada_operacion(self.citacion))
+        USERS_EMPRESA.objects.create(US_NID=self.user, EP_NID=self.empresa)
+        self.client.force_login(self.user)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+        estado = self.client.get('/estado-camion/', {
+            'patente': self.camion.CPA_CPATENTE, 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(estado.status_code, 200, estado.content)
+        payload = estado.json()
+        self.assertEqual(payload['tipo_resultado'], 'PENDIENTE_AUTORIZACION_OPERACION_PLANTA')
+        self.assertFalse(payload['data']['proceso_activo_planta'])
+        self.assertFalse(payload['data']['accion_url'])
+        self.assertFalse(payload['data']['url_operacion'])
+        self.assertIn('autorizacion', payload['data']['mensaje'])
+        SYSLOGGER.objects.create(
+            US_NID=self.user, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(), LOG_COPERACION='APRUEBA_AR',
+            LOG_CADD1=str(self.citacion.id),
+        )
+        pendiente_cd = self.client.get('/estado-camion/', {
+            'patente': self.camion.CPA_CPATENTE, 'empresa_id': 2, '_empresa_id': 2,
+        }).json()
+        self.assertEqual(pendiente_cd['data']['responsable_actual'], 'ASISTENTE C D')
+
+        listado = self.client.get('/cit_listall_recepciones/', {
+            'contexto': 'operacion_planta', 'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(listado.status_code, 200)
+        self.assertNotIn(self.citacion.id, [c.id for c in listado.context['object_list']])
+        detalle = self.client.get(f'/operacion-planta/{self.citacion.id}/', {'empresa_id': 2, '_empresa_id': 2})
+        self.assertEqual(detalle.status_code, 302)
+        intento = self.client.post(f'/operacion-planta/{self.citacion.id}/guardar-paso/', {
+            'paso': 'Pesaje Entrada', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(intento.status_code, 400)
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO='Pesaje Entrada',
+        ).exists())
+
+    def test_p1_requiere_ambos_registros_formales_y_luego_aparece_en_activas(self):
+        USERS_EMPRESA.objects.create(US_NID=self.user, EP_NID=self.empresa)
+        self.client.force_login(self.user)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+        log_huerfano = OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.user, EP_NID=self.empresa, PL_NID=self.planificacion,
+            CI_NID=self.citacion, OPL_CPASO='Habilitar Operacion Planta',
+            OPL_CPERFIL_RESPONSABLE='TEST',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        )
+        self.assertFalse(views.citacion_habilitada_operacion(self.citacion))
+        solo_habilitacion = self.client.get('/cit_listall_recepciones/', {
+            'contexto': 'operacion_planta', 'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(solo_habilitacion.status_code, 200)
+        self.assertNotIn(self.citacion.id, [c.id for c in solo_habilitacion.context['object_list']])
+        log_huerfano.delete()
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(self.user, 2))
+        SYSLOGGER.objects.create(
+            US_NID=self.user, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(), LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+            LOG_CADD1=str(self.citacion.id),
+        )
+        self.assertFalse(views.citacion_habilitada_operacion(self.citacion))
+        self.log('Habilitar Operacion Planta')
+        self.assertTrue(views.citacion_habilitada_operacion(self.citacion))
+        self.assertTrue(views.usuario_tiene_acciones_operacion_planta(self.user, 2))
+        listado = self.client.get('/cit_listall_recepciones/', {
+            'contexto': 'operacion_planta', 'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(listado.status_code, 200)
+        self.assertIn(
+            self.citacion.id, [c.id for c in listado.context['object_list']],
+            f"logs={list(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion).values_list('OPL_CPASO', 'OPL_CESTADO'))} "
+            f"auth={list(SYSLOGGER.objects.filter(LOG_CADD1=str(self.citacion.id)).values_list('LOG_COPERACION', flat=True))}",
+        )
+        terminadas = self.client.get('/cit_listall_recepciones/', {
+            'contexto': 'operacion_planta_terminadas', 'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(terminadas.status_code, 200)
+        self.assertNotIn(self.citacion.id, [c.id for c in terminadas.context['object_list']])
+        detalle = self.client.get(f'/operacion-planta/{self.citacion.id}/', {'empresa_id': 2, '_empresa_id': 2})
+        self.assertEqual(detalle.status_code, 200)
+        estado = self.client.get('/estado-camion/', {
+            'patente': self.camion.CPA_CPATENTE, 'empresa_id': 2, '_empresa_id': 2,
+        })
+        self.assertEqual(estado.json()['tipo_resultado'], 'PROCESO_ACTIVO')
+
+    def test_guardia_porteria_registra_autorizacion_y_habilitacion_antes_del_pesaje(self):
+        SYSLOGGER.objects.create(
+            US_NID=self.user, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(), LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
+            LOG_CADD1=str(self.citacion.id),
+        )
+        request = RequestFactory().post(
+            f'/pla-citacion-enviar-guardia-porteria/{self.citacion.id}/',
+            {'_empresa_id': 2},
+        )
+        request.user = self.user
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'usuario_es_guardia_porteria', return_value=True):
+            self.camion.CPA_CESTADO = CAMION_PATIO.ESTADO_RECHAZADO
+            self.camion.save(update_fields=['CPA_CESTADO'])
+            sin_patente_asociada = views.ENVIAR_GUARDIA_PORTERIA(request, self.citacion.id)
+            self.assertEqual(sin_patente_asociada.status_code, 409)
+            self.assertFalse(SYSLOGGER.objects.filter(
+                LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+                LOG_CADD1=str(self.citacion.id),
+            ).exists())
+            self.camion.CPA_CESTADO = CAMION_PATIO.ESTADO_ASOCIADO_CITACION
+            self.camion.save(update_fields=['CPA_CESTADO'])
+            respuesta = views.ENVIAR_GUARDIA_PORTERIA(request, self.citacion.id)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertTrue(SYSLOGGER.objects.filter(
+            LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+            LOG_CADD1=str(self.citacion.id),
+        ).exists())
+        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO='Habilitar Operacion Planta',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).exists())
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO='Pesaje Entrada',
+        ).exists())
+        self.assertTrue(views.citacion_habilitada_operacion(self.citacion))
 

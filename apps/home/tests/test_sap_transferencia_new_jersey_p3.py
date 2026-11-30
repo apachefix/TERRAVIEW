@@ -196,6 +196,16 @@ class StockTransferNewJerseyP3Tests(TestCase):
     def _calcular(self):
         return calcular_y_persistir_peso_real_new_jersey_p3(self.p3, self.usuario)
 
+    def _confirmar_tk_p2(self, tk):
+        detalle = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=self.p2)
+        detalle.CDO_CESTANQUE_DESTINO = tk
+        detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        log = OPERACION_PLANTA_LOG.objects.get(CI_NID=self.p2, OPL_CPASO=LOG_SOLICITUD)
+        metadata = json.loads(log.OPL_COBSERVACION)
+        metadata['destino'] = tk
+        log.OPL_COBSERVACION = json.dumps(metadata)
+        log.save(update_fields=['OPL_COBSERVACION'])
+
     def test_recupera_pesajes_p1_p3_y_calcula_formula_propia(self):
         pesajes = resolver_pesajes_new_jersey_p3(self.p3)
         self.assertEqual(pesajes['p1_ent']['peso_efectivo'], 40000)
@@ -328,30 +338,38 @@ class StockTransferNewJerseyP3Tests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('Aplicar pesos QA', json.loads(response.content)['message'])
 
-    def test_tk_heredado_y_cambio_p3_no_reescribe_p1_p2(self):
-        self.assertEqual(destino_vigente_p3(self.p3), 'TK08')
-        with patch('apps.home.sap_transferencia_new_jersey_p3.nj_p2.estanques_validos_p2',
-                   return_value=('TK05', 'TK08')):
-            resultado = guardar_destino_final_p3(self.p3, self.usuario, 'TK05')
-        self.assertTrue(resultado['changed'])
-        self.assertEqual(destino_vigente_p3(self.p3), 'TK05')
+    def test_tk_p3_siempre_hereda_p2_y_rechaza_segunda_decision(self):
+        self._confirmar_tk_p2('TK09')
+        self.assertEqual(destino_vigente_p3(self.p3), 'TK09')
+        self.assertEqual(contexto_transferencia_new_jersey_p3(self.p3)['tk_destino'], 'TK09')
+        campo = self._campo(CAMPO_TK_FINAL, 'TK final legado P3')
+        DATO_OPERACION.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, SC_NID=self.p3.SC_NID,
+            ET_NID=self.etapa_p3, CAMP_NID=campo, CI_NID=self.p3,
+            DO_FFECHAREGISTRO=timezone.now(),
+            DO_CVALOR=json.dumps({'tk_p3_final': 'TK01'}),
+        )
+        self.assertEqual(destino_vigente_p3(self.p3), 'TK09')
+        with self.assertRaisesMessage(ValueError, 'no puede modificarse en P3'):
+            guardar_destino_final_p3(self.p3, self.usuario, 'TK01')
+        self.assertEqual(destino_vigente_p3(self.p3), 'TK09')
         self.p1.detalle_operacional.refresh_from_db()
         self.p2.detalle_operacional.refresh_from_db()
+        self.p3.detalle_operacional.refresh_from_db()
         self.assertEqual(self.p1.detalle_operacional.CDO_CESTANQUE_DESTINO, 'TK08')
-        self.assertEqual(self.p2.detalle_operacional.CDO_CESTANQUE_DESTINO, 'TK08')
-        metadata = json.loads(DATO_OPERACION.objects.get(
+        self.assertEqual(self.p2.detalle_operacional.CDO_CESTANQUE_DESTINO, 'TK09')
+        self.assertEqual(self.p3.detalle_operacional.CDO_CESTANQUE_DESTINO, 'TK08')
+        self.assertEqual(DATO_OPERACION.objects.filter(
             CI_NID=self.p3, CAMP_NID__CA_CCODIGO=CAMPO_TK_FINAL,
-        ).DO_CVALOR)
-        self.assertEqual(metadata['tk_p1'], 'TK08')
-        self.assertEqual(metadata['tk_p2_solicitado'], 'TK08')
-        self.assertEqual(metadata['tk_p3_final'], 'TK05')
+        ).count(), 1)
 
-    def test_builder_usa_peso_real_tk_editado_lote_existente_y_stocktransfer(self):
+    def test_builder_usa_peso_real_tk_confirmado_p2_lote_y_stocktransfer(self):
         self._calcular()
-        with patch('apps.home.sap_transferencia_new_jersey_p3.nj_p2.estanques_validos_p2',
-                   return_value=('TK05', 'TK08')):
-            guardar_destino_final_p3(self.p3, self.usuario, 'TK05')
-        with self.sap_mocks():
+        self._confirmar_tk_p2('TK09')
+        with self.sap_mocks(), patch(
+            'apps.home.sap_transferencia_new_jersey_p3.nj_p2.estanques_validos_p2',
+            return_value=('TK08', 'TK09'),
+        ):
             preview = build_stock_transfer_new_jersey_p3(self.p3)
         self.assertTrue(preview['ready_for_post'], preview['errors'])
         self.assertEqual(preview['endpoint'], '/StockTransfers')
@@ -359,16 +377,52 @@ class StockTransferNewJerseyP3Tests(TestCase):
         self.assertEqual(preview['source_data']['cantidad_provisional_p2_mt'], 24)
         payload = preview['payload']
         self.assertEqual(payload['FromWarehouse'], 'EPSBH')
-        self.assertEqual(payload['ToWarehouse'], 'TK05')
+        self.assertEqual(preview['source_data']['destino'], 'TK09')
+        self.assertEqual(payload['ToWarehouse'], 'TK09')
         self.assertEqual(payload['Reference2'], str(self.p3.id))
         linea = payload['StockTransferLines'][0]
         self.assertEqual(linea['ItemCode'], '950105')
         self.assertEqual(linea['Quantity'], 20)
-        self.assertEqual(linea['WarehouseCode'], 'TK05')
+        self.assertEqual(linea['WarehouseCode'], 'TK09')
         self.assertEqual(linea['BatchNumbers'], [{
             'BatchNumber': 'LOTE-PT-950105-768-01', 'Quantity': 20,
         }])
         self.assertNotEqual(linea['Quantity'], 24)
+
+    def test_sin_tk_confirmado_p2_no_usa_p3_ni_crea_transferencia(self):
+        self._calcular()
+        detalle_p2 = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=self.p2)
+        detalle_p2.CDO_CESTANQUE_DESTINO = ''
+        detalle_p2.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        self.assertEqual(destino_vigente_p3(self.p3), '')
+        with self.sap_mocks(), patch(
+            'apps.home.sap_transferencia_new_jersey_p3.SapServiceLayerClient',
+        ) as cliente:
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+            envio = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
+        mensaje = 'No existe un TK destino confirmado en P2 para esta operación.'
+        self.assertFalse(preview['ready_for_post'])
+        self.assertEqual(preview['source_data']['destino'], '')
+        self.assertIn(mensaje, preview['errors'])
+        self.assertFalse(envio['success'])
+        self.assertEqual(envio['message'], mensaje)
+        cliente.assert_not_called()
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.p3, OPL_CPASO=LOG_TRANSFERENCIA,
+        ).exists())
+
+    def test_tk_p2_debe_coincidir_con_solicitud_sap_confirmada(self):
+        self._calcular()
+        detalle_p2 = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=self.p2)
+        detalle_p2.CDO_CESTANQUE_DESTINO = 'TK09'
+        detalle_p2.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        with self.sap_mocks(), patch(
+            'apps.home.sap_transferencia_new_jersey_p3.nj_p2.estanques_validos_p2',
+            return_value=('TK08', 'TK09'),
+        ):
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+        self.assertFalse(preview['ready_for_post'])
+        self.assertIn('no coincide con la solicitud SAP', ' '.join(preview['errors']))
 
     def test_falta_ticket_y_peso_inconsistente_bloquean_builder(self):
         DATO_OPERACION.objects.filter(
@@ -396,8 +450,10 @@ class StockTransferNewJerseyP3Tests(TestCase):
 
     def test_sender_persiste_docentry_bloquea_tk_y_no_duplica(self):
         self._calcular()
+        self._confirmar_tk_p2('TK09')
         prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
-        with self.sap_mocks(), patch(prefix + 'load_config',
+        with self.sap_mocks(), patch(prefix + 'nj_p2.estanques_validos_p2',
+            return_value=('TK08', 'TK09')), patch(prefix + 'load_config',
             return_value=SimpleNamespace(company_db='SAP_TEST')), patch(
             prefix + 'SapServiceLayerClient') as client_type:
             client = client_type.return_value
@@ -409,12 +465,20 @@ class StockTransferNewJerseyP3Tests(TestCase):
         self.assertTrue(resultado['success'])
         self.assertFalse(segundo['success'])
         self.assertEqual(client.post_stock_transfer.call_count, 1)
+        payload_enviado = client.post_stock_transfer.call_args.args[0]
+        self.assertEqual(payload_enviado['ToWarehouse'], 'TK09')
+        self.assertEqual(payload_enviado['StockTransferLines'][0]['WarehouseCode'], 'TK09')
+        audit = json.loads(OPERACION_PLANTA_LOG.objects.get(
+            CI_NID=self.p3, OPL_CPASO=LOG_TRANSFERENCIA,
+        ).OPL_COBSERVACION)
+        self.assertEqual(audit['destino'], 'TK09')
+        self.assertEqual(audit['destino_fuente'], 'P2.CITACION_DETALLE_OPERACIONAL.CDO_CESTANQUE_DESTINO')
         self.assertEqual(estado_transferencia_new_jersey_p3(self.p3)['docentry'], 91)
         self.assertTrue(DATO_OPERACION.objects.filter(
             CI_NID=self.p3, CAMP_NID__CA_CCODIGO='NJ_P3_STOCK_TRANSFER_SAP',
         ).exists())
         with patch(prefix + 'nj_p2.estanques_validos_p2', return_value=('TK05', 'TK08')):
-            with self.assertRaisesMessage(ValueError, 'no puede cambiarse'):
+            with self.assertRaisesMessage(ValueError, 'no puede modificarse en P3'):
                 guardar_destino_final_p3(self.p3, self.usuario, 'TK05')
         with self.assertRaisesMessage(ValueError, 'no pueden modificarse'):
             guardar_overrides_qa_pesaje_new_jersey_p3(
@@ -436,12 +500,16 @@ class StockTransferNewJerseyP3Tests(TestCase):
 
     def test_preview_es_solo_lectura_y_respeta_feature_flag(self):
         self._calcular()
+        self._confirmar_tk_p2('TK09')
         request = RequestFactory().post(reverse(
             'ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3',
             args=[self.p3.id],
         ))
         request.user = self.usuario
-        with self.sap_mocks(), patch.object(views, 'usuario_es_operacion_planta', return_value=True), patch.object(
+        with self.sap_mocks(), patch(
+            'apps.home.sap_transferencia_new_jersey_p3.nj_p2.estanques_validos_p2',
+            return_value=('TK08', 'TK09'),
+        ), patch.object(views, 'usuario_es_operacion_planta', return_value=True), patch.object(
             views, 'usuario_es_asistente_recepcion', return_value=True), patch.object(
             views, '_obtener_citacion_operacion_planta_ajax', return_value=(self.p3, None)), patch.object(
             views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, None)), patch(
@@ -451,12 +519,50 @@ class StockTransferNewJerseyP3Tests(TestCase):
             )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(json.loads(response.content)['read_only'])
+        preview = json.loads(response.content)['preview']
+        self.assertEqual(preview['source_data']['destino'], 'TK09')
+        self.assertEqual(preview['payload']['ToWarehouse'], 'TK09')
         client.assert_not_called()
         with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False):
             response = views.ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3(
                 request, self.p3.id,
             )
         self.assertEqual(response.status_code, 404)
+
+    def test_post_manipulado_no_puede_guardar_ni_enviar_tk_p3(self):
+        self._confirmar_tk_p2('TK09')
+        url_guardar = reverse('ajax_operacion_planta_guardar_tk_final_new_jersey_p3', args=[self.p3.id])
+        url_crear = reverse('ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3', args=[self.p3.id])
+        comunes = (
+            patch.object(views, 'usuario_es_operacion_planta', return_value=True),
+            patch.object(views, '_obtener_citacion_operacion_planta_ajax', return_value=(self.p3, None)),
+            patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, None)),
+        )
+        with ExitStack() as stack:
+            for contexto in comunes:
+                stack.enter_context(contexto)
+            enviar = stack.enter_context(patch.object(views, 'send_stock_transfer_new_jersey_p3_to_sap'))
+            guardar = RequestFactory().post(url_guardar, {'_empresa_id': 2, 'tk_destino': 'TK01'})
+            guardar.user = self.usuario
+            respuesta_guardar = views.ajax_operacion_planta_guardar_tk_final_new_jersey_p3(
+                guardar, self.p3.id,
+            )
+            respuestas_crear = []
+            for campo in ('tk_destino', 'warehouse', 'destino'):
+                crear = RequestFactory().post(url_crear, {'_empresa_id': 2, campo: 'TK01'})
+                crear.user = self.usuario
+                respuestas_crear.append(
+                    views.ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3(
+                        crear, self.p3.id,
+                    )
+                )
+        self.assertEqual(respuesta_guardar.status_code, 409)
+        self.assertTrue(all(respuesta.status_code == 409 for respuesta in respuestas_crear))
+        enviar.assert_not_called()
+        self.assertEqual(destino_vigente_p3(self.p3), 'TK09')
+        self.assertFalse(DATO_OPERACION.objects.filter(
+            CI_NID=self.p3, CAMP_NID__CA_CCODIGO=CAMPO_TK_FINAL,
+        ).exists())
 
     def test_autorizar_salida_exige_transferencia_y_luego_avanza(self):
         request = RequestFactory().post('/autorizar/', {
@@ -512,6 +618,10 @@ class StockTransferNewJerseyP3Tests(TestCase):
         self.assertIn('{% if paso.es_new_jersey_p3 %}', html)
         self.assertIn('Previsualizar Transferencia SAP', html)
         self.assertIn('Crear StockTransfer SAP', html)
+        self.assertIn('Destino confirmado previamente en P2.', html)
+        self.assertNotIn('tk-destino-final-new-jersey-p3', html)
+        self.assertNotIn('Guardar TK final', html)
+        self.assertNotIn('Puede modificarlo antes de crear el StockTransfer.', html)
         self.assertIn('btn-aplicar-pesos-qa-new-jersey-p3', html)
         self.assertIn('PESO CONJUNTO CARGADO P1', html)
         self.assertIn('PESO CONTENEDOR VACIO P3', html)

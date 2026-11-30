@@ -17,6 +17,8 @@ from apps.home.models import (
     DATO_OPERACION,
     EMPRESA,
     ETAPA,
+    OPERACION_NEW_JERSEY,
+    OPERACION_NEW_JERSEY_PROCESO,
     PLANIFICACION,
     SECUENCIA,
 )
@@ -127,11 +129,11 @@ class ProsesaEstanquePreseleccionadoBackendTests(TestCase):
         DATO_OPERACION.objects.filter(
             CI_NID=self.citacion, CAMP_NID=self.campo_peso,
         ).update(DO_CVALOR=valor)
-    def _post(self, *, estanque='PROSE_G2', peso='9999', documentos='1'):
+    def _post(self, *, estanque='PROSE_G2', peso='9999', documentos='1', almacen='PROSESA'):
         request = RequestFactory().post(
             f'/pla-citacion-estanque/{self.citacion.id}/',
             {
-                'almacen': 'PROSESA',
+                'almacen': almacen,
                 'estanque': estanque,
                 'peso_informado': peso,
                 'documentos_revisados': documentos,
@@ -172,7 +174,10 @@ class ProsesaEstanquePreseleccionadoBackendTests(TestCase):
                 'obtener_detalle_operacional_citacion',
                 return_value=self.detalle,
             ))
-            stack.enter_context(patch.object(views, 'obtener_almacen_planificacion', return_value='PROSESA'))
+            stack.enter_context(patch.object(
+                views, 'obtener_almacen_planificacion',
+                return_value=views.normalizar_almacen_planificacion(self.detalle.CDO_CALMACEN_DESTINO),
+            ))
             stack.enter_context(patch.object(views, 'obtener_valores_ingreso_camion', return_value={}))
             stack.enter_context(patch.object(
                 views,
@@ -250,6 +255,42 @@ class ProsesaEstanquePreseleccionadoBackendTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.detalle.CDO_CESTANQUE_DESTINO, 'PROSE_T3')
         self.assertEqual(self._peso_guardado(), '2222')
+
+    def test_patio_sbh_planificado_permite_confirmar_tk10_en_asistente_cd(self):
+        self.secuencia.SE_CCODIGO = views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD
+        self.secuencia.save(update_fields=['SE_CCODIGO'])
+        self.detalle.CDO_CALMACEN_DESTINO = 'PATIO SBH'
+        self.detalle.CDO_CESTANQUE_DESTINO = 'PATIO_LF'
+        self.detalle.save(update_fields=['CDO_CALMACEN_DESTINO', 'CDO_CESTANQUE_DESTINO'])
+        views.guardar_dato_operacion_codigo(
+            self.citacion, 'PLAN_ESTANQUE_DESTINO', 'PATIO_LF', self.usuario,
+            etapa=self.etapa,
+        )
+        operacion = OPERACION_NEW_JERSEY.objects.create(
+            EP_NID=self.empresa, US_NID=self.usuario,
+            ONJ_CMODALIDAD=OPERACION_NEW_JERSEY.Modalidad.SIN_CALIDAD,
+            ONJ_CESTADO=OPERACION_NEW_JERSEY.Estado.PENDIENTE_PROCESO_1,
+            ONJ_CBODEGA_VIRTUAL='B_NJ', ONJ_CTK_DESTINO='PATIO_LF',
+        )
+        OPERACION_NEW_JERSEY_PROCESO.objects.create(
+            ONJ_NID=operacion, CI_NID=self.citacion, EP_NID=self.empresa,
+            US_NID=self.usuario,
+            ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_1,
+            ONJP_CESTADO=OPERACION_NEW_JERSEY_PROCESO.Estado.PENDIENTE,
+        )
+        respuesta = self._post(almacen='SBH', estanque='TK10')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertTrue(json.loads(respuesta.content)['success'])
+        self.detalle.refresh_from_db()
+        self.assertEqual(self.detalle.CDO_CESTANQUE_DESTINO, 'TK10')
+        operacion.refresh_from_db()
+        self.assertEqual(operacion.ONJ_CTK_DESTINO, 'PATIO_LF')
+        self.assertEqual(DATO_OPERACION.objects.get(
+            CI_NID=self.citacion, CAMP_NID=self.campo_estanque,
+        ).DO_CVALOR, 'TK10')
+        self.assertEqual(DATO_OPERACION.objects.get(
+            CI_NID=self.citacion, CAMP_NID__CA_CCODIGO='PLAN_ESTANQUE_DESTINO',
+        ).DO_CVALOR, 'PATIO_LF')
 
     @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True)
     def test_despues_de_guardar_existen_condiciones_backend_para_preview(self):

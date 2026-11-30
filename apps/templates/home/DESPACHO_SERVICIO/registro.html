@@ -1,0 +1,375 @@
+{% extends "layouts/base.html" %}
+{% load permission_filters %}
+{% block title %}Servicios · Despacho{% endblock %}
+
+{% block stylesheets %}
+<style>
+.servicios-despacho-page .page-header { margin-bottom: 18px !important; }
+.servicios-despacho-page .page-header .page-block { box-shadow: var(--shadow-soft) !important; }
+.servicios-despacho-page .page-header .page-header-title { padding: 18px 24px 14px !important; }
+.servicios-despacho-page .page-header .page-header-title h4 { font-size: 22px !important; }
+.servicios-despacho-page .page-header .breadcrumb { padding: 10px 24px 12px !important; }
+
+.servicios-despacho-page .servicios-despacho-card {
+    border: 1px solid var(--color-border) !important;
+    border-radius: var(--radius-md) !important;
+    box-shadow: var(--shadow-soft) !important;
+    overflow: hidden;
+}
+.servicios-despacho-page .servicios-despacho-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px 22px;
+    padding: 18px 22px !important;
+    background: var(--color-surface, white);
+}
+.servicios-despacho-page .servicios-despacho-title-actions,
+.servicios-despacho-page .servicios-despacho-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin: 0;
+}
+.servicios-despacho-page .servicios-despacho-title-actions h5 {
+    margin: 0;
+    color: var(--color-primary);
+    font-size: 18px;
+    font-weight: 700;
+}
+.servicios-despacho-page .servicios-despacho-new {
+    min-height: 38px;
+    padding: 8px 16px;
+    border-radius: var(--radius-sm) !important;
+    background: var(--color-accent) !important;
+    border-color: var(--color-accent) !important;
+    color: var(--color-surface, white) !important;
+    box-shadow: 0 4px 12px rgba(11, 37, 69, 0.12);
+}
+.servicios-despacho-page .servicios-despacho-new i { color: var(--color-surface, white) !important; }
+.servicios-despacho-page .servicios-despacho-new:hover,
+.servicios-despacho-page .servicios-despacho-new:focus {
+    background: var(--color-accent-700) !important;
+    border-color: var(--color-accent-700) !important;
+    color: var(--color-surface, white) !important;
+}
+.servicios-despacho-page .servicios-despacho-new:focus-visible,
+.servicios-despacho-page .servicios-despacho-filter :focus-visible,
+.servicios-despacho-page .servicios-despacho-action:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+}
+.servicios-despacho-page .servicios-despacho-filter label {
+    margin: 0;
+    font-weight: 600;
+    color: var(--color-secondary-700);
+}
+.servicios-despacho-page .servicios-despacho-filter select,
+.servicios-despacho-page .servicios-despacho-filter button {
+    height: 38px;
+    margin: 0;
+}
+.servicios-despacho-page .servicios-despacho-filter select { width: 160px; min-width: 152px; }
+.servicios-despacho-page .servicios-despacho-filter button { padding: 7px 16px; }
+.servicios-despacho-page .servicios-despacho-table-area { padding: 0 22px 20px !important; }
+.servicios-despacho-page .servicios-despacho-table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+}
+.servicios-despacho-page .servicios-despacho-table {
+    width: 100%;
+    min-width: 980px;
+    margin: 0;
+}
+.servicios-despacho-page .servicios-despacho-table thead th {
+    padding: 12px 13px;
+    color: var(--color-primary);
+    background: var(--color-page);
+    border-bottom: 2px solid var(--color-accent);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+.servicios-despacho-page .servicios-despacho-table tbody td {
+    padding: 13px;
+    border-top: 1px solid var(--color-border);
+    vertical-align: middle;
+    color: var(--color-primary);
+}
+.servicios-despacho-page .servicios-despacho-table tbody tr:hover td {
+    background: var(--color-page);
+}
+.servicios-despacho-page .servicios-despacho-table .servicios-despacho-socio {
+    min-width: 160px;
+    max-width: 280px;
+    white-space: normal;
+}
+.servicios-despacho-page .servicios-despacho-transportista {
+    min-width: 190px;
+    white-space: normal;
+}
+.servicios-despacho-page .servicios-despacho-transportista small {
+    display: block;
+    margin-top: 4px;
+    color: var(--color-muted, var(--color-secondary-700));
+}
+.servicios-despacho-page .servicios-despacho-transportista-tipo {
+    display: inline-block;
+    margin-top: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--color-light);
+    color: var(--color-primary);
+    font-size: 11px;
+    font-weight: 700;
+}
+.servicios-despacho-page .servicios-despacho-action { white-space: nowrap; }
+.servicios-despacho-page .servicios-despacho-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 25px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+}
+.servicios-despacho-page .servicios-despacho-badge--pendiente {
+    color: var(--color-primary);
+    background: var(--color-light);
+}
+.servicios-despacho-page .servicios-despacho-badge--activo {
+    color: var(--color-surface, white);
+    background: var(--color-primary-800);
+}
+.servicios-despacho-page .servicios-despacho-badge--finalizado {
+    color: var(--color-surface, white);
+    background: var(--color-secondary-700);
+}
+.servicios-despacho-page .servicios-despacho-empty td { padding: 0 !important; }
+.servicios-despacho-page .servicios-despacho-empty-content {
+    padding: 38px 20px;
+    color: var(--color-muted, var(--color-secondary-700));
+    text-align: center;
+}
+.servicios-despacho-page .servicios-despacho-empty-content i {
+    display: block;
+    margin-bottom: 10px;
+    color: var(--color-secondary);
+    font-size: 22px;
+}
+.servicios-despacho-page #modalDespachoServicio .modal-header,
+.servicios-despacho-page #modalDespachoServicio .modal-footer { padding: 16px 22px; }
+.servicios-despacho-page #modalDespachoServicio .modal-body {
+    max-height: calc(100vh - 190px);
+    overflow-y: auto;
+    padding: 20px 22px 8px;
+}
+.servicios-despacho-page #modalDespachoServicio .modal-footer { gap: 8px; }
+.servicios-despacho-page .servicios-despacho-transportista-selector {
+    padding: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-page);
+}
+.servicios-despacho-page .servicios-despacho-transportista-opciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+    margin-bottom: 14px;
+}
+.servicios-despacho-page .servicios-despacho-transportista-opciones label { margin: 0; }
+.servicios-despacho-page #modalDespachoServicio select.select2-hidden-accessible {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+}
+.servicios-despacho-page #modalDespachoServicio .select2-container {
+    display: block;
+    width: 100% !important;
+}
+.servicios-despacho-page #modalDespachoServicio .select2-container .select2-selection--single {
+    display: block;
+    position: relative;
+    min-height: 38px;
+    background: var(--color-surface, white);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+}
+.servicios-despacho-page #modalDespachoServicio .select2-selection__rendered {
+    display: block;
+    padding: 0 34px 0 12px;
+    overflow: hidden;
+    line-height: 36px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.servicios-despacho-page #modalDespachoServicio .select2-selection__arrow {
+    position: absolute;
+    top: 0;
+    right: 8px;
+    width: 20px;
+    height: 36px;
+}
+@media (max-width: 1100px) {
+    .servicios-despacho-page .servicios-despacho-toolbar { align-items: flex-start; }
+    .servicios-despacho-page .servicios-despacho-filter { width: 100%; }
+}
+@media (max-width: 575px) {
+    .servicios-despacho-page .page-header .page-header-title { padding: 16px 18px 12px !important; }
+    .servicios-despacho-page .page-header .breadcrumb { padding: 10px 18px !important; }
+    .servicios-despacho-page .servicios-despacho-toolbar { padding: 16px !important; }
+    .servicios-despacho-page .servicios-despacho-table-area { padding: 0 16px 16px !important; }
+    .servicios-despacho-page .servicios-despacho-filter select { flex: 1; min-width: 0; }
+    .servicios-despacho-page #modalDespachoServicio .modal-body { max-height: calc(100vh - 170px); }
+}
+</style>
+{% endblock stylesheets %}
+
+{% block content %}
+<section class="pcoded-main-container servicios-despacho-page"><div class="pcoded-content">
+    <div class="page-header"><div class="page-block">
+        <div class="page-header-title"><h4>Servicios · Despacho</h4></div>
+        <ul class="breadcrumb"><li class="breadcrumb-item"><a href="{% url 'home' %}">Inicio</a></li><li class="breadcrumb-item">Servicios</li><li class="breadcrumb-item" aria-current="page">Despacho</li></ul>
+    </div></div>
+    {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
+    <div class="card servicios-despacho-card"><div class="card-header servicios-despacho-toolbar">
+        <div class="servicios-despacho-title-actions"><h5>Despachos de servicio</h5>
+            {% if puede_planificar %}<button type="button" class="btn servicios-despacho-new" data-toggle="modal" data-target="#modalDespachoServicio"><i class="fas fa-plus mr-1" aria-hidden="true"></i> Nueva planificación</button>{% endif %}
+        </div>
+        <form method="get" action="{% url 'despacho_servicio_registro' %}" class="servicios-despacho-filter">
+            <input type="hidden" name="_empresa_id" value="{{ empresa_id }}">
+            <label for="despacho-servicio-estado">Estado</label>
+            <select id="despacho-servicio-estado" name="estado" class="form-control">
+                <option value="PENDIENTES" {% if filtro_estado == 'PENDIENTES' %}selected{% endif %}>Pendientes</option>
+                <option value="ACTIVOS" {% if filtro_estado == 'ACTIVOS' %}selected{% endif %}>Activos</option>
+                <option value="COMPLETADOS" {% if filtro_estado == 'COMPLETADOS' %}selected{% endif %}>Finalizados</option>
+                <option value="TODOS" {% if filtro_estado == 'TODOS' %}selected{% endif %}>Todos</option>
+            </select><button type="submit" class="btn btn-outline-primary">Filtrar</button>
+        </form>
+    </div><div class="card-body servicios-despacho-table-area"><div class="servicios-despacho-table-scroll" role="region" aria-label="Despachos de servicio" tabindex="0">
+        <table class="table table-hover servicios-despacho-table"><thead><tr><th>Citación</th><th>Empresa</th><th>Fecha</th><th>Servicio</th><th>Cliente SAP</th><th>Transportista</th><th>Patente</th><th>Chofer</th><th>Estado</th><th>Acción</th></tr></thead>
+        <tbody>{% for servicio in servicios %}<tr>
+            <td>#{{ servicio.detalle.CI_NID_id }}</td>
+            <td>{{ servicio.detalle.CI_NID.EP_NID.EP_CRAZONSOCIAL }}</td>
+            <td>{{ servicio.detalle.CI_NID.CI_FFECHACITACION|date:'d/m/Y H:i' }}</td>
+            <td>{{ servicio.detalle.get_DSD_CTIPO_SERVICIO_display }}</td>
+            <td class="servicios-despacho-socio">{{ servicio.detalle.CLI_NID.SN_CRAZONSOCIAL }}</td>
+            <td class="servicios-despacho-transportista">
+                {{ servicio.detalle.DSD_CTRANSPORTISTA }}
+                <span class="servicios-despacho-transportista-tipo">{{ servicio.detalle.tipo_transportista_visible }}</span>
+                {% if servicio.detalle.DSD_CRUT_TRANSPORTISTA %}<small>RUT {{ servicio.detalle.DSD_CRUT_TRANSPORTISTA }}</small>{% endif %}
+            </td>
+            <td>{{ servicio.detalle.DSD_CPATENTE }}</td>
+            <td>{{ servicio.detalle.DSD_CNOMBRE_CHOFER }}</td>
+            <td><span class="servicios-despacho-badge {% if servicio.estado == 'COMPLETADA' %}servicios-despacho-badge--finalizado{% elif servicio.estado == 'ACTIVA' %}servicios-despacho-badge--activo{% else %}servicios-despacho-badge--pendiente{% endif %}">{% if servicio.estado == 'COMPLETADA' %}Finalizado{% elif servicio.estado == 'ACTIVA' %}Activo{% elif servicio.estado == 'PENDIENTE' %}Pendiente{% else %}{{ servicio.estado|title }}{% endif %}</span></td>
+            <td>
+                {% if servicio.estado == 'ACTIVA' or servicio.estado == 'COMPLETADA' %}<a class="btn btn-sm btn-outline-primary servicios-despacho-action" href="{% url 'operacion_planta_citacion' servicio.detalle.CI_NID_id %}?_empresa_id={{ empresa_id }}">Operación Planta</a>{% endif %}
+                {% if not servicio.detalle.CI_NID.CI_BARCHIVADO and request.user|puede_archivar_citacion_forzada:servicio.detalle.CI_NID.EP_NID_id %}<a class="btn btn-sm btn-outline-warning servicios-despacho-action" href="{% url 'archivar_citacion_forzada' servicio.detalle.CI_NID_id %}" title="Archivar citación">Archivar citación</a>{% elif servicio.estado != 'ACTIVA' and servicio.estado != 'COMPLETADA' %}-{% endif %}
+            </td>
+        </tr>{% empty %}<tr class="servicios-despacho-empty"><td colspan="10"><div class="servicios-despacho-empty-content"><i class="far fa-folder-open" aria-hidden="true"></i>No hay despachos de servicio para el filtro seleccionado.</div></td></tr>{% endfor %}</tbody></table>
+    </div></div></div>
+    {% if puede_planificar %}<div class="modal fade" id="modalDespachoServicio" tabindex="-1" role="dialog"><div class="modal-dialog modal-lg" role="document"><div class="modal-content">
+        <form method="post" action="{% url 'despacho_servicio_registro' %}">{% csrf_token %}
+            <input type="hidden" name="_empresa_id" value="{{ empresa_id }}"><input type="hidden" name="idempotencia" value="{{ idempotencia }}">
+            <div class="modal-header"><h5 class="modal-title">Nueva planificación · Despacho Servicio</h5><button type="button" class="close" data-dismiss="modal"><span>&times;</span></button></div>
+            <div class="modal-body"><div class="form-row">
+                <div class="form-group col-md-4"><label>Tipo de servicio *</label><select name="tipo_servicio" class="form-control" required><option value="">Seleccione</option>{% for codigo, nombre in tipos_servicio %}<option value="{{ codigo }}" {% if form_data.tipo_servicio == codigo %}selected{% endif %}>{{ nombre }}</option>{% endfor %}</select></div>
+                <div class="form-group col-md-8"><label>Cliente SAP *</label><select id="despacho-servicio-cliente" name="cliente_cardcode" class="form-control" required><option value="">Seleccione</option>{% if cliente_cardcode_seleccionado %}<option value="{{ cliente_cardcode_seleccionado }}" selected>{% if cliente_preseleccionado %}{{ cliente_preseleccionado.SN_CRAZONSOCIAL }} · {{ cliente_preseleccionado.SN_CRUT }}{% else %}{{ cliente_cardcode_seleccionado }}{% endif %}</option>{% endif %}</select></div>
+                <div class="form-group col-md-4"><label>Patente camión *</label><input name="patente" class="form-control text-uppercase" maxlength="32" value="{{ form_data.patente }}" required></div>
+                <div class="form-group col-md-8"><label>Nombre chofer *</label><input name="nombre_chofer" class="form-control" maxlength="256" value="{{ form_data.nombre_chofer }}" required></div>
+                <div class="form-group col-md-12">
+                    <div class="servicios-despacho-transportista-selector">
+                        <label class="d-block font-weight-bold">Tipo de transportista *</label>
+                        <div class="servicios-despacho-transportista-opciones" role="radiogroup" aria-label="Tipo de transportista">
+                            <label><input type="radio" name="transportista_tipo" value="MAESTRO" {% if form_data.transportista_tipo != 'MANUAL' %}checked{% endif %}> Maestro</label>
+                            <label><input type="radio" name="transportista_tipo" value="MANUAL" {% if form_data.transportista_tipo == 'MANUAL' %}checked{% endif %}> Externo / Manual</label>
+                        </div>
+                        <div id="despacho-servicio-transportista-maestro">
+                            <label for="despacho-servicio-transportista-maestro-select">Empresa transporte *</label>
+                            <select id="despacho-servicio-transportista-maestro-select" name="transportista_maestro_id" class="form-control">
+                                <option value="">Seleccione un transportista habilitado</option>
+                                {% if transportista_maestro_preseleccionado %}<option value="{{ transportista_maestro_preseleccionado.id }}" selected>{{ transportista_maestro_preseleccionado.SN_CRAZONSOCIAL }}{% if transportista_maestro_preseleccionado.SN_CRUT %} ({{ transportista_maestro_preseleccionado.SN_CRUT }}){% endif %}</option>{% endif %}
+                            </select>
+                        </div>
+                        <div id="despacho-servicio-transportista-manual" class="d-none">
+                            <div class="form-row">
+                                <div class="form-group col-md-8 mb-0"><label>Nombre empresa transporte *</label><input name="transportista_manual_nombre" class="form-control" maxlength="128" value="{{ form_data.transportista_manual_nombre }}" autocomplete="organization"></div>
+                                <div class="form-group col-md-4 mb-0"><label>RUT empresa transporte <small>(opcional)</small></label><input name="transportista_manual_rut" class="form-control" maxlength="32" value="{{ form_data.transportista_manual_rut }}"></div>
+                            </div>
+                            <small class="form-text text-muted">Se guardará sólo como dato operacional; no creará un proveedor ni una tarifa.</small>
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group col-md-6"><label>Fecha *</label><input type="date" name="fecha" class="form-control" value="{{ form_data.fecha|default:hoy }}" required></div>
+                <div class="form-group col-md-6"><label>Hora citación *</label><input type="time" name="hora" class="form-control" value="{{ form_data.hora }}" required></div>
+                <div class="form-group col-md-12"><label>Observación</label><textarea name="observacion" class="form-control" rows="3">{{ form_data.observacion }}</textarea></div>
+            </div></div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" data-dismiss="modal">Cancelar</button><button type="submit" class="btn btn-primary">Crear planificación</button></div>
+        </form>
+    </div></div></div>{% endif %}
+</div></section>
+{% endblock content %}
+
+{% block javascripts %}<script>
+(function () {
+    var estado = document.getElementById('despacho-servicio-estado');
+    if (estado) estado.addEventListener('change', function () { this.form.submit(); });
+    var radiosTransportista = document.querySelectorAll('input[name="transportista_tipo"]');
+    var panelMaestro = document.getElementById('despacho-servicio-transportista-maestro');
+    var panelManual = document.getElementById('despacho-servicio-transportista-manual');
+    var selectorMaestro = document.getElementById('despacho-servicio-transportista-maestro-select');
+    var nombreManual = document.querySelector('input[name="transportista_manual_nombre"]');
+    var rutManual = document.querySelector('input[name="transportista_manual_rut"]');
+    function actualizarTipoTransportista() {
+        var seleccionado = document.querySelector('input[name="transportista_tipo"]:checked');
+        var esManual = seleccionado && seleccionado.value === 'MANUAL';
+        if (panelMaestro) panelMaestro.classList.toggle('d-none', esManual);
+        if (panelManual) panelManual.classList.toggle('d-none', !esManual);
+        if (selectorMaestro) { selectorMaestro.disabled = esManual; selectorMaestro.required = !esManual; }
+        if (nombreManual) { nombreManual.disabled = !esManual; nombreManual.required = esManual; }
+        if (rutManual) rutManual.disabled = !esManual;
+    }
+    Array.prototype.forEach.call(radiosTransportista, function (radio) {
+        radio.addEventListener('change', actualizarTipoTransportista);
+    });
+    actualizarTipoTransportista();
+    {% if error and puede_planificar %}if (window.jQuery) jQuery('#modalDespachoServicio').modal('show');{% endif %}
+    if (!window.jQuery || !jQuery.fn.select2) return;
+    jQuery('#despacho-servicio-cliente').select2({
+        width: '100%', dropdownParent: jQuery('#modalDespachoServicio'),
+        placeholder: 'Busque por código, razón social o RUT', minimumInputLength: 2,
+        ajax: {
+            url: '{% url "api_sap_despacho_servicio_clientes" %}', dataType: 'json', delay: 250,
+            data: function (params) { return {q: params.term || '', _empresa_id: '{{ empresa_id }}'}; },
+            processResults: function (data) { return {results: data.results || []}; }
+        }
+    });
+    jQuery('#despacho-servicio-transportista-maestro-select').select2({
+        width: '100%', dropdownParent: jQuery('#modalDespachoServicio'),
+        placeholder: 'Busque por código, razón social o RUT', minimumInputLength: 1,
+        ajax: {
+            url: '{% url "ajax_transportistas_ingreso_camion" %}', dataType: 'json', delay: 250,
+            data: function (params) { return {q: params.term || '', _empresa_id: '{{ empresa_id }}', empresa_id: '{{ empresa_id }}', estricto_empresa: '1'}; },
+            processResults: function (data) {
+                return {results: (data.results || []).map(function (item) {
+                    return {id: String(item.socionegocio_id), text: item.text};
+                })};
+            }
+        }
+    });
+})();
+</script>{% endblock javascripts %}

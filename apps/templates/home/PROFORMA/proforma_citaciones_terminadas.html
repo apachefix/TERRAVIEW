@@ -82,18 +82,29 @@
             </div>
         </div>
 
+        <nav class="mb-3" aria-label="Tipo de operación">
+            <div class="btn-group" role="group" aria-label="Tipo de operación">
+                <a class="btn {% if tipo_citacion == 'RECEPCION' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+                   href="{% url 'proforma_citaciones_terminadas' %}?tipo=RECEPCION{% if tab_query %}&amp;{{ tab_query }}{% endif %}"
+                   {% if tipo_citacion == 'RECEPCION' %}aria-current="page"{% endif %}>Recepci&oacute;n</a>
+                <a class="btn {% if tipo_citacion == 'DESPACHO' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+                   href="{% url 'proforma_citaciones_terminadas' %}?tipo=DESPACHO{% if tab_query %}&amp;{{ tab_query }}{% endif %}"
+                   {% if tipo_citacion == 'DESPACHO' %}aria-current="page"{% endif %}>Despacho</a>
+            </div>
+        </nav>
+
         <div class="card">
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-center mb-3">
                     <h5 class="mb-0">Filtros</h5>
                     {% if filtrado %}
-                    <a class="btn btn-danger" href="{% url 'proforma_citaciones_terminadas' %}">
+                    <a class="btn btn-danger" href="{% url 'proforma_citaciones_terminadas' %}?tipo={{ tipo_citacion }}&amp;_empresa_id={{ selectedempresa }}">
                         <i class="fas fa-times"></i> Borrar filtros
                     </a>
                     {% endif %}
                 </div>
-                <form method="POST">
-                    {% csrf_token %}
+                <form method="GET">
+                    <input type="hidden" name="tipo" value="{{ tipo_citacion }}">
                     <div class="form-row">
                         <div class="form-group col-md-3">
                             <label for="fecha_desde">Fecha desde</label>
@@ -102,14 +113,6 @@
                         <div class="form-group col-md-3">
                             <label for="fecha_hasta">Fecha hasta</label>
                             <input type="date" class="form-control" id="fecha_hasta" name="fecha_hasta" value="{{ fecha_hasta|default:'' }}">
-                        </div>
-                        <div class="form-group col-md-3">
-                            <label for="tipo_citacion">Tipo</label>
-                            <select class="form-control" id="tipo_citacion" name="tipo_citacion">
-                                <option value="">Todos</option>
-                                <option value="RECEPCION" {% if tipo_citacion == 'RECEPCION' %}selected{% endif %}>Recepci&oacute;n</option>
-                                <option value="DESPACHO" {% if tipo_citacion == 'DESPACHO' %}selected{% endif %}>Despacho</option>
-                            </select>
                         </div>
                     </div>
                     <div class="form-row">
@@ -149,6 +152,7 @@
                 </span>
                 <span class="badge badge-success ml-2">Estado: TERMINADO</span>
                 <span class="badge badge-primary ml-2">Transporte: TERRAMAR</span>
+                <span class="badge badge-secondary ml-2">Tipo: {{ tipo_citacion }}</span>
             </div>
             <div class="card-body">
                 <form method="POST"
@@ -214,6 +218,7 @@
                                            name="citacion_ids[]" value="{{ object.0 }}"
                                            data-empresa-id="{{ selectedempresa }}"
                                            data-empresa="{{ object.5 }}"
+                                           data-tipo="{{ object.2 }}"
                                            data-transportista="{{ object.6 }}"
                                            data-transportista-normalizado="{{ object.7 }}">
                                 </td>
@@ -240,7 +245,7 @@
                     <ul class="pagination justify-content-center mt-3">
                         {% if page_obj.has_previous %}
                         <li class="page-item">
-                            <a class="page-link" href="?page={{ page_obj.previous_page_number }}">Anterior</a>
+                            <a class="page-link" href="{% url 'proforma_citaciones_terminadas' %}?{{ filtros_query }}&amp;page={{ page_obj.previous_page_number }}">Anterior</a>
                         </li>
                         {% endif %}
                         <li class="page-item active">
@@ -248,7 +253,7 @@
                         </li>
                         {% if page_obj.has_next %}
                         <li class="page-item">
-                            <a class="page-link" href="?page={{ page_obj.next_page_number }}">Siguiente</a>
+                            <a class="page-link" href="{% url 'proforma_citaciones_terminadas' %}?{{ filtros_query }}&amp;page={{ page_obj.next_page_number }}">Siguiente</a>
                         </li>
                         {% endif %}
                     </ul>
@@ -300,6 +305,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return items.every(function (checkbox) {
             return (
                 checkbox.dataset.empresaId === primera.empresaId
+                && checkbox.dataset.tipo === primera.tipo
                 && checkbox.dataset.transportistaNormalizado
                     === primera.transportistaNormalizado
             );
@@ -340,7 +346,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function seleccionarTodoVisible() {
         if (!mismoGrupo(checkboxes)) {
             window.alert(
-                'Filtre por un único transportista y empresa antes de '
+                'Filtre por un único transportista, empresa y tipo antes de '
                 + 'seleccionar todas las citaciones visibles.'
             );
             seleccionarTodas.checked = false;
@@ -357,7 +363,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (checkbox.checked && !mismoGrupo(seleccionadas())) {
                 checkbox.checked = false;
                 window.alert(
-                    'No se pueden mezclar transportistas o empresas.'
+                    'No se pueden mezclar transportistas, empresas o tipos de operación.'
                 );
             }
             actualizarResumen();

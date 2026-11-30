@@ -136,19 +136,12 @@ class CamionPatioEliminarTests(TestCase):
         with patch.object(views, 'Verificar_empresa', return_value=empresa_id):
             return views.CAMION_PATIO_ELIMINAR(request, camion.pk)
 
-    def test_elimina_registro_inicial_en_empresas_1_y_2(self):
+    def test_elimina_registro_sin_historial_en_empresas_1_y_2(self):
         for empresa in self.empresas:
             with self.subTest(empresa=empresa.pk):
                 camion = self._crear_camion(
                     empresa=empresa,
                     CPA_CPATENTE=f'EMP{empresa.pk}01',
-                )
-                traza = self._crear_traza(camion)
-                adjunto = CAMION_PATIO_ADJUNTO.objects.create(
-                    CPA_NID=camion,
-                    CPA_FARCHIVO=f'camiones_patio/{camion.pk}/guia.pdf',
-                    CPA_CTIPO_DOCUMENTO=CAMION_PATIO_ADJUNTO.TIPO_GUIA,
-                    US_CARGA_ID=self.usuario,
                 )
 
                 response = self._post_eliminar(camion)
@@ -156,42 +149,52 @@ class CamionPatioEliminarTests(TestCase):
 
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(payload['success'])
+                self.assertEqual(payload['accion'], 'ELIMINADO')
                 self.assertFalse(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
-                self.assertFalse(
-                    CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.objects.filter(pk=traza.pk).exists()
-                )
-                self.assertFalse(CAMION_PATIO_ADJUNTO.objects.filter(pk=adjunto.pk).exists())
 
-    def test_bloquea_camion_con_estado_asociado(self):
+    def test_camion_con_estado_asociado_se_cancela_sin_delete(self):
         camion = self._crear_camion(
             CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
         )
 
         response = self._post_eliminar(camion)
 
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(
-            json.loads(response.content)['message'],
-            views.CAMION_PATIO_MENSAJE_ELIMINACION_BLOQUEADA,
-        )
-        self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['accion'], 'CANCELADO')
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
 
-    def test_bloquea_citacion_asociada_y_no_elimina_planificacion(self):
+    def test_citacion_asociada_se_cancela_y_desaparece_del_listado_activo(self):
         planificacion, citacion = self._crear_citacion()
         camion = self._crear_camion(CI_NID=citacion)
 
         response = self._post_eliminar(camion)
 
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 200)
         self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
         self.assertTrue(CITACION.objects.filter(pk=citacion.pk).exists())
         self.assertTrue(PLANIFICACION.objects.filter(pk=planificacion.pk).exists())
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
+        request = self.factory.get('/camiones-patio/', {'_empresa_id': camion.EP_NID_id})
+        self.assertFalse(
+            views._camiones_patio_queryset(camion.EP_NID_id, request).filter(pk=camion.pk).exists()
+        )
+        log = SYSLOGGER.objects.get(
+            LOG_COPERACION=views.CAMION_PATIO_LOG_CANCELACION,
+            LOG_CADD1=str(camion.pk),
+        )
+        self.assertIn('RETIRADO/CANCELADO', log.LOG_CDESCRIPCION)
+        self.assertIn(
+            f'citaciones asociadas o históricas #{citacion.pk}',
+            log.LOG_CDESCRIPCION,
+        )
 
-    def test_bloquea_traza_con_avance_operacional(self):
+    def test_traza_con_avance_se_cancela_y_conserva_historial_y_documento(self):
         planificacion, citacion = self._crear_citacion()
         camion = self._crear_camion()
-        self._crear_traza(camion, citacion=citacion, planificacion=planificacion)
-        OPERACION_PLANTA_LOG.objects.create(
+        traza = self._crear_traza(camion, citacion=citacion, planificacion=planificacion)
+        avance = OPERACION_PLANTA_LOG.objects.create(
             US_NID=self.usuario,
             EP_NID=camion.EP_NID,
             PL_NID=planificacion,
@@ -199,13 +202,23 @@ class CamionPatioEliminarTests(TestCase):
             OPL_CPASO='PESAJE_ENTRADA',
             OPL_CPERFIL_RESPONSABLE='ROMANA',
         )
+        adjunto = CAMION_PATIO_ADJUNTO.objects.create(
+            CPA_NID=camion,
+            CPA_FARCHIVO=f'camiones_patio/{camion.pk}/guia.pdf',
+            CPA_CTIPO_DOCUMENTO=CAMION_PATIO_ADJUNTO.TIPO_GUIA,
+            US_CARGA_ID=self.usuario,
+        )
 
         response = self._post_eliminar(camion)
 
-        self.assertEqual(response.status_code, 409)
-        self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+        self.assertEqual(response.status_code, 200)
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
+        self.assertTrue(CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.objects.filter(pk=traza.pk).exists())
+        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(pk=avance.pk).exists())
+        self.assertTrue(CAMION_PATIO_ADJUNTO.objects.filter(pk=adjunto.pk).exists())
 
-    def test_traza_inicial_se_elimina_sin_eliminar_citacion_ni_planificacion(self):
+    def test_traza_historica_se_conserva_y_camion_se_cancela(self):
         planificacion, citacion = self._crear_citacion()
         camion = self._crear_camion()
         traza = self._crear_traza(camion, citacion=citacion, planificacion=planificacion)
@@ -213,14 +226,24 @@ class CamionPatioEliminarTests(TestCase):
         response = self._post_eliminar(camion)
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
-        self.assertFalse(
+        self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
+        self.assertTrue(
             CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.objects.filter(pk=traza.pk).exists()
         )
         self.assertTrue(CITACION.objects.filter(pk=citacion.pk).exists())
         self.assertTrue(PLANIFICACION.objects.filter(pk=planificacion.pk).exists())
+        log = SYSLOGGER.objects.get(
+            LOG_COPERACION=views.CAMION_PATIO_LOG_CANCELACION,
+            LOG_CADD1=str(camion.pk),
+        )
+        self.assertIn(
+            f'citaciones asociadas o históricas #{citacion.pk}',
+            log.LOG_CDESCRIPCION,
+        )
 
-    def test_bloquea_solicitud_no_planificada(self):
+    def test_solicitud_no_planificada_se_conserva_y_camion_se_cancela(self):
         camion = self._crear_camion()
         solicitud = CAMION_PATIO_NO_PLANIFICADO.objects.create(
             CPA_NID=camion,
@@ -230,13 +253,14 @@ class CamionPatioEliminarTests(TestCase):
 
         response = self._post_eliminar(camion)
 
-        self.assertEqual(response.status_code, 409)
-        self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+        self.assertEqual(response.status_code, 200)
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
         self.assertTrue(
             CAMION_PATIO_NO_PLANIFICADO.objects.filter(pk=solicitud.pk).exists()
         )
 
-    def test_bloquea_traza_de_asociacion_en_syslogger(self):
+    def test_traza_de_asociacion_en_syslogger_causa_cancelacion_logica(self):
         camion = self._crear_camion()
         SYSLOGGER.objects.create(
             US_NID=self.usuario,
@@ -250,8 +274,9 @@ class CamionPatioEliminarTests(TestCase):
 
         response = self._post_eliminar(camion)
 
-        self.assertEqual(response.status_code, 409)
-        self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+        self.assertEqual(response.status_code, 200)
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
 
     def test_usuario_sin_permiso_no_puede_eliminar(self):
         camion = self._crear_camion()
@@ -260,6 +285,45 @@ class CamionPatioEliminarTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+
+    def test_ruta_administrativa_retirar_tambien_cancela_historial(self):
+        _planificacion, citacion = self._crear_citacion()
+        camion = self._crear_camion(CI_NID=citacion)
+        self.usuario.is_superuser = True
+        self.usuario.save(update_fields=['is_superuser'])
+        request = self.factory.post(
+            f'/camiones-patio/{camion.pk}/retirar/',
+            {'_empresa_id': camion.EP_NID_id},
+        )
+        request.user = self.usuario
+
+        with patch.object(views, 'Verificar_empresa', return_value=camion.EP_NID_id):
+            response = views.CAMION_PATIO_RETIRAR(request, camion.pk)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['accion'], 'CANCELADO')
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_CANCELADO)
+        self.assertTrue(CITACION.objects.filter(pk=citacion.pk).exists())
+
+    def test_error_de_auditoria_revierte_cancelacion(self):
+        camion = self._crear_camion(
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+        )
+
+        with patch.object(
+            views,
+            'registrar_log_camion_no_planificado',
+            side_effect=RuntimeError('falla simulada de auditoría'),
+        ), patch.object(views.logger, 'exception'):
+            response = self._post_eliminar(camion)
+
+        self.assertEqual(response.status_code, 500)
+        camion.refresh_from_db()
+        self.assertEqual(
+            camion.CPA_CESTADO,
+            CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+        )
 
     def test_empresa_activa_distinta_no_puede_eliminar(self):
         camion = self._crear_camion(empresa=self.empresas[0])
@@ -278,6 +342,25 @@ class CamionPatioEliminarTests(TestCase):
 
         self.assertEqual(response.status_code, 405)
         self.assertTrue(CAMION_PATIO.objects.filter(pk=camion.pk).exists())
+
+    def test_listado_filtrado_no_ofrece_retiro_para_estado_terminal(self):
+        camion = self._crear_camion(CPA_CESTADO=CAMION_PATIO.ESTADO_CANCELADO)
+        request = self.factory.get(
+            '/camiones-patio/',
+            {'_empresa_id': camion.EP_NID_id, 'estado': CAMION_PATIO.ESTADO_CANCELADO},
+        )
+        request.user = self.usuario
+
+        with patch.object(
+            views, 'Verificar_empresa', return_value=camion.EP_NID_id
+        ), patch.object(
+            views, 'usuario_puede_revisar_camion_patio_empresa', return_value=True
+        ), patch.object(views, 'render') as render:
+            views.CAMIONES_PATIO_LIST(request)
+
+        contexto = render.call_args.args[2]
+        camion_listado = next(item for item in contexto['camiones'] if item.pk == camion.pk)
+        self.assertFalse(camion_listado.retiro_patio_disponible)
 
     def test_auditoria_sobrevive_a_eliminacion(self):
         camion = self._crear_camion(CPA_CPATENTE='AUDI01')
@@ -305,14 +388,14 @@ class CamionPatioEliminarTests(TestCase):
 
         self.assertIn('btn-eliminar-camion-patio', listado)
         self.assertIn('{% if puede_eliminar_camion_patio %}', listado)
-        self.assertIn("camion.CPA_CESTADO == 'PENDIENTE_ASOCIACION'", listado)
-        self.assertIn('disabled', listado)
-        self.assertIn('aria-disabled="true"', listado)
-        self.assertIn(
-            'No se puede eliminar: camión asociado a una citación o con avance operacional.',
-            listado,
-        )
+        self.assertIn('{% if camion.retiro_patio_disponible %}', listado)
+        self.assertIn('{% if camion.eliminacion_fisica_segura %}', listado)
+        self.assertIn('data-accion="eliminar"', listado)
+        self.assertIn('data-accion="cancelar"', listado)
+        self.assertIn('Retirar de patio', listado)
+        self.assertNotIn('aria-disabled="true"', listado)
         self.assertIn('¿Desea eliminar el camión', javascript)
+        self.assertIn('¿Desea retirar de la bandeja activa el camión', javascript)
         self.assertIn("type: 'POST'", javascript)
         self.assertIn("'/camiones-patio/' + id + '/eliminar/'", javascript)
         self.assertIn(".patio-card[data-camion-id=\"' + id + '\"]').remove()", javascript)

@@ -20,12 +20,14 @@ from apps.home.models import (
     TARIFA_GLOBAL,
 )
 from apps.home.services.proforma_service import (
+    ESTADOS_PATIO_PROFORMA,
     PERMISO_INICIAR_PROFORMA,
     PERMISO_PROFORMA_CITACIONES,
     resolver_transporte_estructurado,
     usuario_tiene_empresa,
     usuario_tiene_permiso_pro_cit,
 )
+from apps.home.services.extras_combustible import debe_bloquear_extra_combustible
 
 
 EMPRESA_TERRAMAR = 1
@@ -220,12 +222,17 @@ def acumular_extras_pendientes(
     pendientes = list(
         CITACION_EXTRA.objects.select_for_update()
         .filter(EP_NID_id=empresa_id, CI_NID_id__in=citacion_ids)
+        .select_related('CI_NID', 'EXT_NID')
         .annotate(tiene_snapshot=Exists(
             EXTRA_PROFORMA.objects.filter(CIE_NID_id=OuterRef('pk'))
         ))
         .filter(tiene_snapshot=False)
         .order_by('pk')
     )
+    pendientes = [
+        extra for extra in pendientes
+        if not debe_bloquear_extra_combustible(extra.CI_NID, extra.EXT_NID)
+    ]
     if not pendientes:
         return None
     proforma, _ = obtener_o_crear_borrador_extras(
@@ -576,7 +583,7 @@ def continuar_borrador_desde_terminadas(
             patios = list(
                 CAMION_PATIO.objects.select_for_update().filter(
                     CI_NID_id__in=ids,
-                    CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+                    CPA_CESTADO__in=ESTADOS_PATIO_PROFORMA,
                 ).order_by('pk')
             )
             patios_por_citacion = {}
@@ -585,7 +592,16 @@ def continuar_borrador_desde_terminadas(
 
             tipos = {str(citacion.CI_CTIPO or '').upper() for citacion in citaciones}
             periodos = {periodo_citacion(citacion) for citacion in citaciones}
-            if len(tipos) != 1 or next(iter(tipos), None) not in TIPOS_OPERACION or len(periodos) != 1:
+            if len(tipos) > 1:
+                if tipos == TIPOS_OPERACION:
+                    return _resultado_error(
+                        'TIPOS_MIXTOS',
+                        'No es posible crear una misma proforma con citaciones de '
+                        'Recepción y Despacho. Seleccione citaciones de un solo '
+                        'tipo de operación.',
+                    )
+                return _resultado_error('GRUPO_INCOMPATIBLE', MENSAJE_CAMBIO_SELECCION)
+            if next(iter(tipos), None) not in TIPOS_OPERACION or len(periodos) != 1:
                 return _resultado_error('GRUPO_INCOMPATIBLE', MENSAJE_CAMBIO_SELECCION)
             tipo = str(citaciones[0].CI_CTIPO).upper()
             inicio, fin = next(iter(periodos))

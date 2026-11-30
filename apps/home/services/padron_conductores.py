@@ -5,7 +5,7 @@ from collections import Counter
 
 from django.db import transaction
 
-from apps.home.conductor_utils import RutChilenoInvalido, normalizar_rut_chileno
+from apps.home.conductor_utils import RutChilenoInvalido, normalizar_documento_para_validacion, normalizar_rut_chileno
 from apps.home.models import CITACION, CONDUCTOR, CONDUCTOR_EMPRESA, EMPRESA, SOCIONEGOCIO
 from apps.home.vars import ID_ACEITES_SBH
 
@@ -32,8 +32,8 @@ def queryset_conductores_operativos(empresa_id, socio_negocio_id=None):
         queryset = queryset.filter(
             empresas_operacionales__EP_NID_id=empresa_id,
             empresas_operacionales__CEM_BHABILITADO=True,
-            CON_CRUT__regex=r'^\d{2,8}-[0-9K]$',
-        ).exclude(
+            CON_CRUT__regex=r'^[A-Za-z0-9][A-Za-z0-9./\- ]*[A-Za-z0-9]$',
+        ).exclude(CON_CRUT='').exclude(
             CON_CRUT__in=RUTS_NO_OPERATIVOS_SBH,
         ).exclude(pk=ID_CONDUCTOR_GENERICO)
     else:
@@ -130,12 +130,10 @@ def resolver_conductor_por_rut_sbh(rut_normalizado, *, bloquear=False):
     if bloquear:
         queryset = queryset.select_for_update()
     coincidencias = []
+    clave = normalizar_documento_para_validacion(rut_normalizado)
     for conductor in queryset:
-        try:
-            if normalizar_rut_chileno(conductor.CON_CRUT) == rut_normalizado:
-                coincidencias.append(conductor)
-        except RutChilenoInvalido:
-            continue
+        if normalizar_documento_para_validacion(conductor.CON_CRUT) == clave:
+            coincidencias.append(conductor)
     elegibles = [item for item in coincidencias if conductor_es_operativo_sbh(item)]
     if len(elegibles) == 1:
         return {'estado': 'encontrado', 'conductor': elegibles[0], 'coincidencias': coincidencias}

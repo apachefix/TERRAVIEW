@@ -286,11 +286,11 @@ class EstadoCamionDespachoSbhBusquedaTests(SimpleTestCase):
         citacion.CI_FFECHACITACION = timezone.make_aware(datetime.combine(ayer, time.min))
         self.assertEqual(self.buscar([citacion]), [citacion])
 
-    def test_planificacion_anteayer_no_reaparece(self):
+    def test_planificacion_anteayer_sigue_disponible_si_esta_abierta(self):
         citacion = self.citacion(pk=38705)
         anteayer = timezone.localdate() - timedelta(days=2)
         citacion.CI_FFECHACITACION = timezone.make_aware(datetime.combine(anteayer, time.min))
-        self.assertEqual(self.buscar([citacion]), [])
+        self.assertEqual(self.buscar([citacion]), [citacion])
 
     def test_no_devuelve_terminadas(self):
         self.assertEqual(self.buscar([self.citacion(horas=2, estado=views.CIT_TERMINADO)]), [])
@@ -566,7 +566,7 @@ class AsistenteDespachoPermisosYAsociacionTests(SimpleTestCase):
     def test_asistente_despacho_asocia_sbh_sin_saltar_revision(self):
         camion = self.camion()
         citacion = SimpleNamespace(
-            id=90, CI_CTIPO=views.CIT_DESPACHO, PL_NID=None,
+            id=90, EP_NID_id=2, CI_CTIPO=views.CIT_DESPACHO, SC_NID=None, PL_NID=None,
             CON_NID_id=None, save=MagicMock(),
         )
         cadena = MagicMock()

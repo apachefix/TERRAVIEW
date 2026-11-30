@@ -1,0 +1,52 @@
+<thead>
+    <tr>
+        <th class="asistente-cd-ver-column">VER</th>
+        <th>ESTADO RECEPCI&Oacute;N</th>
+        <th>SECUENCIA</th>
+        <th>PRODUCTO</th>
+        <th>CLIENTE</th>
+        <th>ESTANQUE DESTINO</th>
+        <th>PROVEEDOR</th>
+        <th>FECHA CITACI&Oacute;N</th>
+    </tr>
+</thead>
+<tbody>
+    {% for fila in recepciones_resumen_asistente_cd_sbh %}
+    <tr data-citacion-id="{{ fila.citacion_id }}"{% if fila.citacion_id == citacion_notificacion_asistente_cd_id %} class="citacion-sugerida-activa"{% endif %}>
+        <td class="asistente-cd-ver-column">
+            <button type="button"
+                    class="btn btn-primary btn-sm btn-ver-asistente-cd"
+                    onclick="openEstanqueCamionModal({{ fila.citacion_id }})"
+                    title="Ver citación"
+                    aria-label="Ver citación">
+                <i class="fas fa-eye" aria-hidden="true"></i>
+            </button>
+        </td>
+        <td class="asistente-cd-estado-recepcion"
+            data-export="{% if fila.estado_recepcion_aprobado %}Aprobado por recepción{% else %}Pendiente de recepción{% endif %} | {% if fila.estado_recepcion_fecha %}{{ fila.estado_recepcion_fecha|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %} | {{ fila.estado_recepcion_usuario|default:'No registrado' }} | {% if fila.estanque_destino_confirmado %}Estanque: {{ fila.estanque_destino }}{% else %}Estanque pendiente{% endif %}">
+            <div class="estado-envio-asistente">
+                {% if fila.estado_recepcion_aprobado %}
+                <span class="badge badge-success">Aprobado por recepci&oacute;n</span>
+                {% else %}
+                <span class="badge badge-secondary">Pendiente de recepci&oacute;n</span>
+                {% endif %}
+                <div>Fecha: {% if fila.estado_recepcion_fecha %}{{ fila.estado_recepcion_fecha|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                <div>Usuario: {{ fila.estado_recepcion_usuario|default:'No registrado' }}</div>
+                <div>
+                    {% if fila.estanque_destino_confirmado %}
+                    <span class="badge badge-warning">Estanque: {{ fila.estanque_destino }}</span>
+                    {% else %}
+                    Estanque pendiente
+                    {% endif %}
+                </div>
+            </div>
+        </td>
+        <td>{{ fila.secuencia }}</td>
+        <td>{{ fila.producto }}</td>
+        <td>{{ fila.cliente }}</td>
+        <td>{{ fila.estanque_destino }}</td>
+        <td>{{ fila.proveedor }}</td>
+        <td data-order="{{ fila.fecha_citacion|date:'Y-m-d H:i:s' }}">{{ fila.fecha_citacion|date:'d/m/Y' }}</td>
+    </tr>
+    {% endfor %}
+</tbody>

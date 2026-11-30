@@ -166,7 +166,7 @@ class ControlFlotaFase2Tests(TestCase):
                 },
             )
         self.assertEqual(response.status_code, 302)
-        conductor = CONDUCTOR.objects.get(CON_CRUT='24736258-4')
+        conductor = CONDUCTOR.objects.get(CON_CRUT='247362584')
         self.assertEqual(conductor.SN_NID, self.transporte_a)
         self.assertEqual(conductor.EP_NID, self.terramar)
         self.assertEqual(conductor.US_NID, self.control)

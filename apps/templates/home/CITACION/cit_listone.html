@@ -1,4 +1,5 @@
 {% extends "layouts/base.html" %}
+{% load permission_filters %}
 {% block title %} Citación {% endblock %} 
 <!-- Specific CSS goes HERE -->
 {% block stylesheets %}
@@ -81,6 +82,9 @@
                                 <h5 class="m-b-10"> Planificación #{{citacion.PL_NID.pk}} - cupo {{citacion.CI_NCUPO}}/{{citacion.PL_NID.PL_NCANTIDADCUPOS}}</h5>
                                 <h5> Número citación: {{citacion.id}}</h5>
                             </div>
+                            {% if request.user|puede_archivar_citacion_forzada:citacion.EP_NID_id %}
+                            <a class="btn btn-outline-warning btn-sm" href="{% url 'archivar_citacion_forzada' citacion.pk %}">Archivar citación</a>
+                            {% endif %}
                             <ul class="breadcrumb">
                                 <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
                                 <li class="breadcrumb-item"><a href="/">TERRAVIEW</a></li>
@@ -183,8 +187,26 @@
                                     </div>
                                     <div class="form-group">
                                         <label class="my-1 me-2">Producto:</label>
-                                        <p class="form-control col-12">{{ citacion_item.IT_NID.IT_CCODIGO }} - {{ citacion_item.IT_NID.IT_CNOMBRE }}</p>
+                                        <p class="form-control col-12">
+                                            {% if citacion_producto_codigo %}{{ citacion_producto_codigo }} - {% endif %}{{ citacion_producto_nombre|default:"Sin información" }}
+                                        </p>
                                     </div>
+                                    {% if detalle_despacho_servicio %}
+                                        <div class="form-group">
+                                            <label class="my-1 me-2">Transportista:</label>
+                                            <p class="form-control col-12">{{ detalle_despacho_servicio.DSD_CTRANSPORTISTA }}</p>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="my-1 me-2">Tipo de transportista:</label>
+                                            <p class="form-control col-12">{{ detalle_despacho_servicio.tipo_transportista_visible }}</p>
+                                        </div>
+                                        {% if detalle_despacho_servicio.DSD_CRUT_TRANSPORTISTA %}
+                                        <div class="form-group">
+                                            <label class="my-1 me-2">RUT transportista:</label>
+                                            <p class="form-control col-12">{{ detalle_despacho_servicio.DSD_CRUT_TRANSPORTISTA }}</p>
+                                        </div>
+                                        {% endif %}
+                                    {% endif %}
                                     {% if citacion.TAR_NID and request.user.is_superuser == True %}
                                         <div class="form-group" >
                                             <label class="my-1 me-2">Tarifa original:</label>

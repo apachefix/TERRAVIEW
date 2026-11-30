@@ -1,4 +1,4 @@
-<div class="modal fade modal-despacho-etapa0" id="ModalCrearDespacho" tabindex="-1" role="dialog" aria-labelledby="ModalCrearDespachoLabel" aria-hidden="true">
+<div class="modal fade modal-despacho-etapa0 etapa0-modal" id="ModalCrearDespacho" tabindex="-1" role="dialog" aria-labelledby="ModalCrearDespachoLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-scrollable modal-xl" role="document">
         <div class="modal-content">
 
@@ -157,7 +157,7 @@
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label class="required-label">Formato</label>
-                                <select class="form-control" id="despacho_formato" name="formato" required{% if empresa_id == 2 and tipo_planificacion == 'DESPACHO' %} disabled{% endif %}>
+                                <select class="form-control" id="despacho_formato" name="formato" required>
                                     <option value="">Seleccione formato</option>
                                     <option value="Cisterna">Cisterna</option>
                                     <option value="Contenedor">Contenedor</option>

@@ -1,4 +1,5 @@
 from django import template
+from apps.home import traslado_bodegas
 from apps.home.models import PERFIL_USUARIO, PERMISO, USERS_EMPRESA, VISTA
 from apps.home.services.permisos_planificacion import (
     usuario_es_planificador_terramar,
@@ -9,6 +10,17 @@ from apps.home.services.proforma_service import usuario_tiene_permiso_pro_cit
 import unicodedata
 
 register = template.Library()
+
+
+@register.filter
+def puede_ver_traslado_bodegas(usuario, empresa_id):
+    return str(empresa_id or '') == '1' and traslado_bodegas.usuario_puede_ver(usuario)
+
+
+@register.filter
+def puede_archivar_citacion_forzada(usuario, empresa_id):
+    from apps.home.services.archivo_citacion import usuario_puede_archivar_citacion
+    return usuario_puede_archivar_citacion(usuario, empresa_id)
 
 PERFILES_INGRESO_CAMION = {
     'GUARDIA',
@@ -373,6 +385,38 @@ def es_asistente_cd(user):
     return False
 
 
+@register.filter(name='es_asistente_bodega_empresa')
+def es_asistente_bodega_empresa(user, empresa_id):
+    """Asistente Bodega canónico, limitado a la empresa Terramar activa."""
+    if (
+        not getattr(user, 'is_authenticated', False)
+        or not getattr(user, 'is_active', False)
+        or getattr(user, 'is_superuser', False)
+        or str(empresa_id or '') != '1'
+    ):
+        return False
+    return bool(
+        USERS_EMPRESA.objects.filter(US_NID=user, EP_NID_id=1).exists()
+        and PERFIL_USUARIO.objects.filter(
+            US_NID=user,
+            PE_BHABILITADO=True,
+            PR_NID__PR_CCODIGO__iexact='ASISTENTE_BODEGA',
+            PR_NID__PR_BHABILITADO=True,
+        ).exists()
+    )
+
+
+@register.filter(name='puede_consultar_control_traslado')
+def puede_consultar_control_traslado(user, empresa_id):
+    from apps.home import traslado_bodegas as tb
+    return tb.usuario_puede_consultar_control_camion(user, empresa_id)
+
+
+@register.filter(name='es_asistente_preoperacional_empresa')
+def es_asistente_preoperacional_empresa(user, empresa_id):
+    return es_asistente_cd(user) or es_asistente_bodega_empresa(user, empresa_id)
+
+
 @register.filter(name='es_planificador')
 def es_planificador(user):
     if getattr(user, 'is_superuser', False):
@@ -487,6 +531,18 @@ def es_operacion_planta(user):
             return True
 
     return False
+
+
+@register.filter(name='es_encargado_bodega_servicio_empresa')
+def es_encargado_bodega_servicio_empresa(user, empresa_id):
+    if str(empresa_id or '') != '1' or not getattr(user, 'is_authenticated', False) or not getattr(user, 'is_active', False):
+        return False
+    return USERS_EMPRESA.objects.filter(US_NID=user, EP_NID_id=1).exists() and PERFIL_USUARIO.objects.filter(
+        US_NID=user,
+        PE_BHABILITADO=True,
+        PR_NID__PR_BHABILITADO=True,
+        PR_NID__PR_CCODIGO='ENCARGADO_BODEGA',
+    ).exists()
 
 
 @register.filter(name='es_seguimiento_operacional')

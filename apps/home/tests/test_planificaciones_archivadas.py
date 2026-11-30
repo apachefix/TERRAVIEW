@@ -106,6 +106,44 @@ class ResumenPlanificacionArchivadaTests(TestCase):
         calendario = calendario or self.calendario
         return PLANIFICACION.objects.create(US_NID=usuario, EP_NID=empresa, CAL_NID=calendario, PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=timezone.now(), PL_NCANTIDADCUPOS=10, PL_BARCHIVADO=archivada, US_ARCHIVADOR_ID=usuario if archivada else None, PL_FFECHAARCHIVADO=timezone.localdate() if archivada else None)
 
+    def test_listado_activo_depende_del_archivado_no_del_estado_de_citaciones(self):
+        self.autenticar()
+        todas_terminadas = self.crear_planificacion(False)
+        mixta = self.crear_planificacion(False)
+        vacia = self.crear_planificacion(False)
+        archivada = self.crear_planificacion(True)
+        self.crear_citacion_planificacion(todas_terminadas, 1, estado='TERMINADO')
+        self.crear_citacion_planificacion(mixta, 1, estado='TERMINADO')
+        self.crear_citacion_planificacion(mixta, 2, estado='EN PROCESO')
+        self.crear_citacion_planificacion(mixta, 3, estado='PENDIENTE')
+
+        respuesta = self.client.get(reverse('pla_listall'))
+
+        self.assertEqual(respuesta.status_code, 200)
+        ids = set(respuesta.context['object_list'].values_list('id', flat=True))
+        self.assertTrue({todas_terminadas.id, mixta.id, vacia.id}.issubset(ids))
+        self.assertNotIn(archivada.id, ids)
+
+    def test_archivar_es_la_unica_transicion_entre_listados(self):
+        self.autenticar()
+        planificacion = self.crear_planificacion(False)
+        self.crear_citacion_planificacion(planificacion, 1, estado='TERMINADO')
+        activas_antes = self.client.get(reverse('pla_listall'))
+        self.assertIn(planificacion.id, set(
+            activas_antes.context['object_list'].values_list('id', flat=True)
+        ))
+
+        self.client.post(reverse('pla_filedone', args=[planificacion.id]))
+
+        activas_despues = self.client.get(reverse('pla_listall'))
+        archivadas = self.client.get(reverse('pla_filedlistall'))
+        self.assertNotIn(planificacion.id, set(
+            activas_despues.context['object_list'].values_list('id', flat=True)
+        ))
+        self.assertIn(planificacion.id, [
+            fila['planificacion'].id for fila in archivadas.context['resumenes']
+        ])
+
     def crear_empresa_secundaria(self):
         empresa = EMPRESA.objects.create(EP_CRAZONSOCIAL='Empresa ajena', EP_CRUT='9-9', EP_CBASEDATOS='OTRA', EP_CUSUARIOSBD='otra', EP_CPORT='0')
         calendario = CALENDARIO.objects.create(US_NID=self.usuario, EP_NID=empresa, CA_CNOMBRE='Calendario ajeno', CA_FHORA_APERTURA=time(8), CA_FHORA_CIERRE=time(18), CA_NDIA=2, CA_NMES=1, CA_NANO=2026, CA_NCANTIDADCUPOS=20)

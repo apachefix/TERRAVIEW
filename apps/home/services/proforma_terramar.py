@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from decimal import Decimal, InvalidOperation
@@ -37,6 +38,10 @@ from apps.home.services.proforma_service import (
     usuario_tiene_empresa,
     usuario_tiene_permiso_pro_cit,
 )
+from apps.home.services.extras_combustible import (
+    MENSAJE_EXTRA_COMBUSTIBLE_NO_PERMITIDO,
+    debe_bloquear_extra_combustible,
+)
 
 
 EMPRESA_TERRAMAR = 1
@@ -49,6 +54,7 @@ CODIGO_TICKET_MOP = 'OP_TICKET_MOP_SAL_DESP_TERRAMAR'
 CODIGO_TIMBRADO = 'OP_TIMBRADO_TERRAMAR'
 CUANTIZACION_MONEDA = Decimal('0.00001')
 SALT_BORRAR_CARPETA = 'terramar.proforma.borrar-carpeta.v1'
+OPERACION_DESCARTAR_CITACION = 'DESCARTAR_CIT_PROFORMA'
 
 
 class ProformaTerramarError(ValueError):
@@ -291,6 +297,120 @@ def _exigir_editable(proforma):
         raise ProformaTerramarError('La Proforma no permite modificar Extras en su estado actual.')
 
 
+@transaction.atomic
+def descartar_citacion_borrador(*, user, proforma_id, citacion_id):
+    """Desvincula una citación de su carpeta mensual sin tocar su operación."""
+    proforma = obtener_proforma_terramar(proforma_id, user, bloquear=True)
+    if categoria_proforma(proforma.PRO_CTIPO) != 'FLETE':
+        raise ProformaTerramarError('Solo se pueden descartar citaciones desde una Proforma de Fletes.')
+    if not proforma_editable(proforma) or str(proforma.PRO_DOC_NUM or '').strip():
+        raise ProformaTerramarError(
+            'La citación solo puede descartarse desde una Proforma en preparación.'
+        )
+
+    asociacion = (
+        CITACION_PROFORMA.objects.select_for_update()
+        .select_related('CI_NID')
+        .filter(
+            PRO_NID=proforma,
+            CI_NID_id=citacion_id,
+            EP_NID_id=EMPRESA_TERRAMAR,
+        )
+        .first()
+    )
+    if not asociacion:
+        raise ProformaTerramarError('La citación no pertenece a esta Proforma de Fletes.')
+    citacion = CITACION.objects.select_for_update().get(pk=asociacion.CI_NID_id)
+
+    tipo_extras = f'{tipo_operacion_proforma(proforma.PRO_CTIPO)} EXTRAS'
+    documentos_extras_ids = list(
+        PROFORMA.objects.filter(
+            EP_NID_id=proforma.EP_NID_id,
+            SN_NID_id=proforma.SN_NID_id,
+            PRO_CTIPO=tipo_extras,
+            PRO_FPERIODO_INICIO=proforma.PRO_FPERIODO_INICIO,
+            PRO_FPERIODO_FIN=proforma.PRO_FPERIODO_FIN,
+            extra_proforma__CIE_NID__CI_NID=citacion,
+        )
+        .values_list('pk', flat=True)
+        .distinct()
+    )
+    documentos_extras_relacionados = list(
+        PROFORMA.objects.select_for_update()
+        .filter(pk__in=documentos_extras_ids)
+        .order_by('pk')
+    )
+    documentos_activos_ids = set(EXTRA_PROFORMA.objects.filter(
+        PRO_NID__in=documentos_extras_relacionados,
+        CIE_NID__CI_NID=citacion,
+        EPR_BHABILITADO=True,
+    ).values_list('PRO_NID_id', flat=True))
+
+    def documento_extras_editable(documento):
+        return proforma_editable(documento) and not str(documento.PRO_DOC_NUM or '').strip()
+
+    no_editables = [
+        documento.pk for documento in documentos_extras_relacionados
+        if documento.pk in documentos_activos_ids and not documento_extras_editable(documento)
+    ]
+    if no_editables:
+        raise ProformaTerramarError(
+            'La citación tiene Extras en una Proforma que ya no está en preparación.'
+        )
+    documentos_extras = [
+        documento for documento in documentos_extras_relacionados
+        if documento_extras_editable(documento)
+    ]
+
+    snapshots_extras = list(
+        EXTRA_PROFORMA.objects.select_for_update().filter(
+            PRO_NID__in=documentos_extras,
+            CIE_NID__CI_NID=citacion,
+        ).order_by('pk')
+    )
+    extras_operacionales = sorted({item.CIE_NID_id for item in snapshots_extras})
+
+    asociacion.delete()
+    if snapshots_extras:
+        EXTRA_PROFORMA.objects.filter(pk__in=[item.pk for item in snapshots_extras]).delete()
+
+    recalcular_totales(proforma)
+    for documento in documentos_extras:
+        recalcular_totales(documento)
+
+    conserva_otra_proforma = CITACION_PROFORMA.objects.filter(CI_NID=citacion).exists()
+    if not conserva_otra_proforma and citacion.CI_BCONFORME:
+        # Es la bandera administrativa que el selector vigente usa para
+        # liberar una citación; no cambia CI_CESTADO ni el flujo operacional.
+        citacion.CI_BCONFORME = False
+        citacion.save(update_fields=['CI_BCONFORME'])
+
+    SYSLOGGER.objects.create(
+        US_NID=user,
+        EP_NID_id=EMPRESA_TERRAMAR,
+        LOG_FFECHAREGISTRO=timezone.now(),
+        LOG_CMODULO='PROFORMA',
+        LOG_COPERACION=OPERACION_DESCARTAR_CITACION,
+        LOG_CADD1=f'Proforma: {proforma.pk}',
+        LOG_CADD2=f'Citacion: {citacion.pk}',
+        LOG_CDESCRIPCION=(
+            'Acción: DESCARTAR_CITACION_PROFORMA. '
+            f'Usuario {user.get_username()} descartó citación {citacion.pk} '
+            f'de Proforma Flete {proforma.pk}. '
+            f'Proformas Extras recalculadas: {[item.pk for item in documentos_extras]}. '
+            f'Extras operacionales conservados: {extras_operacionales}.'
+        ),
+    )
+    return {
+        'ok': True,
+        'proforma': proforma.pk,
+        'citacion': citacion.pk,
+        'extras_retirados': len(snapshots_extras),
+        'proformas_extras': [item.pk for item in documentos_extras],
+        'conserva_otra_proforma': conserva_otra_proforma,
+    }
+
+
 def _decimal_positivo(valor, etiqueta):
     try:
         numero = Decimal(str(valor or '').strip().replace(' ', '').replace(',', '.'))
@@ -414,6 +534,8 @@ def agregar_extra(
     ).first()
     if not extra:
         raise ProformaTerramarError('El concepto de Extra no está configurado para esta operación.')
+    if debe_bloquear_extra_combustible(citacion, extra):
+        raise ProformaTerramarError(MENSAJE_EXTRA_COMBUSTIBLE_NO_PERMITIDO)
     cantidad, unitario, total = _valores_extra(
         extra, cantidad, valor_unitario, editar_valor=editar_valor,
     )
@@ -542,6 +664,45 @@ def _totales_snapshot_bloqueados(proforma):
     }
 
 
+def validar_fletes_sap_mensual(proforma, asociaciones=None):
+    """Valida datos de servicio antes de aprobar o enviar una OC mensual."""
+    if not es_proforma_mensual_terramar(proforma) or categoria_proforma(proforma.PRO_CTIPO) != 'FLETE':
+        return
+    proveedor = proforma.SN_NID
+    if not (
+        proveedor and proveedor.EP_NID_id == EMPRESA_TERRAMAR
+        and proveedor.SN_BHABILITADO and proveedor.SN_CTIPO == 'S'
+    ):
+        raise ProformaTerramarError('La Proforma no tiene un proveedor de transporte Terramar válido.')
+    if not str(proveedor.SN_CCODIGO_SAP or '').strip():
+        raise ProformaTerramarError(f'El proveedor de la Proforma #{proforma.pk} no tiene código SAP.')
+    if asociaciones is None:
+        asociaciones = CITACION_PROFORMA.objects.filter(PRO_NID=proforma).select_related('CI_NID')
+    if not asociaciones:
+        raise ProformaTerramarError('La Proforma de Fletes no tiene citaciones asociadas.')
+    for linea in asociaciones:
+        citacion = linea.CI_NID
+        if linea.EP_NID_id != EMPRESA_TERRAMAR or citacion.EP_NID_id != EMPRESA_TERRAMAR:
+            raise ProformaTerramarError(f'La citación {citacion.pk} no pertenece a Terramar.')
+        tipo_operacion = str(citacion.CI_CTIPO or '').strip().upper()
+        if tipo_operacion not in {'DESPACHO', 'RECEPCION'}:
+            raise ProformaTerramarError(
+                f'La citación {citacion.pk} no tiene un tipo de operación contable válido.'
+            )
+        _, cuenta = linea.GET_ITEM_CODE()
+        if cuenta is None:
+            raise ProformaTerramarError(
+                f'La citación {citacion.pk} no posee un parámetro TIPO_FLETE '
+                f'único para el concepto contable de {tipo_operacion}.'
+            )
+        if not str(cuenta).strip():
+            raise ProformaTerramarError(
+                f'La citación {citacion.pk} no posee una cuenta contable SAP asociada al tipo de flete.'
+            )
+        if Decimal(linea.CIP_NSUBTOTAL or 0) <= 0:
+            raise ProformaTerramarError(f'La citación {citacion.pk} tiene un subtotal de flete no positivo.')
+
+
 @transaction.atomic
 def aprobar_borrador(*, user, proforma_id):
     if not usuario_puede_aprobar_borrador(user):
@@ -589,6 +750,8 @@ def aprobar_borrador(*, user, proforma_id):
     )
     if actuales != esperados:
         raise ProformaTerramarError('Los totales cambiaron o no son consistentes. Recargue el borrador antes de aprobar.')
+    if categoria == 'FLETE':
+        validar_fletes_sap_mensual(proforma, asociaciones)
     proforma.PRO_CESTADO = ESTADO_APROBADO
     proforma.save(update_fields=['PRO_CESTADO'])
     SYSLOGGER.objects.create(
@@ -688,6 +851,11 @@ def _url_ticket(dato):
     return f"{reverse('ajax_operacion_planta_descargar_ticket_pesaje')}?{urlencode({'dato_id': dato.pk})}"
 
 
+def clave_documento_terramar(origen, source_id):
+    raw = f'{origen}:{source_id}'.encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
 def documentos_operacion(citacion):
     timbrado = _json_seguro(getattr(_dato_codigo(citacion, CODIGO_TIMBRADO), 'DO_CVALOR', ''))
     timbrados = {
@@ -702,7 +870,11 @@ def documentos_operacion(citacion):
     ).order_by('CD_CTIPO', '-CD_FFECHASUBIDA'):
         source = f'CITACION_DOCUMENTO:{documento.pk}'
         version = timbrados.get(source)
-        url = reverse('expediente_citacion_documento_descargar', args=[documento.pk])
+        clave = clave_documento_terramar('CITACION_DOCUMENTO', documento.pk)
+        url = (
+            f"{reverse('ajax_operacion_planta_documento_terramar', args=[citacion.pk, clave])}"
+            '?version=original&accion=descargar'
+        )
         estado = 'ACTIVO'
         if version:
             url = f"{reverse('ajax_operacion_planta_documento_terramar', args=[citacion.pk, version['key']])}?version=timbrado&accion=descargar"
@@ -744,13 +916,18 @@ def documentos_operacion(citacion):
         if os.path.normcase(ruta) in rutas_vistas:
             continue
         rutas_vistas.add(os.path.normcase(ruta))
+        clave = clave_documento_terramar('CAMION_PATIO_ADJUNTO', adjunto.pk)
+        url = (
+            f"{reverse('ajax_operacion_planta_documento_terramar', args=[citacion.pk, clave])}"
+            '?version=original&accion=descargar'
+        ) if ruta else ''
         documentos.append({
             'nombre': os.path.basename(ruta),
             'tipo': f'INGRESO CAMIÓN - {adjunto.CPA_CTIPO_DOCUMENTO}',
             'fecha': adjunto.CPA_FFECHACARGA,
             'usuario': adjunto.US_CARGA_ID,
             'estado': 'REFERENCIA',
-            'url': adjunto.CPA_FARCHIVO.url if adjunto.CPA_FARCHIVO else '',
+            'url': url,
         })
     return documentos
 
@@ -804,7 +981,14 @@ def detalle_operacional_citacion(citacion):
     bodega = getattr(recepcion, 'RTD_CBODEGA', '') if recepcion else getattr(despacho, 'CDD_CBODEGA', '')
     _agregar(filas, 'Bodega', bodega)
     _agregar(filas, 'Tipo documento', citacion.CI_CTIPODOCUMENTO or getattr(patio, 'CPA_CTIPO_DOCUMENTO', ''))
-    _agregar(filas, 'Guía / documento', citacion.CI_CNUMERODOCUMENTO or getattr(patio, 'CPA_CNUMERO_GUIA', '') or _valor_dato(citacion, 'CI_CNUMERODOCUMENTO'))
+    _agregar(
+        filas,
+        'Guía / documento',
+        getattr(despacho, 'CDD_CGUIA', '')
+        or citacion.CI_CNUMERODOCUMENTO
+        or getattr(patio, 'CPA_CNUMERO_GUIA', '')
+        or _valor_dato(citacion, 'CI_CNUMERODOCUMENTO'),
+    )
     _agregar(filas, 'Observación', citacion.CI_CCOMENTARIO or getattr(patio, 'CPA_COBSERVACION', '') or getattr(detalle, 'CDO_COBSERVACION', ''))
     if recepcion:
         _agregar(filas, 'Contenedor / CRT', recepcion.RTD_CCONTENEDOR_CRT)
@@ -838,6 +1022,7 @@ def contexto_detalle_proforma(proforma):
         'CI_NID__PL_NID', 'CI_NID__EP_NID', 'CI_NID__SN_NID',
         'CI_NID__PRO_NID', 'CI_NID__RUT_NID__COM_NID_INICIO',
         'CI_NID__RUT_NID__COM_NID_TERMINO',
+        'CI_NID__detalle_despacho',
     ).order_by('CI_NID__CI_FFECHACITACION', 'CI_NID_id'))
     extras = list(EXTRA_PROFORMA.objects.filter(
         PRO_NID=proforma, EP_NID_id=EMPRESA_TERRAMAR, EPR_BHABILITADO=True
@@ -847,6 +1032,7 @@ def contexto_detalle_proforma(proforma):
         'CIE_NID__CI_NID__PRO_NID',
         'CIE_NID__CI_NID__RUT_NID__COM_NID_INICIO',
         'CIE_NID__CI_NID__RUT_NID__COM_NID_TERMINO',
+        'CIE_NID__CI_NID__detalle_despacho',
     ).order_by('CIE_NID__CI_NID_id', 'id'))
     if categoria == 'FLETE' and extras:
         # Un borrador histórico mixto se muestra, pero no se autoriza ni se
@@ -872,6 +1058,7 @@ def contexto_detalle_proforma(proforma):
     for citacion in citaciones_documento:
         asociacion = asociaciones_por_citacion.get(citacion.pk)
         patio = CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-id').first()
+        detalle_despacho = getattr(citacion, 'detalle_despacho', None)
         extras_citacion = extras_por_citacion.get(citacion.pk, [])
         total_extras = sum(
             ((e.EPR_NVALOR if e.EPR_BINGRESO else -e.EPR_NVALOR) for e in extras_citacion),
@@ -884,7 +1071,11 @@ def contexto_detalle_proforma(proforma):
             'patente': getattr(patio, 'CPA_CPATENTE', '') or getattr(citacion.CA_NID, 'CAM_CPATENTE', ''),
             'conductor': getattr(patio, 'CPA_CNOMBRE_CONDUCTOR', '') or (f'{citacion.CON_NID.CON_CNOMBRE} {citacion.CON_NID.CON_CAPELLIDO}' if citacion.CON_NID else ''),
             'ruta': getattr(citacion.RUT_NID, 'RUT_CNOMBRE', ''),
-            'guia': citacion.CI_CNUMERODOCUMENTO or getattr(patio, 'CPA_CNUMERO_GUIA', ''),
+            'guia': (
+                getattr(detalle_despacho, 'CDD_CGUIA', '')
+                or citacion.CI_CNUMERODOCUMENTO
+                or getattr(patio, 'CPA_CNUMERO_GUIA', '')
+            ),
             'extras': extras_citacion,
             'total_extras': total_extras,
             'total': tarifa if categoria == 'FLETE' else total_extras,

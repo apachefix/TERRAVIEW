@@ -166,6 +166,10 @@ class PesajeEntradaProsesaPiso1Tests(TestCase):
             return_value=ruta,
         ), patch.object(
             views,
+            "_congelar_ticket_entrada_citacion",
+            return_value=ruta,
+        ), patch.object(
+            views,
             "_ruta_ticket_permitida",
             return_value=True,
         ), patch.object(

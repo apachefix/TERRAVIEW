@@ -1,5 +1,6 @@
 {% extends "layouts/base.html" %}
 {% load permission_filters %}
+{% load planificacion_presentacion %}
 
 {% block title %}{% if modo_ingreso_camion and tipo_planificacion == 'RECEPCION' %} Ingreso de cami&oacute;n - Recepci&oacute;n {% elif modo_ingreso_camion and tipo_planificacion == 'DESPACHO' %} Ingreso de cami&oacute;n - Despacho {% elif modo_ingreso_camion %} Ingreso de cami&oacute;n {% elif tipo_planificacion == 'RECEPCION' %} Planificaciones Recepci&oacute;n {% elif tipo_planificacion == 'DESPACHO' %} Planificaciones Despacho {% else %} Planificaciones {% endif %}{% endblock %}
 
@@ -124,7 +125,7 @@
                                                         {% endif %}
                                                     {% endif %}
                                                 </td>
-                                                <th>{{ object.PL_CTIPOCUPO }}</th>
+                                                <th>{{ object|tipo_planificacion_visible }}</th>
                                                 <td>{{ object.PL_FFECHAINICIO|date:'d/m/Y' }}</td>
                                                 <td>{{ object.PL_NCANTIDADCUPOS|default:0 }}</td>
                                                 <td>{{ object.TOTAL_CITACIONES }}</td>

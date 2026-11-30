@@ -56,9 +56,9 @@
                                         </div>
                                         <div class="fieldWrapper">
                                             {{ form.CON_CRUT.errors }}
-                                            <label class="my-1 me-2" for="{{ form.CON_CRUT.id_for_label }}">RUT:</label>
+                                            <label class="my-1 me-2" for="{{ form.CON_CRUT.id_for_label }}">Documento conductor:</label>
                                             {{form.CON_CRUT}}
-                                            {% if alta_operacional or edicion_operacional %}<small class="form-text text-muted">Puede ingresar 247362584, 24736258-4 o 24.736.258-4.</small><div id="rut-operacional-error" class="invalid-feedback d-block"></div>{% endif %}
+                                            {% if alta_operacional or edicion_operacional %}<small class="form-text text-muted">Ingrese el documento tal como fue informado; se admiten documentos de otros países.</small><div id="rut-operacional-error" class="invalid-feedback d-block"></div>{% endif %}
                                         </div>
                                         <div class="fieldWrapper">
                                             {{ form.CON_CNOMBRE.errors }}
@@ -217,30 +217,20 @@
         const archivoObligatorio = {% if alta_operacional %}true{% else %}false{% endif %};
         let rutDuplicado = false;
 
-        function normalizarRut(valor) {
-            const limpio = String(valor || '').toUpperCase().replace(/[.\s-]/g, '');
-            if (!limpio) return '';
-            if (!/^\d{2,8}[0-9K]$/.test(limpio)) return null;
-            const cuerpoNumero = parseInt(limpio.slice(0, -1), 10);
-            const cuerpo = String(cuerpoNumero);
-            let suma = 0;
-            let factor = 2;
-            for (let i = cuerpo.length - 1; i >= 0; i--) {
-                suma += Number(cuerpo[i]) * factor;
-                factor = factor === 7 ? 2 : factor + 1;
-            }
-            const resultado = 11 - (suma % 11);
-            const esperado = resultado === 11 ? '0' : (resultado === 10 ? 'K' : String(resultado));
-            if (limpio.slice(-1) !== esperado) return null;
-            return cuerpo + '-' + esperado;
-        }
-
         function validarRut() {
-            const normalizado = normalizarRut(rutInput.value);
-            if (normalizado === null) {
-                rutInput.setCustomValidity('RUT inv\u00e1lido. Revise el n\u00famero ingresado.');
+            const documento = rutInput.value.trim();
+            const normalizado = documento.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const digitos = normalizado.replace(/[^0-9]/g, '');
+            const repetidos = digitos.length >= 5 && /^(\d)\1+$/.test(digitos);
+            const invalido = !documento || documento.length > 32 ||
+                !/^[A-Za-z0-9](?:[A-Za-z0-9./\- ]*[A-Za-z0-9])?$/.test(documento) ||
+                normalizado.length < 5 || repetidos ||
+                ['12345', '123456', '1234567', '12345678', '123456789', '1234567890'].includes(normalizado);
+            if (invalido) {
+                const mensaje = documento ? 'Documento del conductor inv\u00e1lido.' : 'Debe ingresar el documento del conductor.';
+                rutInput.setCustomValidity(mensaje);
                 rutInput.classList.add('is-invalid');
-                rutError.textContent = 'RUT inv\u00e1lido. Revise el n\u00famero ingresado.';
+                rutError.textContent = mensaje;
                 return false;
             }
             if (!rutDuplicado) {
@@ -248,7 +238,6 @@
                 rutInput.classList.remove('is-invalid');
                 rutError.textContent = '';
             }
-            if (normalizado) rutInput.value = normalizado;
             return !rutDuplicado;
         }
 
@@ -264,6 +253,13 @@
                 });
                 if (!response.ok) return;
                 const data = await response.json();
+                if (!data.valido) {
+                    const mensaje = data.message || 'Documento del conductor inv\u00e1lido.';
+                    rutInput.setCustomValidity(mensaje);
+                    rutInput.classList.add('is-invalid');
+                    rutError.textContent = mensaje;
+                    return;
+                }
                 rutDuplicado = Boolean(data.existe);
                 if (rutDuplicado) {
                     let mensaje = data.message || 'Este RUT ya se encuentra registrado en esta empresa.';

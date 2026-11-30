@@ -123,7 +123,7 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
             transporte_a_cargo='TERRAMAR',
             CPA_CTRANSPORTISTA_DECLARADO='Transportes Uno',
             CPA_CNOMBRE_CONDUCTOR='Conductor Uno',
-            CPA_CRUT_CONDUCTOR='11111111-1',
+            CPA_CRUT_CONDUCTOR='19455116-9',
             CPA_CTELEFONO_CONDUCTOR='912345678',
             CPA_CCODIGO_PAIS_TELEFONO='+56',
             CPA_CPATENTE='LTGJ73',
@@ -175,11 +175,13 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
         self.assertEqual(datos['CPA_CFECHAVENCIMIENTOPRODUCTO'], '01082027')
         self.assertEqual(datos['CPA_CSUI'], 'SUI-1')
 
-    def test_h_nacional_conserva_fechas_y_limpia_campos_extranjeros(self):
+    def test_h_nacional_conserva_compartidos_y_limpia_campos_extranjeros(self):
         datos = _normalizar_datos_edicion_camion_patio(self.post('NACIONAL'), self.camion())
         self.assertEqual(datos['CPA_CTIPO_RECEPCION'], 'NACIONAL')
         self.assertEqual(datos['CPA_CFECHAPRODUCCION'], '01082026')
-        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CBL', 'CPA_CNAVE_NAVIERA', 'CPA_CLOTE_CONTENEDOR', 'CPA_CSUI'):
+        self.assertEqual(datos['CPA_CFECHAVENCIMIENTOPRODUCTO'], '01082027')
+        self.assertEqual(datos['CPA_CSUI'], 'SUI-1')
+        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CBL', 'CPA_CNAVE_NAVIERA', 'CPA_CLOTE_CONTENEDOR'):
             self.assertEqual(datos[campo], '')
 
     def test_h_tipo_vacio_conserva_el_valor_persistido(self):
@@ -200,6 +202,31 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
         datos = _normalizar_datos_edicion_camion_patio(post, self.camion('NACIONAL'))
         self.assertEqual(datos['CPA_CTIPO_RECEPCION'], 'NACIONAL')
         self.assertEqual(datos['CPA_CFECHAPRODUCCION'], '')
+
+    def test_h_nacional_solo_exige_vencimiento_importacion_tambien_sui(self):
+        for tipo in ('NACIONAL', 'IMPORTACION'):
+            casos = [('fecha_vencimiento', 'Debe ingresar fecha de vencimiento.')]
+            if tipo == 'IMPORTACION':
+                casos.append(('sui', 'Debe ingresar SUI.'))
+            for campo, mensaje in casos:
+                with self.subTest(tipo=tipo, campo=campo):
+                    post = self.post(tipo)
+                    post[campo] = ''
+                    with self.assertRaisesMessage(ValueError, mensaje):
+                        _normalizar_datos_edicion_camion_patio(post, self.camion(tipo))
+
+    def test_h_nacional_sin_sui_sigue_editable(self):
+        post = self.post('NACIONAL')
+        post['sui'] = ''
+        datos = _normalizar_datos_edicion_camion_patio(post, self.camion('NACIONAL'))
+        self.assertEqual(datos['CPA_CSUI'], '')
+
+    def test_h_extranjero_historico_sin_sui_rechazado(self):
+        post = self.post('EXTRANJERO')
+        post['sui'] = ''
+        with self.assertRaisesMessage(ValueError, 'Debe ingresar SUI.'):
+            _normalizar_datos_edicion_camion_patio(post, self.camion())
+
     def test_i_despacho_no_acepta_campos_nuevos_de_recepcion(self):
         camion = self.camion(tipo='')
         datos = _normalizar_datos_edicion_camion_patio(self.post(), camion)
@@ -217,5 +244,10 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
         self.assertIn("(camion.tipo_recepcion === 'EXTRANJERO' ? '<option value=\"EXTRANJERO\" selected>Extranjero</option>' : '')", contenido)
         self.assertIn("['IMPORTACION', 'EXTRANJERO'].includes(select.val())", contenido)
         self.assertIn("patio-edit-extranjero", contenido)
+        self.assertIn("['NACIONAL', 'IMPORTACION'].includes(select.val())", contenido)
+        self.assertIn("patioDocumentoCompartidoField('sui', 'SUI', camion.sui, 'patio-edit-sui')", contenido)
+        self.assertIn("sui.toggle(esImportacion).find(':input').prop('disabled', !esImportacion).prop('required', esImportacion)", contenido)
+        self.assertIn("patioDocumentoCompartidoField('fecha_vencimiento'", contenido)
+        self.assertNotIn("patioField('sui', 'SUI', camion.sui, false, 'patio-edit-extranjero')", contenido)
         self.assertIn("renderPatioDetalle(response);", contenido)
         self.assertIn("BL similar &mdash; revisar dato", contenido)

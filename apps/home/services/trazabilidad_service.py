@@ -8,6 +8,7 @@ from django.db.models import Prefetch, Q
 from apps.home.models import (
     CAMION_PATIO,
     CITACION,
+    CITACION_ARCHIVO,
     CITACION_DOCUMENTO,
     CITACION_ITEM,
     DATO_OPERACION,
@@ -182,6 +183,7 @@ def queryset_citaciones_trazabilidad(empresa_id):
     resultados_calidad = RESULTADO_CALIDAD_OPERACION.objects.select_related('US_NID').prefetch_related(
         Prefetch('historial', queryset=historial_calidad, to_attr='trazabilidad_historial')
     )
+    archivos = CITACION_ARCHIVO.objects.select_related('US_NID').order_by('CAF_FFECHA', 'id')
 
     return CITACION.objects.filter(
         EP_NID_id=empresa_id,
@@ -197,6 +199,7 @@ def queryset_citaciones_trazabilidad(empresa_id):
         Prefetch('camiones_patio', queryset=camiones, to_attr='trazabilidad_camiones'),
         Prefetch('citacion_item_set', queryset=items, to_attr='trazabilidad_items'),
         Prefetch('resultado_calidad_operacion', queryset=resultados_calidad, to_attr='trazabilidad_calidad'),
+        Prefetch('archivos_forzados', queryset=archivos, to_attr='trazabilidad_archivos'),
     )
 
 
@@ -480,6 +483,27 @@ def construir_trazabilidad(citacion, logs_sistema=None):
             ),
         })
 
+    for archivo in getattr(citacion, 'trazabilidad_archivos', []):
+        if archivo.CAF_CRESULTADO != 'ARCHIVADA':
+            continue
+        eventos.append({
+            'tipo_evento': 'archivo_forzado',
+            'nombre': 'Citación archivada forzadamente',
+            'estado': 'Archivada',
+            'fecha': archivo.CAF_FFECHA,
+            'responsable': _usuario_nombre(archivo.US_NID),
+            'datos': [
+                {'etiqueta': 'Motivo', 'valor': archivo.CAF_CMOTIVO},
+                {'etiqueta': 'Estado previo', 'valor': archivo.CAF_CESTADO_PREVIO},
+                {'etiqueta': 'Etapa previa', 'valor': archivo.CAF_CETAPA_PREVIA},
+                {'etiqueta': 'Paso previo', 'valor': archivo.CAF_CPASO_PREVIO},
+            ],
+            'detalle_visible': (
+                'Citación archivada con Draft SAP existente.'
+                if archivo.CAF_REFERENCIAS_SAP else ''
+            ),
+        })
+
     eventos.sort(key=lambda evento: (evento.get('fecha') is not None, evento.get('fecha') or citacion.CI_FFECHACITACION))
     etapa_actual = next(
         (evento for evento in reversed(eventos) if evento['tipo_evento'] == 'etapa' and evento['estado'] == 'En curso'),
@@ -489,6 +513,11 @@ def construir_trazabilidad(citacion, logs_sistema=None):
         etapa_actual = next(
             (evento for evento in reversed(eventos) if evento['tipo_evento'] in {'etapa', 'operacion_planta'}),
             eventos[-1] if eventos else None,
+        )
+    if citacion.CI_BARCHIVADO:
+        etapa_actual = next(
+            (evento for evento in reversed(eventos) if evento['tipo_evento'] == 'archivo_forzado'),
+            etapa_actual,
         )
     if etapa_actual:
         etapa_actual['actual'] = True

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -20,6 +22,7 @@ from apps.home.models import (
     OPERACION_PLANTA_LOG,
 )
 from apps.home.phone_utils import split_legacy_phone
+from apps.home import sap_recepcion_transferencia as transferencia_sbh
 from apps.home.sap_di_api import HANA_IDENTIFIER_RE, SapDiApiError, _first_row, _load_config as load_hana_config
 from apps.integrations.sap_b1.sap_config import SAP_ENV_QA, normalize_sap_environment
 from apps.integrations.sap_b1.service_layer_probe import (
@@ -38,6 +41,15 @@ LOG_BORRADOR_SAP_GUIA_ENVIO_LEGACY = "BORRADOR_SAP_GUIA_ENVIO"
 LOG_UPDATE_SAP_RECEPCION_ENVIO = "UPDATE_SAP_RECEPCION_ENVIO"
 LOG_UPDATE_SAP_RECEPCION_ERROR = "UPDATE_SAP_RECEPCION_ERROR"
 LOG_PURCHASE_DELIVERY_NOTE_PROSESA_PISO_1 = "PURCHASE_DELIVERY_NOTE_PROSESA_PISO_1_ENVIO"
+
+
+def resolver_bodega_virtual_prosesa():
+    """Resuelve el almacén SAP intermedio sin depender de settings.py local/ignorado."""
+    if hasattr(settings, 'BODEGA_VIRTUAL'):
+        return str(settings.BODEGA_VIRTUAL or '').strip()
+    return str(os.environ.get('BODEGA_VIRTUAL') or '').strip()
+
+
 LOG_LOTE_SAP_PROSESA_PISO_1_CAMBIO = "LOTE_SAP_PROSESA_PISO_1_CAMBIO"
 CAMPO_LOTE_RECEPCION_SAP = "SAP_RECEPCION_LOTE_GENERADO"
 CAMPO_LOTE_SAP_PROSESA_PISO_1 = "SAP_LOTE_INGRESO_PROSESA_PISO1"
@@ -51,10 +63,12 @@ KILOGRAMOS_POR_TONELADA_METRICA = Decimal('1000')
 UNIDAD_SAP_TONELADA_METRICA = 'MT'
 MODO_LOTE_MANUAL_SAP = 'MANUAL_SAP'
 MODO_LOTE_AUTOMATICO_TERRAVIEW = 'AUTOMATICO_TERRAVIEW'
+MODO_LOTE_NO_APLICA = 'NO_APLICA'
 DEFAULT_DRAFT_OBJECT_CODE = "oPurchaseDeliveryNotes"
 SECUENCIA_RECEPCION_PROSESA_DESCARGA_CAMION = "RECEPCION_BODEGA_EXTERNA"
 SECUENCIA_RECEPCION_PROSESA_CONTENEDOR_PISO_1 = "RECEPCION_PROSESA_PISO_1"
 SECUENCIA_RECEPCION_ESTANQUE_SBH = "RECEPCION_ESTANQUE_SBH"
+logger = logging.getLogger(__name__)
 
 
 class GoodsReceiptDraftError(Exception):
@@ -109,10 +123,10 @@ def _decimal_text(value: Any) -> str:
 
 
 def _enviar_lote_en_update_draft_recepcion(citacion: Optional[CITACION] = None) -> bool:
-    # Estanque SBH requiere que el lote viaje en la actualizacion final del mismo Draft.
-    # Las demas recepciones conservan la configuracion global de marcha blanca.
+    # Recepcion Estanque SBH no utiliza lote. Las demas recepciones conservan
+    # exactamente la configuracion global de marcha blanca.
     if citacion is not None and es_recepcion_estanque_sbh(citacion):
-        return True
+        return False
     return bool(getattr(settings, 'SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT', False))
 
 
@@ -296,6 +310,63 @@ def resolver_datos_documentales_recepcion(
         "fuentes": fuentes,
         "camion_patio_id": getattr(camion, "id", None),
     }
+
+
+def resolver_datos_documentales_estanque_sbh(
+    citacion: CITACION,
+    detalle: Optional[CITACION_DETALLE_OPERACIONAL] = None,
+) -> Dict[str, Any]:
+    """Prioriza el ingreso fisico; conserva el resolver historico para otros flujos."""
+    detalle = detalle if detalle is not None else _latest_detail(citacion)
+    datos = resolver_datos_documentales_recepcion(citacion, detalle)
+    camion = (
+        CAMION_PATIO.objects.filter(CI_NID=citacion)
+        .order_by("-CPA_FFECHAACTUALIZACION", "-id")
+        .first()
+    )
+    campos_patio = {
+        "cda": "CPA_CCDA",
+        "di": "CPA_CDI",
+        "bl": "CPA_CBL",
+        "nave_naviera": "CPA_CNAVE_NAVIERA",
+        "fecha_produccion": "CPA_CFECHAPRODUCCION",
+        "fecha_vencimiento": "CPA_CFECHAVENCIMIENTOPRODUCTO",
+        "sui": "CPA_CSUI",
+    }
+
+    def valor_util(valor: Any) -> str:
+        texto = _clean_text(valor)
+        return "" if texto.casefold() in {"-", "none", "null", "sin información", "sin informacion"} else texto
+
+    for campo, atributo in campos_patio.items():
+        valor_patio = valor_util(getattr(camion, atributo, ""))
+        if valor_patio:
+            datos[campo] = valor_patio
+            datos["fuentes"][campo] = f"CAMION_PATIO.{atributo}"
+        else:
+            if campo == "bl":
+                candidatos_bl = (
+                    (_dato_valor(citacion, "ING_BL"), "DATO_OPERACION.ING_BL"),
+                    (_dato_valor(citacion, "AR_BL_VALIDADO"), "DATO_OPERACION.AR_BL_VALIDADO"),
+                    (getattr(detalle, "CDO_CBL", ""), "CITACION_DETALLE_OPERACIONAL.CDO_CBL"),
+                )
+                datos[campo], datos["fuentes"][campo] = next(
+                    ((valor_util(valor), fuente) for valor, fuente in candidatos_bl if valor_util(valor)),
+                    ("", ""),
+                )
+            else:
+                datos[campo] = valor_util(datos.get(campo))
+            if not datos[campo]:
+                datos["fuentes"][campo] = ""
+    tipo_patio = valor_util(getattr(camion, "CPA_CTIPO_RECEPCION", "")).upper()
+    tipo_detalle = valor_util(getattr(detalle, "CDO_CTIPO_RECEPCION", "")).upper()
+    datos["tipo_recepcion"] = tipo_patio or tipo_detalle
+    datos["fuentes"]["tipo_recepcion"] = (
+        "CAMION_PATIO.CPA_CTIPO_RECEPCION" if tipo_patio else
+        "CITACION_DETALLE_OPERACIONAL.CDO_CTIPO_RECEPCION" if tipo_detalle else ""
+    )
+    datos["camion_patio_id"] = getattr(camion, "id", None)
+    return datos
 
 
 def resolver_datos_transporte_recepcion(citacion: CITACION) -> Dict[str, Any]:
@@ -869,7 +940,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
     doc_entry = _resolve_doc_entry(citacion, detalle)
     datos_documentales = resolver_datos_documentales_recepcion(citacion, detalle)
     secuencia = getattr(citacion, "SC_NID", None)
-    warehouse_code = _clean_text(getattr(settings, "BODEGA_VIRTUAL", ""))
+    warehouse_code = _clean_text(resolver_bodega_virtual_prosesa())
     peso_informado_kg = _as_decimal(_dato_valor(citacion, CAMPO_PESO_INFORMADO_GUIA))
     quantity = convertir_peso_salida_kg_a_cantidad_sap_mt(peso_informado_kg)
     folio_prefix, folio_number, folio_errors = get_folio_from_citation(citacion)
@@ -1274,6 +1345,8 @@ def _parse_log_json(log: Optional[OPERACION_PLANTA_LOG]) -> Dict[str, Any]:
 
 
 def get_goods_receipt_draft_status(citacion: CITACION) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return transferencia_sbh.estado_borrador_transferencia(citacion)
     log = _existing_draft_log(citacion)
     if not log:
         return {
@@ -1423,6 +1496,8 @@ def _save_purchase_delivery_note_piso_1_log(
 
 
 def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return transferencia_sbh.estado_borrador_transferencia(citacion)
     log = (
         OPERACION_PLANTA_LOG.objects.filter(
             CI_NID=citacion,
@@ -1478,6 +1553,8 @@ def build_goods_receipt_draft_preview(
     origen_cantidad: str = ORIGEN_CANTIDAD_PESAJE_SALIDA,
     cantidad_informada: Any = None,
 ) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return transferencia_sbh.build_stock_transfer_draft_preview(citacion)
     if es_recepcion_prosesa_contenedor_piso_1(citacion):
         return build_purchase_delivery_note_prosesa_contenedor_piso_1(citacion)
 
@@ -1489,14 +1566,16 @@ def build_goods_receipt_draft_preview(
     detalle = _latest_detail(citacion)
     doc_entry = _resolve_doc_entry(citacion, detalle)
     aplica_documentos_prosesa = es_recepcion_prosesa_descarga_camion(citacion, detalle)
+    aplica_documentos_estanque_sbh = es_recepcion_estanque_sbh(citacion)
     normaliza_peso_guia_estanque_sbh = bool(
         origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA
         and es_recepcion_estanque_sbh(citacion)
     )
     datos_documentales = (
-        resolver_datos_documentales_recepcion(citacion, detalle)
-        if aplica_documentos_prosesa
-        else {}
+        resolver_datos_documentales_estanque_sbh(citacion, detalle)
+        if aplica_documentos_estanque_sbh
+        else resolver_datos_documentales_recepcion(citacion, detalle)
+        if aplica_documentos_prosesa else {}
     )
     datos_transporte = (
         resolver_datos_transporte_recepcion(citacion)
@@ -1504,7 +1583,7 @@ def build_goods_receipt_draft_preview(
         else {}
     )
     fechas_documentales: Dict[str, str] = {}
-    if aplica_documentos_prosesa:
+    if aplica_documentos_prosesa or aplica_documentos_estanque_sbh:
         for campo, etiqueta in (
             ("fecha_produccion", "Fecha de produccion"),
             ("fecha_vencimiento", "Fecha de vencimiento"),
@@ -1521,6 +1600,14 @@ def build_goods_receipt_draft_preview(
                     f"{etiqueta} invalida para SAP: {valor_fecha}. "
                     "Use DDMMAAAA, DD/MM/AAAA, DD-MM-AAAA o AAAA-MM-DD."
                 )
+    if aplica_documentos_estanque_sbh:
+        if (
+            _clean_text(datos_documentales.get("tipo_recepcion")).upper() != "NACIONAL"
+            and not _clean_text(datos_documentales.get("sui"))
+        ):
+            errors.append("No se puede aprobar: falta SUI del ingreso de camion en patio.")
+        if not _clean_text(datos_documentales.get("fecha_vencimiento")):
+            errors.append("No se puede aprobar: falta fecha de vencimiento del producto.")
 
     if origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA:
         quantity = _as_decimal(
@@ -1606,6 +1693,7 @@ def build_goods_receipt_draft_preview(
         "series": _draft_series(),
         "doc_object_code": 20,
         "recepcion_prosesa_descarga_camion": aplica_documentos_prosesa,
+        "recepcion_estanque_sbh": aplica_documentos_estanque_sbh,
         "datos_documentales": _json_safe(datos_documentales),
         "datos_transporte": _json_safe(datos_transporte),
         "fechas_documentales_sap": fechas_documentales,
@@ -1713,7 +1801,10 @@ def build_goods_receipt_draft_preview(
     purchase_order: Dict[str, Any] = {}
     selected_line: Optional[Dict[str, Any]] = None
 
-    if doc_entry:
+    if aplica_documentos_estanque_sbh:
+        source_data["local_validation_error"] = bool(errors)
+
+    if doc_entry and not (aplica_documentos_estanque_sbh and errors):
         try:
             config = load_config(citacion.EP_NID_id)
 
@@ -2006,6 +2097,21 @@ def build_goods_receipt_draft_preview(
                     if _clean_text(valor)
                 })
 
+            if aplica_documentos_estanque_sbh:
+                udf_estanque_sbh = {
+                    "U_CDA": datos_documentales.get("cda"),
+                    "U_DI": datos_documentales.get("di"),
+                    "U_HCO_NAVIERAS": datos_documentales.get("nave_naviera"),
+                    "U_HCO_FVEN": fechas_documentales.get("fecha_produccion"),
+                    "U_NXFlote": fechas_documentales.get("fecha_vencimiento"),
+                    "U_SUI": datos_documentales.get("sui"),
+                }
+                document_line.update({
+                    campo_sap: valor
+                    for campo_sap, valor in udf_estanque_sbh.items()
+                    if _clean_text(valor)
+                })
+
             if line_total not in [None, ""]:
                 document_line["LineTotal"] = (
                     _json_safe(line_total)
@@ -2037,6 +2143,29 @@ def build_goods_receipt_draft_preview(
                     for campo_sap, valor in udf_transporte.items()
                     if _clean_text(valor)
                 })
+            if aplica_documentos_estanque_sbh and _clean_text(datos_documentales.get("bl")):
+                payload["U_HCO_BL"] = datos_documentales["bl"]
+
+    if aplica_documentos_estanque_sbh:
+        if purchase_order and errors:
+            source_data["local_validation_error"] = True
+        logger.info(
+            "[SAP Recepcion Estanque SBH] citacion_id=%s doc_entry=%s "
+            "base_line=%s item_code=%s warehouse_code=%s campos=%s errores=%s",
+            citacion.id, doc_entry, source_data.get("base_line"),
+            line_summary.get("ItemCode") or source_data["item_code"], estanque_destino,
+            {
+                campo: {
+                    "valor": datos_documentales.get(campo) or "",
+                    "fuente": datos_documentales.get("fuentes", {}).get(campo) or "",
+                }
+                for campo in (
+                    "cda", "di", "bl", "nave_naviera", "fecha_produccion",
+                    "fecha_vencimiento", "sui",
+                )
+            },
+            errors,
+        )
 
     return {
         "payload": payload,
@@ -2191,10 +2320,11 @@ def _latest_update_recepcion_log(citacion: CITACION) -> Optional[OPERACION_PLANT
 def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     draft_status = get_goods_receipt_draft_guide_status(citacion)
     peso_salida = get_exit_weight_from_citation(citacion)
-    requiere_lote_persistido = es_recepcion_estanque_sbh(citacion)
-    lote_persistido = obtener_lote_recepcion_sap(citacion) if requiere_lote_persistido else ""
+    sin_lote = es_recepcion_estanque_sbh(citacion)
+    requiere_lote_persistido = False
+    lote_persistido = ""
     enviar_lote = _enviar_lote_en_update_draft_recepcion(citacion)
-    modo_lote_configurado = (
+    modo_lote_configurado = MODO_LOTE_NO_APLICA if sin_lote else (
         MODO_LOTE_AUTOMATICO_TERRAVIEW if enviar_lote else MODO_LOTE_MANUAL_SAP
     )
     log = _latest_update_recepcion_log(citacion)
@@ -2216,7 +2346,7 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
             "unidad_sap": UNIDAD_SAP_TONELADA_METRICA,
             "lote_enviado": False,
             "modo_lote": modo_lote_configurado,
-            "lote_manual": not enviar_lote,
+            "lote_manual": bool(not enviar_lote and not sin_lote),
             "request_json": {},
             "response_json": {},
             "request_json_pretty": "",
@@ -2254,8 +2384,8 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     modo_lote = data.get("modo_lote") or (
         MODO_LOTE_AUTOMATICO_TERRAVIEW if data.get("lote") else modo_lote_configurado
     )
-    if requiere_lote_persistido:
-        modo_lote = MODO_LOTE_AUTOMATICO_TERRAVIEW
+    if sin_lote:
+        modo_lote = MODO_LOTE_NO_APLICA
     lote_manual = modo_lote == MODO_LOTE_MANUAL_SAP
     return {
         "updated": success,
@@ -2273,10 +2403,14 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
         "result_label": "OK" if success else ("PENDIENTE" if actualizacion_antigua_sin_lote else "ERROR"),
         "resumen_mensaje": (
             (
-                "Borrador SAP actualizado con el pesaje de salida. "
-                "Lote pendiente de ingreso manual en SAP."
-                if lote_manual
-                else "Borrador SAP actualizado correctamente con lote y peso de salida."
+                "Borrador SAP actualizado correctamente con el peso real de salida."
+                if sin_lote
+                else (
+                    "Borrador SAP actualizado con el pesaje de salida. "
+                    "Lote pendiente de ingreso manual en SAP."
+                    if lote_manual
+                    else "Borrador SAP actualizado correctamente con lote y peso de salida."
+                )
             )
             if success
             else (
@@ -2288,14 +2422,14 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
         "docentry": data.get("docentry") or draft_status.get("docentry") or "",
         "docnum": data.get("docnum") or draft_status.get("docnum") or "",
         "item_code": data.get("item_code") or draft_status.get("item_code") or "",
-        "lote": lote_persistido or lote_log,
+        "lote": "" if sin_lote else (lote_persistido or lote_log),
         "peso_salida": data.get("peso_salida") or _json_safe(peso_salida),
         "peso_salida_kg": data.get("peso_salida_kg") or data.get("peso_salida") or _json_safe(peso_salida),
         "cantidad_sap": data.get("cantidad_sap") or _json_safe(
             convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida)
         ),
         "unidad_sap": data.get("unidad_sap") or UNIDAD_SAP_TONELADA_METRICA,
-        "lote_enviado": bool(data.get("lote_enviado")),
+        "lote_enviado": bool(data.get("lote_enviado")) if not sin_lote else False,
         "modo_lote": modo_lote,
         "lote_manual": lote_manual,
         "request_json": request_json,
@@ -2397,8 +2531,13 @@ def build_goods_receipt_draft_update_with_salida_lote(
     cantidad_sap = convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida_kg)
     lote = _clean_text(lote)
     enviar_lote = _enviar_lote_en_update_draft_recepcion(citacion) if enviar_lote is None else bool(enviar_lote)
+    if es_recepcion_estanque_sbh(citacion):
+        enviar_lote = False
+        lote = ""
     lote_enviado = bool(enviar_lote and lote)
-    modo_lote = MODO_LOTE_AUTOMATICO_TERRAVIEW if enviar_lote else MODO_LOTE_MANUAL_SAP
+    modo_lote = MODO_LOTE_NO_APLICA if es_recepcion_estanque_sbh(citacion) else (
+        MODO_LOTE_AUTOMATICO_TERRAVIEW if enviar_lote else MODO_LOTE_MANUAL_SAP
+    )
 
     if not draft_status.get("sent") or not docentry:
         errors.append("No se puede actualizar SAP: falta DocEntry del Borrador SAP de recepcion.")
@@ -2417,7 +2556,7 @@ def build_goods_receipt_draft_update_with_salida_lote(
         errors.append("No se pudo obtener lote SAP para el producto.")
     elif enviar_lote:
         validations.append(f"Lote SAP generado: {lote}")
-    else:
+    elif not es_recepcion_estanque_sbh(citacion):
         validations.append("Lote manual en SAP: no se enviaran BatchNumbers.")
 
     payload: Dict[str, Any] = {}
@@ -2439,6 +2578,21 @@ def build_goods_receipt_draft_update_with_salida_lote(
                 }
             ]
         payload = {"DocumentLines": [document_line]}
+        if es_recepcion_estanque_sbh(citacion):
+            # El PATCH conserva los datos funcionales ya usados para crear el
+            # Draft. Preview y envio real consumen este mismo payload.
+            for campo in (
+                "DocType", "CardCode", "FolioPrefixString", "FolioNumber",
+                "U_HCO_BL",
+            ):
+                if request_json.get(campo) not in [None, ""]:
+                    payload[campo] = request_json[campo]
+            for campo in (
+                "U_CDA", "U_DI", "U_HCO_NAVIERAS", "U_HCO_FVEN",
+                "U_NXFlote", "U_SUI",
+            ):
+                if line.get(campo) not in [None, ""]:
+                    document_line[campo] = line[campo]
     return {
         "payload": payload,
         "source_data": {
@@ -2469,12 +2623,14 @@ def build_goods_receipt_draft_update_preview(
     citacion: CITACION,
 ) -> Dict[str, Any]:
     """Construye el mismo PATCH del update real sin persistir ni enviar datos."""
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return {'payload': {}, 'errors': ['Un traslado de stock no se actualiza mediante Drafts de recepción contra pedido.']}
     draft_status = get_goods_receipt_draft_guide_status(citacion)
     item_code = draft_status.get("item_code") or ""
     peso_salida = get_exit_weight_from_citation(citacion)
     enviar_lote = _enviar_lote_en_update_draft_recepcion(citacion)
     if es_recepcion_estanque_sbh(citacion):
-        lote = obtener_lote_recepcion_sap(citacion)
+        lote = ""
     else:
         lote = generar_lote_recepcion_sap(item_code) if enviar_lote else ""
     return build_goods_receipt_draft_update_with_salida_lote(
@@ -2554,6 +2710,8 @@ def send_goods_receipt_draft_update_to_sap(
     *,
     allow_retry: bool = False,
 ) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return {'success': False, 'message': 'Un traslado de stock no se actualiza mediante Drafts de recepción contra pedido.'}
     with transaction.atomic():
         citacion_bloqueada = CITACION.objects.select_for_update().get(pk=citacion.pk)
         return _send_goods_receipt_draft_update_to_sap_locked(
@@ -2587,7 +2745,7 @@ def _send_goods_receipt_draft_update_to_sap_locked(
             citacion,
             peso_salida,
             lote="",
-            enviar_lote=True,
+            enviar_lote=_enviar_lote_en_update_draft_recepcion(citacion),
         )
         source = preview.get("source_data") or {}
         _registrar_log_update_sap_recepcion(
@@ -2736,10 +2894,14 @@ def _send_goods_receipt_draft_update_to_sap_locked(
     return {
         "success": True,
         "message": (
-            "Borrador SAP actualizado."
-            if enviar_lote
-            else "Borrador SAP actualizado con el pesaje de salida. "
-                 "Lote pendiente de ingreso manual en SAP."
+            "Borrador SAP actualizado correctamente con el peso real de salida."
+            if es_recepcion_estanque_sbh(citacion)
+            else (
+                "Borrador SAP actualizado."
+                if enviar_lote
+                else "Borrador SAP actualizado con el pesaje de salida. "
+                     "Lote pendiente de ingreso manual en SAP."
+            )
         ),
         "status_code": status_code,
         "request_json": preview["payload"],
@@ -2756,6 +2918,8 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
     confirm_quantity_exceeds: bool = False,
     allow_duplicate: bool = False,
 ) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return transferencia_sbh.send_stock_transfer_draft_to_sap(citacion, user)
     if es_recepcion_prosesa_contenedor_piso_1(citacion):
         return send_goods_receipt_draft_to_sap(
             citacion,
@@ -2782,6 +2946,7 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         return {
             "success": False,
             "message": errors[0] if errors else "El borrador no es valido. No se envio a SAP.",
+            "validation_error": bool((preview.get("source_data") or {}).get("local_validation_error")),
             "preview": preview,
             "status": existing_status,
             **_draft_debug_response(preview=preview, user=user),
@@ -2966,7 +3131,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
     if preview.get("errors") or not preview.get("payload"):
         return {
             "success": False,
-            "message": "Previsualizacion invalida. No se envio a SAP.",
+            "message": (preview.get("errors") or ["Previsualizacion invalida. No se envio a SAP."])[0],
             "preview": preview,
         }
 
@@ -3100,6 +3265,8 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
 
 
 def send_goods_receipt_draft_to_sap(citacion: CITACION, user: Any, allow_duplicate: bool = False) -> Dict[str, Any]:
+    if transferencia_sbh.es_transferencia_sbh(citacion):
+        return transferencia_sbh.send_stock_transfer_draft_to_sap(citacion, user)
     if es_recepcion_prosesa_contenedor_piso_1(citacion):
         return send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             citacion,

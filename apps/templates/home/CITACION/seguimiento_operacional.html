@@ -9,6 +9,25 @@
         vertical-align: middle;
     }
 
+    .tracking-table .tracking-guide-column {
+        width: 125px;
+        min-width: 110px;
+        max-width: 140px;
+        text-align: center;
+        white-space: nowrap;
+    }
+
+    .tracking-table .tracking-driver-column {
+        min-width: 180px;
+    }
+
+    @media (max-width: 767.98px) {
+        .tracking-table .tracking-guide-column {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+    }
+
     .progress-steps {
         display: flex;
         align-items: flex-start;
@@ -156,8 +175,10 @@
                         <thead>
                             <tr>
                                 <th>Patente</th>
+                                {% if mostrar_conductor %}<th class="tracking-driver-column">Conductor</th>{% endif %}
                                 <th>Tipo citaci&oacute;n</th>
                                 <th>Nombre producto SAP</th>
+                                <th class="tracking-guide-column">GU&Iacute;A</th>
                                 <th>Estado del proceso</th>
                                 <th>Progreso operacional</th>
                                 <th>Tiempo en planta</th>
@@ -169,14 +190,24 @@
                             {% for camion in camiones %}
                             <tr>
                                 <td><strong>{{ camion.patente }}</strong></td>
+                                {% if mostrar_conductor %}<td class="tracking-driver-column">{{ camion.conductor }}</td>{% endif %}
                                 <td>
                                     <span class="badge {% if camion.tipo_citacion == 'DESPACHO' %}badge-warning{% else %}badge-info{% endif %}">
                                         {% if camion.tipo_citacion_label == 'RECEPCION' %}RECEPCI&Oacute;N{% else %}{{ camion.tipo_citacion_label }}{% endif %}
                                     </span>
                                 </td>
-                                <td>{{ camion.producto }}</td>
+                                <td>
+                                    {{ camion.producto }}
+                                    {% if camion.origen and camion.destino %}
+                                        <div class="text-muted small">{{ camion.origen }} &rarr; {{ camion.destino }}</div>
+                                    {% endif %}
+                                </td>
+                                <td class="tracking-guide-column">{{ camion.numero_guia }}</td>
                                 <td>
                                     <span class="tracking-state"><i class="fas fa-route"></i>{{ camion.estado_actual }}</span>
+                                    {% if camion.responsable_actual %}
+                                        <div class="text-muted mt-1" style="font-size: 12px;">Responsable: {{ camion.responsable_actual }}</div>
+                                    {% endif %}
                                     {% if camion.estado_accion_toma_muestra %}
                                         <div class="text-muted mt-1" style="font-size: 12px;">
                                             <i class="fas {% if camion.estado_accion_toma_muestra.tipo == 'vapor' %}fa-fire{% else %}fa-flask{% endif %}"></i>
@@ -225,7 +256,7 @@
                             </tr>
                             {% empty %}
                             <tr>
-                                <td colspan="8" class="text-center text-muted py-4">No hay camiones activos dentro de planta.</td>
+                                <td colspan="{% if mostrar_conductor %}10{% else %}9{% endif %}" class="text-center text-muted py-4">No hay camiones activos dentro de planta.</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -335,6 +366,12 @@
                 <div class="col-md-4"><strong>Secuencia operacional</strong><br>${escapeHtml(detalle.secuencia)}</div>
                 <div class="col-md-4"><strong>Ingreso autorizado</strong><br>${escapeHtml(detalle.ingreso_autorizado)}</div>
             </div>
+            ${(detalle.origen || detalle.destino) ? `
+            <div class="row mb-3">
+                <div class="col-md-4"><strong>Bodega de origen</strong><br>${escapeHtml(detalle.origen || 'Sin informacion')}</div>
+                <div class="col-md-4"><strong>Bodega de destino</strong><br>${escapeHtml(detalle.destino || 'Sin informacion')}</div>
+                <div class="col-md-4"><strong>Responsable actual</strong><br>${escapeHtml(detalle.responsable_actual || 'Sin informacion')}</div>
+            </div>` : ''}
             <div class="row mb-3">
                 <div class="col-md-4"><strong>Tiempo total en planta</strong><br>${escapeHtml(detalle.tiempo_planta)}</div>
                 ${detalle.tipo_citacion === 'DESPACHO' ? `

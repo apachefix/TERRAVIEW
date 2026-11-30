@@ -163,6 +163,86 @@ def consultar_transportistas_sap(company_db):
     ''')
 
 
+def consultar_proveedores_maestro_sap(empresa_id, q=None, *, cardcode=None):
+    """Busca proveedores activos en el OCRD de la sociedad SAP indicada."""
+    try:
+        company_db = get_sap_company_db(empresa_id)
+    except SapConfigError as exc:
+        raise SapDiApiError(str(exc)) from exc
+    if not HANA_IDENTIFIER_RE.fullmatch(company_db):
+        raise SapDiApiError('CompanyDB HANA tiene un formato no válido.')
+
+    codigo = str(cardcode or '').strip()
+    termino = str(q or '').strip()[:128]
+    if not codigo and not termino:
+        return []
+
+    sql = f'''
+        SELECT T0."CardCode", T0."CardName", T0."LicTradNum"
+        FROM "{company_db}"."OCRD" T0
+        WHERE T0."CardType" = 'S'
+          AND T0."validFor" = 'Y'
+          AND T0."frozenFor" = 'N'
+          AND T0."CardCode" IS NOT NULL
+          AND T0."CardName" IS NOT NULL
+          AND T0."LicTradNum" IS NOT NULL
+          AND TRIM(T0."CardName") <> ''
+          AND TRIM(T0."LicTradNum") <> ''
+    '''
+    if codigo:
+        sql += ' AND T0."CardCode" = ?'
+        return _rows(sql, [codigo])
+
+    # Escapar comodines LIKE: el término del usuario es texto literal.
+    patron = '%' + termino.upper().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    sql += '''
+          AND (UPPER(T0."CardCode") LIKE ? ESCAPE '\\'
+            OR UPPER(T0."CardName") LIKE ? ESCAPE '\\'
+            OR UPPER(T0."LicTradNum") LIKE ? ESCAPE '\\')
+        ORDER BY T0."CardName", T0."CardCode"
+        LIMIT 30
+    '''
+    return _rows(sql, [patron, patron, patron])
+
+
+def consultar_clientes_maestro_sap(empresa_id, q=None, *, cardcode=None):
+    """Busca clientes vigentes en el OCRD de la sociedad SAP activa."""
+    try:
+        company_db = get_sap_company_db(empresa_id)
+    except SapConfigError as exc:
+        raise SapDiApiError(str(exc)) from exc
+    if not HANA_IDENTIFIER_RE.fullmatch(company_db):
+        raise SapDiApiError('CompanyDB HANA tiene un formato no válido.')
+
+    codigo = str(cardcode or '').strip()
+    termino = str(q or '').strip()[:128]
+    if not codigo and not termino:
+        return []
+    sql = f'''
+        SELECT T0."CardCode", T0."CardName", T0."LicTradNum"
+        FROM "{company_db}"."OCRD" T0
+        WHERE T0."CardType" = 'C'
+          AND T0."validFor" = 'Y'
+          AND T0."frozenFor" = 'N'
+          AND T0."CardCode" IS NOT NULL
+          AND T0."CardName" IS NOT NULL
+          AND T0."LicTradNum" IS NOT NULL
+          AND TRIM(T0."CardName") <> ''
+          AND TRIM(T0."LicTradNum") <> ''
+    '''
+    if codigo:
+        return _rows(sql + ' AND T0."CardCode" = ?', [codigo])
+    patron = '%' + termino.upper().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    sql += '''
+          AND (UPPER(T0."CardCode") LIKE ? ESCAPE '\\'
+            OR UPPER(T0."CardName") LIKE ? ESCAPE '\\'
+            OR UPPER(T0."LicTradNum") LIKE ? ESCAPE '\\')
+        ORDER BY T0."CardName", T0."CardCode"
+        LIMIT 30
+    '''
+    return _rows(sql, [patron, patron, patron])
+
+
 def consultar_proveedores_sap():
     sql = '''
         SELECT DISTINCT
@@ -190,8 +270,16 @@ def consultar_proveedores_sap():
     }
 
 
-def consultar_clientes_sap():
-    company_db = _configured_hana_schema("SAP_HANA_CLIENTES_COMPANY_DB")
+def consultar_clientes_sap(*, empresa_id=None):
+    if empresa_id is None:
+        company_db = _configured_hana_schema("SAP_HANA_CLIENTES_COMPANY_DB")
+    else:
+        try:
+            company_db = get_sap_company_db(empresa_id)
+        except SapConfigError as exc:
+            raise SapDiApiError(str(exc)) from exc
+        if not HANA_IDENTIFIER_RE.fullmatch(company_db):
+            raise SapDiApiError('CompanyDB HANA tiene un formato no valido.')
     sql = f'''
         SELECT
             T0."CardCode",

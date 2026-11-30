@@ -166,7 +166,7 @@ class IniciarProformaTests(IniciarProformaFixtureMixin, TransactionTestCase):
         proforma = PROFORMA.objects.get()
         self.assertRedirects(
             respuesta,
-            reverse('proforma_listone', args=[proforma.pk]),
+            reverse('proforma_terramar_detalle', args=[proforma.pk]),
             fetch_redirect_response=False,
         )
         self.citacion.refresh_from_db()
@@ -206,6 +206,15 @@ class IniciarProformaTests(IniciarProformaFixtureMixin, TransactionTestCase):
 
         self.assertFalse(evaluacion['elegible'])
         self.assertEqual(evaluacion['codigo'], 'TRANSPORTE_CLIENTE')
+
+    def test_modalidad_vacia_es_rechazada_por_proforma(self):
+        self.camion.transporte_a_cargo = ''
+        self.camion.save(update_fields=['transporte_a_cargo'])
+
+        evaluacion = evaluar_inicio_proforma(self.citacion, self.user)
+
+        self.assertFalse(evaluacion['elegible'])
+        self.assertEqual(evaluacion['codigo'], 'TRANSPORTE_INVALIDO')
 
     def test_sin_camion_asociado_es_rechazado(self):
         self.camion.CPA_CESTADO = CAMION_PATIO.ESTADO_CANCELADO

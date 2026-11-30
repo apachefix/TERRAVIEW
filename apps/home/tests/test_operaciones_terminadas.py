@@ -5,6 +5,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.home import views
 from apps.home.models import (
     CALENDARIO, CITACION, DETALLE_SECUENCIA, EMPRESA, ETAPA,
     OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO, PLANIFICACION, SECUENCIA,
@@ -20,12 +21,16 @@ class OperacionesTerminadasTests(TestCase):
         cls.guardia = User.objects.create_user('Guardia_Porteria_historial', password='test')
         cls.solo_terramar = User.objects.create_user('Operador_solo_terramar', password='test')
         cls.asistente_despacho = User.objects.create_user('Asistente_Despacho_listado', password='test')
+        cls.asistente_despacho_plan = User.objects.create_user(
+            'Plan_Asistente_Despacho_listado', password='test',
+        )
         cls.terramar = cls.empresa(1, 'TERRAMAR CHILE')
         cls.sbh = cls.empresa(2, 'ACEITES SBH')
         for empresa in (cls.terramar, cls.sbh):
             USERS_EMPRESA.objects.create(US_NID=cls.operador, EP_NID=empresa)
             USERS_EMPRESA.objects.create(US_NID=cls.guardia, EP_NID=empresa)
             USERS_EMPRESA.objects.create(US_NID=cls.asistente_despacho, EP_NID=empresa)
+            USERS_EMPRESA.objects.create(US_NID=cls.asistente_despacho_plan, EP_NID=empresa)
         USERS_EMPRESA.objects.create(US_NID=cls.solo_terramar, EP_NID=cls.terramar)
         for usuario in (cls.operador, cls.solo_terramar):
             perfil = PERFIL.objects.create(
@@ -44,6 +49,13 @@ class OperacionesTerminadasTests(TestCase):
             PR_CNOMBRE='ASISTENTE DESPACHO',
         )
         PERFIL_USUARIO.objects.create(US_NID=cls.asistente_despacho, PR_NID=perfil_despacho)
+        PERFIL_USUARIO.objects.create(US_NID=cls.asistente_despacho_plan, PR_NID=perfil_despacho)
+        perfil_plan = PERFIL.objects.create(
+            US_NID=cls.asistente_despacho_plan,
+            PR_CCODIGO='PLAN',
+            PR_CNOMBRE='PLANIFICADOR',
+        )
+        PERFIL_USUARIO.objects.create(US_NID=cls.asistente_despacho_plan, PR_NID=perfil_plan)
         cls.citaciones = {}
         for empresa in (cls.terramar, cls.sbh):
             calendario = CALENDARIO.objects.create(
@@ -88,6 +100,65 @@ class OperacionesTerminadasTests(TestCase):
         cls.habilitar(cls.antigua)
         cls.confirmar(cls.antigua, timezone.now() - timedelta(days=2))
 
+        plan_despacho = cls.citaciones[(1, 'DESPACHO', 'activa')].PL_NID
+        secuencia_despacho_terramar = SECUENCIA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar, SE_CTIPO='DESPACHO',
+            SE_CCODIGO='DESPACHO_TERRAMAR', SE_CNOMBRE='Despacho Terramar',
+            SE_BHABILITADO=True,
+        )
+        etapa_despacho_terramar = ETAPA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar, ET_CTIPO='OPERACION',
+            ET_CCODIGO='OP_DESPACHO_TERRAMAR_LISTADO',
+            ET_CNOMBRE='Operacion Despacho Terramar',
+            ET_NCANTIDADMAXIMA=20, ET_BHABILITADO=True,
+        )
+        DETALLE_SECUENCIA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar,
+            SC_NID=secuencia_despacho_terramar, ET_NID=etapa_despacho_terramar,
+            SE_NPASO=1, SE_BHABILITADO=True, SE_BOBLIGATORIO=True,
+        )
+        cls.despachos_terramar = []
+        for cupo, citacion_id in enumerate((38831, 38808, 38798), start=10):
+            citacion = cls.crear_citacion(
+                cls.terramar, plan_despacho, secuencia_despacho_terramar,
+                'DESPACHO', cupo, citacion_id=citacion_id,
+            )
+            cls.habilitar(citacion)
+            cls.despachos_terramar.append(citacion)
+        for paso in (
+            'Pesaje Entrada', 'Ciclo Carga', 'Pesaje Salida',
+            'Documentación',
+        ):
+            cls.log(cls.despachos_terramar[0], paso, cls.operador)
+
+        plan_recepcion = cls.citaciones[(1, 'RECEPCION', 'activa')].PL_NID
+        secuencia_recepcion_externa = SECUENCIA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar, SE_CTIPO='RECEPCION',
+            SE_CCODIGO='RECEPCION_TERRAMAR_BODEGA_EXTERNA',
+            SE_CNOMBRE='Recepcion Terramar Bodega Externa', SE_BHABILITADO=True,
+        )
+        etapa_recepcion_externa = ETAPA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar, ET_CTIPO='OPERACION',
+            ET_CCODIGO='OP_RECEPCION_TERRAMAR_EXTERNA_LISTADO',
+            ET_CNOMBRE='Operacion Recepcion Terramar Externa',
+            ET_NCANTIDADMAXIMA=20, ET_BHABILITADO=True,
+        )
+        DETALLE_SECUENCIA.objects.create(
+            US_NID=cls.operador, EP_NID=cls.terramar,
+            SC_NID=secuencia_recepcion_externa, ET_NID=etapa_recepcion_externa,
+            SE_NPASO=1, SE_BHABILITADO=True, SE_BOBLIGATORIO=True,
+        )
+        cls.recepcion_autorizar = cls.crear_citacion(
+            cls.terramar, plan_recepcion, secuencia_recepcion_externa,
+            'RECEPCION', 20,
+        )
+        cls.habilitar(cls.recepcion_autorizar)
+        for paso in (
+            'Pesaje Entrada', 'Ciclo Descarga', 'Pesaje Salida',
+            'Documentación',
+        ):
+            cls.log(cls.recepcion_autorizar, paso, cls.operador)
+
     @classmethod
     def empresa(cls, pk, nombre):
         return EMPRESA.objects.create(
@@ -96,8 +167,11 @@ class OperacionesTerminadasTests(TestCase):
         )
 
     @classmethod
-    def crear_citacion(cls, empresa, plan, secuencia, tipo, cupo):
+    def crear_citacion(
+        cls, empresa, plan, secuencia, tipo, cupo, citacion_id=None,
+    ):
         return CITACION.objects.create(
+            id=citacion_id,
             US_NID=cls.operador, EP_NID=empresa, PL_NID=plan, SC_NID=secuencia,
             CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=timezone.now(),
             CI_NCUPO=cupo, CI_CTIPO=tipo, CI_CESTADO='EN PROCESO',
@@ -161,6 +235,51 @@ class OperacionesTerminadasTests(TestCase):
             if paso['nombre'] == 'Pesaje Entrada'
         )
         self.assertFalse(pesaje['puede_editar'])
+
+    def test_asistente_despacho_terramar_ve_despachos_activos_y_solo_su_paso_es_rojo(self):
+        self.client.force_login(self.asistente_despacho)
+        response = self.client.get(self.url(self.terramar, 'DESPACHO'))
+
+        self.assertEqual(response.status_code, 200)
+        filas = {item.id: item for item in response.context['object_list']}
+        self.assertTrue({38831, 38808, 38798}.issubset(filas))
+        self.assertFalse(views.es_citacion_recepcion_terramar(filas[38831]))
+        self.assertEqual(filas[38831].nombre_paso_activo, 'Documentación')
+        self.assertTrue(filas[38831].requiere_accion_usuario)
+        self.assertFalse(filas[38808].requiere_accion_usuario)
+        self.assertFalse(filas[38798].requiere_accion_usuario)
+
+        detalle = self.client.get(
+            f"{reverse('operacion_planta_citacion', args=[38808])}?_empresa_id=1"
+        )
+        self.assertEqual(detalle.status_code, 200)
+        pesaje = next(
+            paso for paso in detalle.context['pasos']
+            if paso['nombre'] == 'Pesaje Entrada'
+        )
+        self.assertFalse(pesaje['puede_editar'])
+
+    def test_plan_mas_asistente_despacho_conserva_union_de_visibilidad(self):
+        self.client.force_login(self.asistente_despacho_plan)
+        response = self.client.get(self.url(self.terramar, 'DESPACHO'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            {38831, 38808, 38798}.issubset(set(self.ids(response)))
+        )
+
+    def test_recepcion_terramar_autorizar_salida_no_se_asigna_a_despacho(self):
+        self.client.force_login(self.asistente_despacho)
+        response = self.client.get(self.url(self.terramar, 'RECEPCION'))
+
+        self.assertEqual(response.status_code, 200)
+        fila = next(
+            item for item in response.context['object_list']
+            if item.id == self.recepcion_autorizar.id
+        )
+        self.assertTrue(views.es_citacion_recepcion_terramar(fila))
+        self.assertEqual(fila.nombre_paso_activo, 'Autorizar Salida')
+        self.assertFalse(fila.requiere_accion_usuario)
 
     def test_operacion_planta_no_expone_empresa_no_asignada(self):
         self.client.force_login(self.solo_terramar)
@@ -233,3 +352,98 @@ class OperacionesTerminadasTests(TestCase):
         base = reverse('cit_listall_recepciones')
         self.assertEqual(self.client.get(f'{base}?contexto=operacion_planta_terminadas&tipo=OTRO&_empresa_id=1').status_code, 400)
         self.assertEqual(self.client.get(f'{base}?contexto=operacion_planta_admin&tipo=RECEPCION&_empresa_id=1').status_code, 400)
+
+    def test_consulta_unificada_para_perfiles_operacionales_y_planificador(self):
+        User = get_user_model()
+        asistente_recepcion = User.objects.create_user('Asistente_Recepcion_historial', password='test')
+        guardia = User.objects.create_user('Guardia_historial', password='test')
+        jnovoa = User.objects.create_user('JNOVOA_historial', password='test')
+        administrador = User.objects.create_superuser(
+            'Administrador_historial', 'admin-historial@example.com', 'test',
+        )
+        sin_permiso = User.objects.create_user('Sin_perfil_historial', password='test')
+        perfiles = {
+            codigo: PERFIL.objects.create(
+                US_NID=administrador, PR_CCODIGO=codigo, PR_CNOMBRE=nombre,
+                PR_BHABILITADO=True,
+            )
+            for codigo, nombre in (
+                ('ASISTENTE_RECEPCION_HIST', 'ASISTENTE RECEPCION'),
+                ('GUARDIA_HIST', 'GUARDIA'),
+                ('PLAN_HIST', 'PLANIFICADOR'),
+            )
+        }
+        for usuario, perfil in (
+            (asistente_recepcion, perfiles['ASISTENTE_RECEPCION_HIST']),
+            (guardia, perfiles['GUARDIA_HIST']),
+            (jnovoa, perfiles['PLAN_HIST']),
+        ):
+            PERFIL_USUARIO.objects.create(US_NID=usuario, PR_NID=perfil)
+        for usuario in (asistente_recepcion, guardia, jnovoa, administrador, sin_permiso):
+            USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.terramar)
+
+        usuarios_autorizados = (
+            self.asistente_despacho,
+            asistente_recepcion,
+            guardia,
+            self.guardia,
+            self.operador,
+            jnovoa,
+            administrador,
+        )
+        terminada = self.citaciones[(1, 'RECEPCION', 'terminada')]
+        fecha = timezone.localdate().isoformat()
+        for usuario in usuarios_autorizados:
+            with self.subTest(usuario=usuario.username):
+                self.assertTrue(
+                    views.usuario_puede_consultar_operaciones_terminadas(usuario, 1),
+                )
+                self.client.force_login(usuario)
+                for tipo in ('RECEPCION', 'DESPACHO', 'SERVICIO'):
+                    respuesta = self.client.get(self.url(self.terramar, tipo, True), {
+                        'contexto': 'operacion_planta_terminadas',
+                        'tipo': tipo,
+                        'empresa_id': 1,
+                        '_empresa_id': 1,
+                        'fecha_desde': fecha,
+                        'fecha_hasta': fecha,
+                    })
+                    self.assertEqual(respuesta.status_code, 200, respuesta.content[:500])
+                    self.assertContains(respuesta, 'Recepci&oacute;n')
+                    self.assertContains(respuesta, 'Despacho')
+                    self.assertContains(respuesta, 'Servicio')
+                    self.assertContains(respuesta, 'id="basic-btn"')
+                    if tipo == 'SERVICIO':
+                        self.assertContains(respuesta, "'copyHtml5'")
+                        self.assertContains(respuesta, "'csvHtml5'")
+                        self.assertContains(respuesta, "'excelHtml5'")
+                        self.assertContains(respuesta, "'print'")
+                historial = self.client.get(
+                    reverse('operacion_planta_citacion', args=[terminada.id]),
+                    {'_empresa_id': 1, 'modo': 'historial'},
+                )
+                self.assertEqual(historial.status_code, 200, historial.content[:500])
+                self.assertTrue(historial.context['operacion_solo_lectura'])
+
+        self.client.force_login(jnovoa)
+        activa = self.citaciones[(1, 'RECEPCION', 'activa')]
+        self.assertEqual(self.client.get(
+            reverse('operacion_planta_citacion', args=[activa.id]),
+            {'_empresa_id': 1, 'modo': 'historial'},
+        ).status_code, 403)
+        self.assertIn(self.client.post(
+            reverse('operacion_planta_guardar_paso', args=[terminada.id]),
+            {'_empresa_id': 1, 'paso': 'Confirmar Salida'},
+        ).status_code, {403, 409})
+        self.assertNotEqual(self.client.get(
+            self.url(self.sbh, 'RECEPCION', True),
+        ).status_code, 200)
+
+        self.assertFalse(
+            views.usuario_puede_consultar_operaciones_terminadas(sin_permiso, 1),
+        )
+        self.client.force_login(sin_permiso)
+        self.assertEqual(
+            self.client.get(self.url(self.terramar, 'RECEPCION', True)).status_code,
+            302,
+        )

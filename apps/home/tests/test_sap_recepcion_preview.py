@@ -160,6 +160,16 @@ class RecepcionSbhPreviewEndpointTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True)
+    def test_backend_rechaza_otro_perfil_aunque_manipule_preview(self):
+        with self._endpoint_dependencies(), patch.object(
+            views, 'usuario_puede_paso_operacion', return_value=False,
+        ), patch.object(views, 'build_goods_receipt_draft_preview_from_peso_guia') as builder:
+            response = views.ajax_operacion_planta_borrador_sap_preview(self._request(), 38714)
+
+        self.assertEqual(response.status_code, 403)
+        builder.assert_not_called()
+
     def test_template_limita_boton_al_flag_de_recepcion(self):
         template_path = (
             Path(views.__file__).resolve().parents[1]

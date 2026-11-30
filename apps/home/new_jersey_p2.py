@@ -4,11 +4,13 @@ import json
 
 from django.db import transaction
 from django.utils import timezone
+from apps.home.services.camion_patio_modalidad import exigir_citacion_camiones_validos
 
 from apps.home.models import (
     CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL, DATO_OPERACION,
     DETALLE_SECUENCIA, ETAPA, ETAPA_LOG, OPERACION_NEW_JERSEY,
-    OPERACION_NEW_JERSEY_PROCESO, OPERACION_PLANTA_LOG, SECUENCIA,
+    OPERACION_NEW_JERSEY_PROCESO, OPERACION_PLANTA_LOG, RESULTADO_CALIDAD_OPERACION,
+    SECUENCIA,
 )
 
 EMPRESA_NJ = 2
@@ -163,6 +165,10 @@ def preparar_p2_desde_cierre_p1(citacion_p1, usuario, guia):
             for campo in CITACION_DETALLE_OPERACIONAL._meta.fields
             if campo.name.startswith('CDO_') and campo.name != 'CDO_FFECHACREACION'
         }
+    destino_heredado = str(
+        operacion.ONJ_CTK_DESTINO or detalle_valores.get('CDO_CESTANQUE_DESTINO') or ''
+    ).strip()
+    destino_sap_p2 = destino_heredado if destino_heredado in estanques_validos_p2() else ''
     detalle_valores.update({
         'CDO_CORIGEN': 'new_jersey_p1',
         'CDO_CGUIA': guia,
@@ -172,7 +178,7 @@ def preparar_p2_desde_cierre_p1(citacion_p1, usuario, guia):
         'CDO_CPEDIDO_SAP': operacion.ONJ_CPURCHASE_ORDER or detalle_valores.get('CDO_CPEDIDO_SAP'),
         'CDO_CSAP_OPOR_ID': operacion.ONJ_CBASE_ENTRY or detalle_valores.get('CDO_CSAP_OPOR_ID'),
         'CDO_CDOCENTRY': operacion.ONJ_CBASE_ENTRY or detalle_valores.get('CDO_CDOCENTRY'),
-        'CDO_CESTANQUE_DESTINO': operacion.ONJ_CTK_DESTINO or detalle_valores.get('CDO_CESTANQUE_DESTINO'),
+        'CDO_CESTANQUE_DESTINO': destino_sap_p2,
     })
     CITACION_DETALLE_OPERACIONAL.objects.create(
         CI_NID=p2, EP_NID=p2.EP_NID, US_NID=usuario, **detalle_valores,
@@ -234,7 +240,7 @@ def guardar_destino_p2(citacion_id, usuario, tk_destino):
     from .sap_solicitud_new_jersey_p2 import estado_solicitud_traslado_new_jersey_p2
 
     citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(
-        pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True,
+        pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
     )
     proceso = obtener_proceso_p2(citacion)
     if proceso.ONJP_CESTADO != proceso.Estado.EN_PROCESO or paso_actual_p2(citacion) != PASO_DESCARGA:
@@ -279,6 +285,51 @@ def paso_actual_p2(citacion):
     return next((paso for paso in (PASO_TOMA, PASO_DESCARGA) if paso not in completados), None)
 
 
+def puede_cerrar_new_jersey_p2(citacion, *, proceso=None, resultado_calidad=None):
+    """El cierre de la citacion exige P2 operativo y Calidad resuelta."""
+    if (
+        not citacion or citacion.EP_NID_id != EMPRESA_NJ
+        or citacion.CI_CTIPO != 'RECEPCION'
+        or not citacion.SC_NID or citacion.SC_NID.SE_CCODIGO != SECUENCIA_P2
+        or citacion.CI_BARCHIVADO
+    ):
+        return False
+    if proceso is None:
+        proceso = OPERACION_NEW_JERSEY_PROCESO.objects.filter(
+            CI_NID=citacion, ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
+        ).first()
+    if not proceso or proceso.ONJP_CESTADO != proceso.Estado.COMPLETADO:
+        return False
+    if not OPERACION_PLANTA_LOG.objects.filter(
+        CI_NID=citacion, OPL_CPASO=PASO_DESCARGA,
+        OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+    ).exists():
+        return False
+    if resultado_calidad is None:
+        resultado_calidad = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).first()
+    return bool(
+        resultado_calidad
+        and resultado_calidad.RCO_CESTADO in {
+            RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
+            RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
+        }
+    )
+
+
+def cerrar_citacion_p2_si_corresponde(citacion, *, proceso=None, resultado_calidad=None, fecha=None):
+    """Llamar dentro de la transaccion que termina uno de los dos componentes."""
+    if not puede_cerrar_new_jersey_p2(
+        citacion, proceso=proceso, resultado_calidad=resultado_calidad,
+    ):
+        return False
+    exigir_citacion_camiones_validos(citacion, bloquear=True)
+    if citacion.CI_CESTADO != 'TERMINADO' or citacion.CI_FFECHATERMINO is None or fecha is not None:
+        citacion.CI_CESTADO = 'TERMINADO'
+        citacion.CI_FFECHATERMINO = fecha or timezone.now()
+        citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
+    return True
+
+
 def _registrar_log(citacion, usuario, paso, observacion=''):
     return OPERACION_PLANTA_LOG.objects.create(
         US_NID=usuario, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
@@ -294,8 +345,8 @@ def activar_p2(proceso_id, usuario):
         'CI_NID__SC_NID', 'ONJ_NID'
     ).get(pk=proceso_id, EP_NID_id=EMPRESA_NJ,
           ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2)
-    p2 = CITACION.objects.select_for_update().get(pk=proceso.CI_NID_id)
-    p1 = CITACION.objects.get(pk=p2.CI_NID_REF, EP_NID_id=EMPRESA_NJ)
+    p2 = CITACION.objects.select_for_update().get(pk=proceso.CI_NID_id, CI_BARCHIVADO=False)
+    p1 = CITACION.objects.get(pk=p2.CI_NID_REF, EP_NID_id=EMPRESA_NJ, CI_BARCHIVADO=False)
     if p1.CI_CESTADO != 'TERMINADO' or not OPERACION_PLANTA_LOG.objects.filter(
         CI_NID=p1, OPL_CPASO='Confirmar Salida',
         OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
@@ -321,7 +372,7 @@ def activar_p2(proceso_id, usuario):
 @transaction.atomic
 def registrar_accion_p2(citacion_id, usuario, paso, accion, observacion=''):
     citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(
-        pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True,
+        pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
     )
     proceso = OPERACION_NEW_JERSEY_PROCESO.objects.select_for_update().select_related(
         'ONJ_NID'
@@ -370,12 +421,10 @@ def registrar_accion_p2(citacion_id, usuario, paso, accion, observacion=''):
             EL_FFECHAINICIO=ahora, EL_CACCION='INICIAR',
         )
     elif paso == PASO_DESCARGA:
-        citacion.CI_CESTADO = 'TERMINADO'
-        citacion.CI_FFECHATERMINO = ahora
-        citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
         proceso.ONJP_CESTADO = proceso.Estado.COMPLETADO
         proceso.save(update_fields=['ONJP_CESTADO'])
         operacion = OPERACION_NEW_JERSEY.objects.select_for_update().get(pk=proceso.ONJ_NID_id)
         operacion.ONJ_CESTADO = operacion.Estado.PENDIENTE_PROCESO_3
         operacion.save(update_fields=['ONJ_CESTADO'])
+        cerrar_citacion_p2_si_corresponde(citacion, proceso=proceso, fecha=ahora)
     return {'paso': paso, 'accion': accion, 'siguiente': paso_actual_p2(citacion)}

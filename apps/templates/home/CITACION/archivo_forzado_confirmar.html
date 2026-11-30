@@ -1,0 +1,29 @@
+{% extends "layouts/base.html" %}
+{% block title %}Archivar citación{% endblock %}
+{% block content %}
+<section class="pcoded-main-container"><div class="pcoded-content">
+    <div class="card"><div class="card-body">
+        <h4>Archivar citación #{{ citacion.id }}</h4>
+        <p>Esta acción retirará la citación de la operación y cancelará el movimiento de patio vinculado. Conservará documentos, registros históricos y referencias SAP.</p>
+        <dl class="row">
+            <dt class="col-sm-3">Empresa</dt><dd class="col-sm-9">{{ citacion.EP_NID.EP_CRAZONSOCIAL }}</dd>
+            <dt class="col-sm-3">Estado actual</dt><dd class="col-sm-9">{{ citacion.CI_CESTADO }}</dd>
+            <dt class="col-sm-3">Etapa / paso</dt><dd class="col-sm-9">{{ etapa|default:"Sin etapa" }} / {{ paso|default:"Sin paso" }}</dd>
+            <dt class="col-sm-3">Patente</dt><dd class="col-sm-9">{{ patente|default:"Sin información" }}</dd>
+        </dl>
+        {% if referencias_sap %}<div class="alert alert-warning">La citación tiene referencias SAP persistidas. El archivo no modifica esos documentos.</div>{% endif %}
+        {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+        <form method="post" action="{% url 'archivar_citacion_forzada' citacion.id %}">
+            {% csrf_token %}
+            <div class="form-group"><label for="motivo_archivo">Motivo obligatorio</label>
+                <textarea id="motivo_archivo" name="motivo" class="form-control" rows="3" required maxlength="2000">{{ request.POST.motivo }}</textarea>
+            </div>
+            <div class="form-group"><label for="confirmacion_archivo">Escriba {{ citacion.id }} para confirmar</label>
+                <input id="confirmacion_archivo" name="confirmacion" class="form-control" required autocomplete="off" inputmode="numeric">
+            </div>
+            <button type="submit" class="btn btn-danger">ARCHIVAR CITACIÓN</button>
+            <a href="{% url 'trazabilidad_buscar' %}?q={{ citacion.id }}&_empresa_id={{ citacion.EP_NID_id }}" class="btn btn-secondary">Cancelar</a>
+        </form>
+    </div></div>
+</div></section>
+{% endblock %}

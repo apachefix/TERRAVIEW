@@ -1,5 +1,4 @@
 """StockTransfer final de Empresa 2 Recepcion New Jersey Proceso 3."""
-
 import json
 import re
 from decimal import Decimal, InvalidOperation
@@ -362,7 +361,7 @@ def aplicar_overrides_qa_pesaje_new_jersey_p3(citacion, overrides, usuario):
 @transaction.atomic
 def calcular_y_persistir_peso_real_new_jersey_p3(citacion, usuario):
     citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(
-        pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True,
+        pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
     )
     pesajes = resolver_pesajes_new_jersey_p3(citacion)
     calculo = calcular_peso_real_desde_pesajes(pesajes)
@@ -450,59 +449,15 @@ def _dato_tk(citacion):
 
 
 def destino_vigente_p3(citacion):
-    dato = _dato_tk(citacion)
-    metadata = _json_dict(dato.DO_CVALOR) if dato else {}
-    if metadata.get('tk_p3_final'):
-        return str(metadata['tk_p3_final']).strip()
     try:
-        _, p2, p3 = _relaciones(citacion)
+        _, p2, _ = _relaciones(citacion)
     except ValueError:
         return ''
-    detalle_p3 = getattr(p3.CI_NID, 'detalle_operacional', None)
-    detalle_p2 = getattr(p2.CI_NID, 'detalle_operacional', None)
-    return str(
-        getattr(detalle_p3, 'CDO_CESTANQUE_DESTINO', '')
-        or getattr(detalle_p2, 'CDO_CESTANQUE_DESTINO', '')
-        or p3.ONJ_NID.ONJ_CTK_DESTINO or ''
-    ).strip()
+    return nj_p2.destino_vigente_p2(p2.CI_NID)
 
 
-@transaction.atomic
 def guardar_destino_final_p3(citacion, usuario, tk_destino):
-    citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(
-        pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True,
-    )
-    p1, p2, p3 = _relaciones(citacion)
-    if p3.ONJP_CESTADO != OPERACION_NEW_JERSEY_PROCESO.Estado.EN_PROCESO:
-        raise ValueError('New Jersey P3 no esta en proceso.')
-    if estado_transferencia_new_jersey_p3(citacion)['bloqueada']:
-        raise ValueError('El TK final no puede cambiarse despues de iniciar la transferencia SAP.')
-    tk_destino = str(tk_destino or '').strip().upper()
-    if tk_destino not in nj_p2.estanques_validos_p2():
-        raise ValueError(nj_p2.MENSAJE_TK_INVALIDO_P2)
-    anterior = destino_vigente_p3(citacion)
-    d1, d2 = getattr(p1.CI_NID, 'detalle_operacional', None), getattr(p2.CI_NID, 'detalle_operacional', None)
-    metadata = {
-        'operacion_new_jersey_id': p3.ONJ_NID_id,
-        'citacion_p1_id': p1.CI_NID_id, 'citacion_p2_id': p2.CI_NID_id,
-        'citacion_p3_id': citacion.id,
-        'tk_p1': str(getattr(d1, 'CDO_CESTANQUE_DESTINO', '') or p3.ONJ_NID.ONJ_CTK_DESTINO or '').strip(),
-        'tk_p2_solicitado': str(getattr(d2, 'CDO_CESTANQUE_DESTINO', '') or '').strip(),
-        'tk_p3_anterior': anterior, 'tk_p3_final': tk_destino,
-        'usuario': usuario.username, 'usuario_id': usuario.id,
-        'fecha_hora': timezone.now().isoformat(),
-    }
-    campo = _campo(citacion, usuario, CAMPO_TK_FINAL, 'TK destino final New Jersey P3')
-    DATO_OPERACION.objects.update_or_create(
-        CI_NID=citacion, CAMP_NID=campo,
-        defaults={
-            'US_NID': usuario, 'EP_NID': citacion.EP_NID, 'SC_NID': citacion.SC_NID,
-            'ET_NID': _etapa(citacion), 'DO_CVALOR': json.dumps(metadata, ensure_ascii=False),
-            'DO_FFECHAREGISTRO': timezone.now(),
-        },
-    )
-    return {'tk_destino': tk_destino, 'tk_anterior': anterior,
-            'changed': anterior != tk_destino, 'trazabilidad': metadata}
+    raise ValueError('El TK destino final se confirma en P2 y no puede modificarse en P3.')
 
 
 def estado_transferencia_new_jersey_p3(citacion):
@@ -610,6 +565,7 @@ def build_stock_transfer_new_jersey_p3(citacion):
         'guia': str(citacion.CI_CNUMERODOCUMENTO or '').strip(),
         'contenedor': str(getattr(detalle, 'CDO_CBL_CONTENEDOR', '') or '').strip(),
         'item_code': item, 'batch_number': lote, 'origen': origen, 'destino': destino,
+        'destino_fuente': 'P2.CITACION_DETALLE_OPERACIONAL.CDO_CESTANQUE_DESTINO',
         'tk_p1': str(operacion.ONJ_CTK_DESTINO or '').strip(),
         'tk_p2_solicitado': str(getattr(getattr(p2, 'detalle_operacional', None), 'CDO_CESTANQUE_DESTINO', '') or '').strip(),
     })
@@ -617,7 +573,9 @@ def build_stock_transfer_new_jersey_p3(citacion):
         errors.append('Falta ItemCode heredado de la operacion New Jersey.')
     if not origen:
         errors.append('Debe configurar BODEGA_VIRTUAL_NEW_JERSEY.')
-    if destino not in nj_p2.estanques_validos_p2():
+    if not destino:
+        errors.append('No existe un TK destino confirmado en P2 para esta operación.')
+    elif destino not in nj_p2.estanques_validos_p2():
         errors.append(nj_p2.MENSAJE_TK_INVALIDO_P2)
     if origen and destino and origen == destino:
         errors.append('La bodega virtual y el TK destino deben ser distintos.')
@@ -638,6 +596,8 @@ def build_stock_transfer_new_jersey_p3(citacion):
         errors.append('P1 no tiene un PurchaseDeliveryNotes real confirmado.')
     if not solicitud_status.get('created'):
         errors.append('P2 no tiene una InventoryTransferRequest confirmada.')
+    elif destino and str(solicitud_status.get('destino') or '').strip() != destino:
+        errors.append('El TK destino P2 no coincide con la solicitud SAP confirmada.')
     try:
         peso = _decimal(obtener_peso_real_new_jersey_p3_para_sap(citacion))
         cantidad = peso / Decimal('1000')
@@ -723,13 +683,17 @@ def _actualizar_intento(log, audit, estado, response=None, error='', status_code
 def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
     if not es_new_jersey_p3_sap(citacion):
         return {'success': False, 'message': 'Flujo SAP New Jersey P3 no aplicable.'}
+    preview = build_stock_transfer_new_jersey_p3(citacion)
+    if not preview['ready_for_post']:
+        falta_tk = 'No existe un TK destino confirmado en P2 para esta operación.'
+        mensaje = falta_tk if falta_tk in preview['errors'] else (
+            preview['errors'][0] if preview['errors'] else 'Transferencia SAP New Jersey P3 no valida.'
+        )
+        return {'success': False, 'message': mensaje, 'preview': preview}
     try:
         config = load_config(nj_p3.EMPRESA_NJ, for_write=True)
     except Exception as exc:
         return {'success': False, 'message': f'Configuracion SAP invalida: {exc}'}
-    preview = build_stock_transfer_new_jersey_p3(citacion)
-    if not preview['ready_for_post']:
-        return {'success': False, 'message': 'Transferencia SAP New Jersey P3 no valida.', 'preview': preview}
     source, payload = preview['source_data'], preview['payload']
     audit = {
         'accion': LOG_TRANSFERENCIA, 'estado': 'ENVIANDO',
@@ -741,19 +705,20 @@ def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
         'item_code': source['item_code'], 'batch_number': source['batch_number'],
         'peso_real_kg': source['peso_real_kg'], 'quantity_mt': source['quantity_mt'],
         'origen': source['origen'], 'destino': source['destino'],
+        'destino_fuente': source['destino_fuente'],
         'fecha_sap': source['fecha_sap'], 'usuario': usuario.username,
         'usuario_id': usuario.id, 'payload': payload,
         'fecha_intento': timezone.now().isoformat(),
     }
     with transaction.atomic():
         bloqueada = CITACION.objects.select_for_update().select_related('SC_NID').get(
-            pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True,
+            pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
         )
         estado = estado_transferencia_new_jersey_p3(bloqueada)
         if estado['bloqueada']:
             return {'success': False, 'message': 'Transferencia creada o pendiente de conciliacion.', 'status': estado}
         if destino_vigente_p3(bloqueada) != payload['ToWarehouse']:
-            return {'success': False, 'message': 'El TK final cambio. Previsualice nuevamente.'}
+            return {'success': False, 'message': 'El TK destino P2 cambió. Previsualice nuevamente.'}
         try:
             if _schema_sap() != config.company_db:
                 raise ValueError('CompanyDB de lectura y escritura no coinciden.')
@@ -836,11 +801,10 @@ def contexto_transferencia_new_jersey_p3(citacion):
         'qa_habilitado': bool(getattr(settings, 'QA_PESAJE', False)),
         'preview_habilitado': bool(getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)),
         'formula': FORMULA_PESO_REAL, 'disponible': False, 'resultado_valido': False,
-        'pesajes': [], 'pesajes_por_clave': {}, 'opciones_tk': [],
+        'pesajes': [], 'pesajes_por_clave': {},
     }
     if not contexto['aplicable']:
         return contexto
-    contexto['opciones_tk'] = nj_p2.estanques_validos_p2()
     contexto['tk_destino'] = destino_vigente_p3(citacion)
     try:
         pesajes = resolver_pesajes_new_jersey_p3(citacion)

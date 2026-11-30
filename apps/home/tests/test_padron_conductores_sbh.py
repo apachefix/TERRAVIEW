@@ -70,9 +70,14 @@ class PadronConductoresSbhTests(TestCase):
         self.assertNotIn(self.generico.pk, ids)
 
     def test_sbh_excluye_rut_sin_formato_valido_aun_con_membresia(self):
-        invalido = self._conductor(self.terramar, 'Formato malo', 'rut-sin-validar')
+        invalido = self._conductor(self.terramar, 'Formato malo', '12!34')
         asegurar_membresia_conductor_empresa(conductor=invalido, empresa=self.sbh)
         self.assertNotIn(invalido.pk, self._ids_sbh())
+
+    def test_sbh_incluye_documento_extranjero_valido_con_membresia(self):
+        conductor = self._conductor(self.terramar, 'Documento extranjero', '38.504.699')
+        asegurar_membresia_conductor_empresa(conductor=conductor, empresa=self.sbh)
+        self.assertIn(conductor.pk, self._ids_sbh())
 
     def test_semilla_no_escribe_dry_run_y_es_idempotente(self):
         resultado = sembrar_conductores_sbh_desde_ruts(['10891933-7'], dry_run=True)

@@ -6,7 +6,7 @@ import unicodedata
 from django.conf import settings
 from django.http import JsonResponse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.home.models import RESULTADO_CALIDAD_OPERACION
@@ -18,7 +18,10 @@ from apps.home.services.calidad_integracion_service import (
 
 
 logger = logging.getLogger(__name__)
-CAMPOS_OBLIGATORIOS = ('empresa_id', 'numero_guia', 'estado', 'origen', 'id_evento')
+CAMPOS_OBLIGATORIOS = (
+    'empresa_id', 'numero_guia', 'producto', 'proveedor',
+    'fecha_referencia', 'estado', 'origen', 'id_evento',
+)
 ESTADOS_API = {
     'APROBADO': RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
     'RECHAZADO': RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
@@ -56,11 +59,38 @@ def _validar_payload(data):
         return None, _respuesta_error(400, 'EMPRESA_INVALIDA', 'empresa_id debe ser un entero positivo.')
 
     numero_guia = str(data['numero_guia']).strip()
+    producto = str(data['producto']).strip()
+    proveedor = str(data['proveedor']).strip()
+    item_code = str(data.get('item_code') or '').strip()
     id_evento = str(data['id_evento']).strip()
     if not numero_guia or len(numero_guia) > 128:
         return None, _respuesta_error(400, 'GUIA_INVALIDA', 'numero_guia es invalido.')
     if not id_evento or len(id_evento) > 128:
         return None, _respuesta_error(400, 'ID_EVENTO_INVALIDO', 'id_evento es invalido.')
+    if not producto or len(producto) > 300:
+        return None, _respuesta_error(400, 'PRODUCTO_INVALIDO', 'producto es invalido.')
+    if not proveedor or len(proveedor) > 300:
+        return None, _respuesta_error(400, 'PROVEEDOR_INVALIDO', 'proveedor es invalido.')
+    if len(item_code) > 128:
+        return None, _respuesta_error(400, 'ITEM_CODE_INVALIDO', 'item_code es invalido.')
+
+    citacion_id = None
+    if data.get('citacion_id') not in (None, ''):
+        try:
+            citacion_id = int(data['citacion_id'])
+            if citacion_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return None, _respuesta_error(
+                400, 'CITACION_INVALIDA', 'citacion_id debe ser un entero positivo.'
+            )
+
+    fecha_referencia = parse_date(str(data['fecha_referencia']).strip())
+    if fecha_referencia is None:
+        return None, _respuesta_error(
+            400, 'FECHA_REFERENCIA_INVALIDA',
+            'fecha_referencia debe usar formato YYYY-MM-DD.',
+        )
 
     estado = ESTADOS_API.get(_normalizar_codigo(data['estado']))
     if not estado:
@@ -79,7 +109,12 @@ def _validar_payload(data):
 
     return {
         'empresa_id': empresa_id,
+        'citacion_id': citacion_id,
         'numero_guia': numero_guia,
+        'item_code': item_code,
+        'producto': producto,
+        'proveedor': proveedor,
+        'fecha_referencia': fecha_referencia,
         'estado': estado,
         'origen': origen,
         'observacion': sanitizar_error_tecnico(str(data.get('observacion') or '').strip()),

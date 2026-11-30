@@ -1,5 +1,6 @@
 {% extends "layouts/base.html" %}
 {% load static %}
+{% load permission_filters %}
 
 {% block title %} Operacion Planta {% endblock %}
 
@@ -462,6 +463,10 @@
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 12px 28px rgba(11, 37, 69, 0.12);
     }
 
+    .op-action-bar.op-action-bar-separated {
+        display: block;
+    }
+
     .op-action-stack {
         display: flex;
         flex-direction: column;
@@ -591,6 +596,78 @@
         color: #0b2545;
         font-size: 16px;
         line-height: 1.2;
+    }
+
+    .op-sample-processes {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        width: 100%;
+    }
+
+    .op-sample-process {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+        padding: 18px;
+        border: 1px solid #b9c7d3;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.78);
+    }
+
+    .op-sample-process-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+
+    .op-sample-process-title {
+        margin: 0;
+        color: #0b2545;
+        font-size: 16px;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+    }
+
+    .op-sample-process-status {
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: #eef2f5;
+        color: #52616f;
+        font-size: 12px;
+        font-weight: 800;
+        white-space: nowrap;
+    }
+
+    .op-sample-process-status.is-active {
+        background: #fff3cd;
+        color: #7a5200;
+    }
+
+    .op-sample-process-status.is-done {
+        background: #dff4e7;
+        color: #17683a;
+    }
+
+    .op-vapor-history {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 14px;
+        color: #52616f;
+        font-size: 13px;
+    }
+
+    .op-vapor-history strong {
+        display: block;
+        color: #0b2545;
+    }
+
+    @media (max-width: 991.98px) {
+        .op-sample-processes {
+            grid-template-columns: 1fr;
+        }
     }
 
     .op-lab-panel {
@@ -1770,6 +1847,34 @@
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86), 0 12px 28px rgba(11, 37, 69, 0.10);
     }
 
+    .op-transferencia-sbh-final-card {
+        margin: 12px 0 16px;
+        padding: 16px 18px;
+        border: 1px solid rgba(27, 143, 133, 0.26);
+        border-radius: 8px;
+        background: #f7fcfb;
+        box-shadow: 0 8px 20px rgba(11, 37, 69, 0.08);
+    }
+
+    .op-transferencia-sbh-final-status,
+    .op-transferencia-sbh-final-details {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 20px;
+    }
+
+    .op-transferencia-sbh-final-status {margin-bottom: 10px;}
+    .op-transferencia-sbh-final-details > div {min-width: 0; overflow-wrap: anywhere;}
+    .op-transferencia-sbh-final-details .op-field-summary-label {display: inline; margin-right: 5px;}
+    .op-transferencia-sbh-final-details .op-field-summary-value {display: inline;}
+    .op-transferencia-sbh-conforme-card {display: block;}
+    .op-transferencia-sbh-revision-final .op-exit-grid {grid-template-columns: minmax(0, 1fr);}
+
+    @media (max-width: 575.98px) {
+        .op-transferencia-sbh-final-status,
+        .op-transferencia-sbh-final-details {grid-template-columns: minmax(0, 1fr);}
+    }
+
     .op-exit-grid {
         display: grid;
         grid-template-columns: minmax(280px, 1.2fr) minmax(240px, 0.8fr);
@@ -2507,11 +2612,15 @@
 
 {% block content %}
 <div class="pcoded-main-container">
-    <div class="pcoded-content" data-operacion-solo-lectura="{% if operacion_solo_lectura %}true{% else %}false{% endif %}">
+    <div class="pcoded-content" data-operacion-solo-lectura="{% if operacion_solo_lectura or modo_consulta_operacion %}true{% else %}false{% endif %}">
+        {% include 'home/CITACION/_transferencia_sbh_sap.html' %}
+        {% if modo_consulta_operacion and not operacion_solo_lectura %}
+        <div class="alert alert-info mb-3"><strong>Solo lectura.</strong> Puede consultar las etapas y antecedentes de esta operación, sin ejecutar acciones.</div>
+        {% endif %}
         {% if operacion_solo_lectura %}
         <div class="alert alert-info d-flex justify-content-between align-items-center mb-3">
-            <span><i class="fas fa-history mr-2"></i><strong>Operación terminada.</strong> {% if es_new_jersey_p2 %}Calidad puede continuar pendiente de revisión.{% else %}Historial disponible en modo solo lectura.{% endif %}</span>
-            <a class="btn btn-sm btn-outline-info" href="{% url 'cit_listall_recepciones' %}?contexto=operacion_planta_terminadas&tipo={{ citacion.CI_CTIPO }}&empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}">Volver a operaciones terminadas</a>
+            <span><i class="fas fa-history mr-2"></i>{% if es_new_jersey_p2 and p2_calidad_pendiente %}<strong>Proceso operacional P2 completado. Pendiente decisión de Calidad.</strong>{% else %}<strong>Operación terminada.</strong> {% if calidad_paralela_pendiente %}La decisión de Calidad puede continuar pendiente.{% else %}Historial disponible en modo solo lectura.{% endif %}{% endif %}</span>
+            <a class="btn btn-sm btn-outline-info" href="{% url 'cit_listall_recepciones' %}?contexto={% if es_new_jersey_p2 and p2_calidad_pendiente %}operacion_planta{% else %}operacion_planta_terminadas{% endif %}&tipo={% if es_recepcion_servicio or es_despacho_servicio %}SERVICIO{% else %}{{ citacion.CI_CTIPO }}{% endif %}&empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}">Volver a operaciones {% if es_new_jersey_p2 and p2_calidad_pendiente %}activas{% else %}terminadas{% endif %}</a>
         </div>
         {% endif %}
         <div class="page-header">
@@ -2528,13 +2637,31 @@
                             </div>
                         </div>
                         <div class="operacion-hero-metrics">
+                            {% if request.user|puede_archivar_citacion_forzada:citacion.EP_NID_id %}
+                            <a class="btn btn-outline-light btn-sm" href="{% url 'archivar_citacion_forzada' citacion.pk %}">Archivar citación</a>
+                            {% endif %}
                             <div class="operacion-hero-chip"><span>Citacion</span> #{{ citacion.id }}</div>
                             <div class="operacion-hero-chip"><span>Guia</span> {% if numero_guia_operacion %}#{{ numero_guia_operacion }}{% else %}Sin registrar{% endif %}</div>
                             {% if es_new_jersey_p2 %}<div class="operacion-hero-chip"><span>Contenedor</span> {{ snapshot_recepcion_sbh.Contenedor }}</div>{% else %}<div class="operacion-hero-chip"><span>Patente</span> {{ patente }}</div>{% endif %}
                             <div class="operacion-hero-chip"><span>Tipo</span> {{ citacion.CI_CTIPO }}</div>
                             <div class="operacion-hero-chip"><span>Flujo</span> {{ nombre_flujo }}</div>
+                            {% if es_despacho_servicio and detalle_despacho_servicio %}
+                            <div class="operacion-hero-chip"><span>Servicio</span> {{ detalle_despacho_servicio.get_DSD_CTIPO_SERVICIO_display }}</div>
+                            <div class="operacion-hero-chip"><span>Cliente</span> {{ detalle_despacho_servicio.CLI_NID.SN_CRAZONSOCIAL }}</div>
+                            {% if detalle_despacho_servicio.DSD_CTRANSPORTISTA %}<div class="operacion-hero-chip"><span>Transportista</span> {{ detalle_despacho_servicio.DSD_CTRANSPORTISTA }}</div>{% endif %}
+                            <div class="operacion-hero-chip"><span>Tipo transportista</span> {{ detalle_despacho_servicio.tipo_transportista_visible }}</div>
+                            {% endif %}
                             {% if not es_new_jersey_p2 %}<div class="operacion-hero-chip"><span>Fecha ingreso</span> {{ fecha_ingreso_operacion|default:'Sin fecha' }}</div>{% endif %}
-                            <div class="operacion-hero-chip"><span>Insumo</span> {{ insumo_operacion|default:'Sin insumo' }}</div>
+                            {% if not es_despacho_servicio %}<div class="operacion-hero-chip"><span>Insumo</span> {{ insumo_operacion|default:'Sin insumo' }}</div>{% endif %}
+                            {% if carga_relleno.aplicable %}<div class="operacion-hero-chip"><span>Carga con relleno</span> {{ carga_relleno.valor }}</div>{% elif relleno_planificado.con_relleno %}<div class="operacion-hero-chip"><span>Carga con relleno</span> Sí</div>{% endif %}
+                            {% if relleno_planificado.con_relleno %}
+                            <div class="operacion-hero-chip"><span>N° Maxis principal</span> {{ relleno_planificado.maxis_principal }}</div>
+                            <div class="operacion-hero-chip"><span>Peso 1</span> {{ relleno_planificado.peso_1 }}</div>
+                            <div class="operacion-hero-chip"><span>N° Maxis relleno</span> {{ relleno_planificado.maxis_relleno }}</div>
+                            <div class="operacion-hero-chip"><span>Peso 2</span> {{ relleno_planificado.peso_2 }}</div>
+                            {% if relleno_planificado.contenedor_relleno %}<div class="operacion-hero-chip"><span>Contenedor relleno</span> {{ relleno_planificado.contenedor_relleno }}</div>{% endif %}
+                            {% endif %}
+                            {% if carga_relleno.con_relleno %}<div class="operacion-hero-chip"><span>Fase operacional</span> {{ carga_relleno.fase }}</div>{% endif %}
                         </div>
                     </div>
                     <div class="operacion-hero-status">
@@ -2544,7 +2671,7 @@
                                 <div class="operacion-hero-status-value">{{ paso.nombre_visible|default:paso.nombre }}</div>
                             {% endif %}
                         {% endfor %}
-                        {% if es_new_jersey_p2 and not paso_actual %}<div class="operacion-hero-status-value">P2 completado</div>{% endif %}
+                        {% if es_new_jersey_p2 and not paso_actual %}<div class="operacion-hero-status-value">{% if p2_calidad_pendiente %}P2 completado / Calidad pendiente{% else %}P2 completado{% endif %}</div>{% endif %}
                     </div>
                 </div>
                 <div class="operacion-hero-breadcrumb">
@@ -2598,20 +2725,6 @@
                     {% endif %}
                 </button>
             </form>
-        </div>
-        {% endif %}
-
-        {% if sap_recepcion_preview_enabled %}
-        <div class="card border-info mb-3 operacion-sap-recepcion-preview-card">
-            <div class="card-body d-flex flex-wrap justify-content-between align-items-center">
-                <div class="mr-3 mb-2 mb-md-0">
-                    <h5 class="mb-1"><i class="fas fa-search mr-2 text-info"></i>Validaci&oacute;n Draft SAP de recepci&oacute;n</h5>
-                    <div class="text-muted">Consulta y calcula el payload sin crear ni modificar documentos en SAP.</div>
-                </div>
-                <button type="button" class="btn btn-outline-info btn-preview-sap-recepcion">
-                    <i class="fas fa-file-code mr-1"></i> Previsualizar Borrador SAP
-                </button>
-            </div>
         </div>
         {% endif %}
 
@@ -2713,11 +2826,20 @@
                         {% if documentos_operacion %}
                             <div class="table-responsive">
                                 <table class="table table-sm mb-0">
-                                    <thead><tr><th>Archivo</th><th>Etapa</th><th class="text-right">Acción</th></tr></thead>
+                                    <thead><tr><th>Archivo</th><th>Tipo</th><th>Origen</th><th>Etapa</th><th class="text-right">Acción</th></tr></thead>
                                     <tbody>
                                     {% for documento in documentos_operacion %}
                                         <tr>
-                                            <td>{{ documento.nombre_archivo|default:"Sin archivo" }}</td>
+                                            <td>
+                                                <div>{{ documento.nombre_archivo|default:"Sin archivo" }}</div>
+                                                {% if documento.fecha_carga or documento.usuario %}
+                                                <small class="text-muted">
+                                                    {{ documento.fecha_carga|default:"Sin fecha" }}{% if documento.usuario %} · {{ documento.usuario }}{% endif %}
+                                                </small>
+                                                {% endif %}
+                                            </td>
+                                            <td>{{ documento.tipo|default:documento.label|default:"Documento" }}</td>
+                                            <td>{{ documento.origen_label|default:"Operación planta" }}</td>
                                             <td>{{ documento.etapa|default:"Sin etapa" }}</td>
                                             <td class="text-right">{% if documento.download_url %}<a href="{{ documento.download_url }}" class="btn btn-primary btn-sm"><i class="fas fa-download"></i> Descargar</a>{% else %}<span class="badge badge-secondary">No disponible</span>{% endif %}</td>
                                         </tr>
@@ -2787,12 +2909,15 @@
                                     {% endif %}
 
                                     {% if es_new_jersey_p2 and not paso_actual and paso.orden == 3 %}
-                                    <div class="alert alert-success">P2 completado. La operación padre está pendiente de Proceso 3.</div>
+                                    <div class="alert alert-success">P2 operacional completado. {% if p2_calidad_pendiente %}La decisión de Calidad sigue pendiente. {% endif %}La operación padre está pendiente de Proceso 3.</div>
                                     {% endif %}
                                     {% if paso.no_ejecutado_inspeccion %}
                                     <div class="alert alert-warning">No ejecutado: camión rechazado en la inspección previa. Continúa directamente a Confirmar salida.</div>
                                     {% else %}
                                     {% if paso.requiere_ticket_pesaje %}
+                                    {% if paso.tipo_ticket_pesaje == 'ENT' %}
+                                    {% include 'home/CITACION/_operacion_planta_pesaje_entrada.html' %}
+                                    {% endif %}
                                     <div class="operacion-ticket-pesaje {% if paso.tipo_ticket_pesaje == 'SAL' %}is-sal{% else %}is-ent{% endif %}"
                                          data-paso="{{ paso.nombre }}"
                                          data-tipo-ticket="{{ paso.tipo_ticket_pesaje }}"
@@ -2842,7 +2967,7 @@
                                                         {{ paso.ticket_pesaje.nombre_archivo_pdf|default:'Sin PDF congelado' }}
                                                     </div>
                                                 </div>
-                                                <a class="btn btn-outline-secondary btn-sm btn-descargar-ticket-pesaje {% if not paso.ticket_pesaje %}d-none{% endif %}"
+                                                <a class="btn btn-outline-secondary btn-sm btn-descargar-ticket-pesaje {% if not paso.ticket_pesaje.download_url %}d-none{% endif %}"
                                                    href="{{ paso.ticket_pesaje.download_url|default:'#' }}"
                                                    target="_blank"
                                                    rel="noopener">
@@ -2855,13 +2980,25 @@
                                         <div class="operacion-ticket-mop border rounded p-3 mt-3"
                                              data-mop-ok="{% if paso.ticket_mop.ok %}true{% else %}false{% endif %}">
                                             <div class="d-flex justify-content-between align-items-center mb-2">
-                                                <strong>Ticket MOP / Ejes</strong>
+                                                <strong>Ticket MOP / Pesaje por Ejes</strong>
                                                 <span class="badge operacion-ticket-mop-estado {% if paso.ticket_mop.ok %}badge-success{% else %}badge-warning{% endif %}">
                                                     {% if paso.ticket_mop.ok %}DISPONIBLE{% else %}PENDIENTE{% endif %}
                                                 </span>
                                             </div>
-                                            <div class="operacion-ticket-mop-nombre text-muted mb-2">
-                                                {{ paso.ticket_mop.nombre|default:'El Ticket MOP / Ejes todavía no está disponible.' }}
+                                            <div class="text-muted mb-2">
+                                                Archivo: <span class="operacion-ticket-mop-nombre">{{ paso.ticket_mop.nombre|default:'-' }}</span><br>
+                                                Tipo: <span class="operacion-ticket-mop-tipo">{{ paso.ticket_mop.tipo|default:'-' }}</span><br>
+                                                Diferencia: <span class="operacion-ticket-mop-diferencia">{% if paso.ticket_mop.ok %}{{ paso.ticket_mop.diferencia_minutos }} minutos respecto al COM_SAL{% else %}-{% endif %}</span><br>
+                                                Estado: <span class="operacion-ticket-mop-estado-detalle">{% if paso.ticket_mop.ok %}Asociado{% else %}Pendiente{% endif %}</span>
+                                            </div>
+                                            <div class="alert {% if paso.ticket_mop.ok %}alert-success{% else %}alert-warning{% endif %} py-2 operacion-ticket-mop-mensaje">
+                                                {% if paso.ticket_mop.ok %}
+                                                    Ticket MOP / Pesaje por Ejes asociado correctamente.
+                                                {% elif paso.ticket_pesaje %}
+                                                    Pendiente: debe obtener el Ticket MOP / Pesaje por Ejes.
+                                                {% else %}
+                                                    Pendiente: primero debe obtener el Ticket de Pesaje de Salida.
+                                                {% endif %}
                                             </div>
                                             <a class="btn btn-outline-secondary btn-sm btn-descargar-ticket-mop {% if not paso.ticket_mop.ok %}d-none{% endif %}"
                                                href="{{ paso.ticket_mop.download_url|default:'#' }}"
@@ -2871,40 +3008,70 @@
                                             </a>
                                             {% if paso.activo and paso.puede_editar %}
                                             <button type="button"
-                                                    class="btn btn-outline-primary btn-sm btn-obtener-ticket-pesaje btn-reintentar-ticket-mop {% if not paso.ticket_pesaje or paso.ticket_mop.ok %}d-none{% endif %}"
-                                                    data-paso="{{ paso.nombre }}"
-                                                    data-tipo-ticket="{{ paso.tipo_ticket_pesaje }}">
-                                                <i class="fas fa-sync-alt"></i> Reintentar Ticket MOP
+                                                    class="btn btn-outline-primary btn-sm btn-obtener-ticket-mop {% if paso.ticket_mop.ok %}d-none{% endif %}"
+                                                    data-citacion-id="{{ citacion.id }}"
+                                                    data-empresa-id="{{ empresa_activa_id }}"
+                                                    {% if not paso.puede_obtener_ticket_pesaje %}disabled{% endif %}>
+                                                <i class="fas fa-file-pdf"></i> Obtener Ticket MOP / Ejes
                                             </button>
                                             {% endif %}
                                         </div>
                                         {% endif %}
 
                                         <div class="operacion-ticket-actions">
-                                            {% if paso.ticket_pesaje %}
-                                                <div class="operacion-ticket-frozen-pill">
-                                                    <i class="fas fa-check-circle"></i>
-                                                    Ticket ya congelado
+                                            {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.historico_bloqueado %}
+                                            <div class="alert alert-warning mb-2 ticket-entrada-warning">Ticket conservado solo como antecedente: está fuera de la ventana operacional de 8 horas y debe reemplazarse antes de finalizar.</div>
+                                            {% endif %}
+                                            {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.archivo_no_disponible %}
+                                            <div class="alert alert-warning mb-2 ticket-entrada-warning">El PDF del ticket asociado no está disponible. Reemplácelo antes de finalizar.</div>
+                                            {% endif %}
+                                            {% if paso.ticket_pesaje or paso.tipo_ticket_pesaje == 'ENT' %}
+                                                <div class="operacion-ticket-frozen-pill {% if not paso.ticket_pesaje %}d-none{% endif %}">
+                                                    <i class="fas {% if paso.ticket_pesaje.archivo_no_disponible %}fa-exclamation-triangle{% else %}fa-check-circle{% endif %}"></i>
+                                                    {% if paso.ticket_pesaje.archivo_no_disponible %}Registro de ticket existente{% else %}Ticket ya congelado{% endif %}
                                                 </div>
-                                            {% else %}
+                                            {% endif %}
+                                            {% if not paso.ticket_pesaje or paso.tipo_ticket_pesaje == 'ENT' or paso.tipo_ticket_pesaje == 'SAL' and paso.activo and paso.puede_editar %}
                                                 <button type="button"
-                                                        class="op-glass-button {% if paso.tipo_ticket_pesaje == 'SAL' %}is-success{% else %}is-secondary{% endif %} btn-obtener-ticket-pesaje"
+                                                        class="op-glass-button {% if paso.tipo_ticket_pesaje == 'SAL' %}is-success{% else %}is-secondary{% endif %} btn-obtener-ticket-pesaje {% if paso.ticket_pesaje %}d-none{% endif %}"
                                                         data-paso="{{ paso.nombre }}"
                                                         data-tipo-ticket="{{ paso.tipo_ticket_pesaje }}"
                                                         {% if not paso.puede_obtener_ticket_pesaje %}disabled{% endif %}>
                                                     <i class="op-glass-icon fas fa-file-pdf"></i>
-                                                    {% if paso.tipo_ticket_pesaje == 'SAL' %}
-                                                        Obtener ticket de salida
-                                                    {% else %}
-                                                        Obtener ticket de entrada
-                                                    {% endif %}
+                                                    Buscar / actualizar ticket
                                                 </button>
+                                            {% endif %}
+                                            {% if paso.tipo_ticket_pesaje == 'ENT' and paso.activo and paso.puede_editar %}
+                                                <button type="button"
+                                                        class="btn btn-outline-danger btn-sm btn-reemplazar-ticket-entrada {% if not paso.ticket_pesaje %}d-none{% endif %}"
+                                                        data-dato-id="{{ paso.ticket_pesaje.dato_id|default:'' }}"
+                                                        data-citacion-id="{{ citacion.id }}"
+                                                        data-empresa-id="{{ empresa_activa_id }}"
+                                                        data-paso="{{ paso.nombre }}">Reemplazar ticket</button>
+                                                <button type="button"
+                                                        class="btn btn-outline-danger btn-sm btn-eliminar-ticket-entrada {% if not paso.ticket_pesaje %}d-none{% endif %}"
+                                                        data-dato-id="{{ paso.ticket_pesaje.dato_id|default:'' }}"
+                                                        data-citacion-id="{{ citacion.id }}"
+                                                        data-empresa-id="{{ empresa_activa_id }}">Eliminar ticket</button>
+                                            {% endif %}
+                                            {% if paso.tipo_ticket_pesaje == 'SAL' and paso.activo and paso.puede_editar %}
+                                                <button type="button"
+                                                        class="btn btn-outline-danger btn-sm btn-reemplazar-ticket-salida {% if not paso.ticket_pesaje %}d-none{% endif %}"
+                                                        data-dato-id="{{ paso.ticket_pesaje.dato_id|default:'' }}"
+                                                        data-citacion-id="{{ citacion.id }}"
+                                                        data-empresa-id="{{ empresa_activa_id }}">Reemplazar ticket de salida</button>
+                                                <button type="button"
+                                                        class="btn btn-outline-danger btn-sm btn-eliminar-ticket-salida {% if not paso.ticket_pesaje %}d-none{% endif %}"
+                                                        data-dato-id="{{ paso.ticket_pesaje.dato_id|default:'' }}"
+                                                        data-citacion-id="{{ citacion.id }}"
+                                                        data-empresa-id="{{ empresa_activa_id }}">Eliminar ticket</button>
                                             {% endif %}
                                             {% if paso.activo and paso.puede_editar %}
                                                 <button type="submit"
                                                         class="op-glass-button {% if paso.tipo_ticket_pesaje == 'SAL' %}is-success{% else %}is-secondary{% endif %} btn-finalizar-ticket-pesaje finalizar-pesaje-btn"
                                                         data-paso="{{ paso.nombre }}"
-                                                        aria-disabled="false"
+                                                        aria-disabled="{% if paso.bloqueo_finalizar_ticket_pesaje %}true{% else %}false{% endif %}"
+                                                        {% if paso.bloqueo_finalizar_ticket_pesaje %}disabled{% endif %}
                                                         style="pointer-events:auto !important; cursor:pointer !important; position:relative; z-index:9999 !important;">
                                                     <i class="op-glass-icon fas fa-check-circle"></i>
                                                     {% if paso.tipo_ticket_pesaje == 'SAL' %}
@@ -2917,7 +3084,9 @@
                                         </div>
 
                                         <div class="operacion-ticket-info {% if paso.ticket_pesaje %}is-frozen{% endif %}">
-                                            {% if paso.ticket_pesaje %}
+                                            {% if paso.ticket_pesaje.archivo_no_disponible %}
+                                                <i class="fas fa-exclamation-triangle"></i> Registro de ticket existente, PDF no disponible.
+                                            {% elif paso.ticket_pesaje %}
                                                 <i class="fas fa-check-circle"></i> Ticket de pesaje congelado correctamente.
                                             {% else %}
                                                 <i class="fas fa-hourglass-half"></i>
@@ -2927,6 +3096,10 @@
                                             {% endif %}
                                         </div>
                                     </div>
+                                    {% endif %}
+
+                                    {% if paso.requiere_movimiento_sidelifter %}
+                                    {% include 'home/CITACION/_operacion_planta_movimiento_sidelifter.html' %}
                                     {% endif %}
 
                                     {% if paso.requiere_descarga_contenedor_new_jersey %}
@@ -3002,10 +3175,88 @@
                                     {% endif %}
 
                                     {% if paso.requiere_accion_toma_muestra %}
-                                    <div class="op-action-bar operacion-toma-muestra-box"
+                                    <div class="op-action-bar operacion-toma-muestra-box{% if paso.permite_vapor %} op-action-bar-separated{% endif %}"
                                          data-paso="{{ paso.nombre }}"
                                          data-accion-registrada="{% if paso.accion_toma_muestra.registrada %}true{% else %}false{% endif %}"
+                                         data-vapor-permitido="{% if paso.permite_vapor %}true{% else %}false{% endif %}"
                                          data-vapor-activo="{% if paso.tiempo_vapor.en_proceso %}true{% else %}false{% endif %}">
+                                        {% if paso.permite_vapor %}
+                                        <div class="op-sample-processes">
+                                            <section class="op-sample-process operacion-vapor-box">
+                                                <div class="op-sample-process-header">
+                                                    <h4 class="op-sample-process-title"><i class="fas fa-fire mr-1"></i> PROCESO VAPOR</h4>
+                                                    <span class="op-sample-process-status {% if paso.tiempo_vapor.finalizada %}is-done{% elif paso.tiempo_vapor.en_proceso %}is-active{% endif %}">
+                                                        {% if paso.tiempo_vapor.finalizada %}Completado{% elif paso.tiempo_vapor.en_proceso %}En proceso{% else %}No seleccionado{% endif %}
+                                                    </span>
+                                                </div>
+
+                                                {% if not paso.tiempo_vapor.iniciada %}
+                                                    <div class="op-dashboard-muted">Proceso opcional. Puede enviarlo a Vapor o registrar directamente la toma de muestra.</div>
+                                                    {% if paso.activo and paso.puede_editar %}
+                                                    <button type="button" class="op-glass-button is-primary btn-enviar-vapor" data-paso="{{ paso.nombre }}">
+                                                        <i class="op-glass-icon fas fa-fire"></i>
+                                                        Enviar a vapor
+                                                    </button>
+                                                    {% endif %}
+                                                {% elif paso.tiempo_vapor.en_proceso %}
+                                                    <div class="op-cycle-runtime op-vapor-runtime">
+                                                        {% include 'home/CITACION/_process_hourglass.html' with finalizada=False only %}
+                                                        <div>
+                                                            <div class="op-dashboard-card-title">Vapor en proceso</div>
+                                                            <div class="op-dashboard-muted">Tiempo en vapor</div>
+                                                            <div class="op-wait-clock-time op-vapor-live-time" data-vapor-start="{{ paso.tiempo_vapor.inicio_vapor }}">
+                                                                {{ paso.tiempo_vapor.duracion_legible|default:'00:00:00' }}
+                                                            </div>
+                                                            <div class="op-dashboard-muted">Inicio: {{ paso.tiempo_vapor.inicio_vapor_legible }} | Inicio por: {{ paso.tiempo_vapor.usuario_inicio }}</div>
+                                                        </div>
+                                                    </div>
+                                                    {% if paso.activo and paso.puede_editar %}
+                                                    <label class="op-dashboard-muted mb-0" for="observacion-vapor-{{ forloop.counter }}">Observacion de Vapor (opcional)</label>
+                                                    <textarea id="observacion-vapor-{{ forloop.counter }}" class="form-control operacion-vapor-observacion" rows="2" maxlength="500"></textarea>
+                                                    <button type="button" class="op-glass-button is-success btn-finalizar-vapor" data-paso="{{ paso.nombre }}">
+                                                        <i class="op-glass-icon fas fa-check"></i>
+                                                        Finalizar vapor
+                                                    </button>
+                                                    {% endif %}
+                                                {% else %}
+                                                    <div class="op-vapor-history">
+                                                        <div><span>Inicio</span><strong>{{ paso.tiempo_vapor.inicio_vapor_legible|default:'Sin registrar' }}</strong></div>
+                                                        <div><span>Fin</span><strong>{{ paso.tiempo_vapor.fin_vapor_legible|default:'Sin registrar' }}</strong></div>
+                                                        <div><span>Duracion</span><strong>{{ paso.tiempo_vapor.duracion_legible|default:'Sin registrar' }}</strong></div>
+                                                        <div><span>Inicio por</span><strong>{{ paso.tiempo_vapor.usuario_inicio|default:'Sin registrar' }}</strong></div>
+                                                        <div><span>Finalizo</span><strong>{{ paso.tiempo_vapor.usuario_fin|default:'Sin registrar' }}</strong></div>
+                                                        {% if paso.tiempo_vapor.observacion %}<div><span>Observacion</span><strong>{{ paso.tiempo_vapor.observacion }}</strong></div>{% endif %}
+                                                    </div>
+                                                {% endif %}
+                                            </section>
+
+                                            <section class="op-sample-process operacion-muestra-box">
+                                                <div class="op-sample-process-header">
+                                                    <h4 class="op-sample-process-title"><i class="fas fa-flask mr-1"></i> PROCESO TOMA DE MUESTRA</h4>
+                                                    <span class="op-sample-process-status {% if paso.muestra_completada %}is-done{% elif paso.activo %}is-active{% endif %}">
+                                                        {% if paso.muestra_completada %}Completada{% else %}Pendiente{% endif %}
+                                                    </span>
+                                                </div>
+                                                {% if paso.muestra_completada %}
+                                                    <div class="op-action-state"><strong>Muestra completada</strong>La etapa fue cerrada mediante su registro operacional.</div>
+                                                {% else %}
+                                                    <div class="op-action-state">
+                                                        <strong>Muestra pendiente</strong>
+                                                        {% if paso.tiempo_vapor.en_proceso %}Disponible cuando finalice Vapor.{% else %}Puede registrarla directamente; Vapor no es obligatorio.{% endif %}
+                                                    </div>
+                                                    {% if paso.activo and paso.puede_editar %}
+                                                    <button type="button"
+                                                            class="op-glass-button btn-finalizar-toma-muestra {% if paso.tiempo_vapor.en_proceso %}is-disabled{% else %}is-success{% endif %}"
+                                                            data-paso="{{ paso.nombre }}"
+                                                            {% if paso.tiempo_vapor.en_proceso %}disabled{% endif %}>
+                                                        <i class="op-glass-icon fas fa-check-circle"></i>
+                                                        Registrar toma de muestra
+                                                    </button>
+                                                    {% endif %}
+                                                {% endif %}
+                                            </section>
+                                        </div>
+                                        {% else %}
                                         <div class="op-action-stack">
                                             <button type="button"
                                                     class="op-glass-button btn-accion-toma-muestra {% if paso.accion_toma_muestra.registrada %}is-success{% elif paso.accion_toma_muestra.tipo == 'analisis' %}is-secondary{% else %}is-primary{% endif %}"
@@ -3089,40 +3340,64 @@
                                                 </div>
                                             {% endif %}
                                         {% endif %}
+                                        {% endif %}
                                     </div>
                                     {% endif %}
 
                                     {% if paso.requiere_resultado_calidad %}
-                                    <div class="op-lab-panel operacion-calidad-box" data-paso="{{ paso.nombre }}">
-                                        {% if paso.es_new_jersey_p2 and paso.puede_editar and paso.resultado_calidad.estado == 'PENDIENTE' %}
-                                        <form class="nj-p2-accion mb-3" method="post" action="{% url 'operacion_planta_accion_new_jersey_p2' citacion.id %}">{% csrf_token %}
-                                            <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
-                                            <input type="hidden" name="paso" value="Calidad">
-                                            {% if not paso.validacion_calidad.registrada %}
-                                            <button class="btn btn-outline-primary" type="submit" name="accion" value="validar">Validar insumo y guía</button>
-                                            {% else %}
-                                            <div class="alert alert-info">Insumo y guía validados por {{ paso.validacion_calidad.usuario }}.</div>
-                                            <label for="nj-p2-observacion-calidad">Observación de Calidad</label>
-                                            <textarea id="nj-p2-observacion-calidad" class="form-control mb-2" name="observacion" rows="2"></textarea>
-                                            <button class="btn btn-outline-danger" type="submit" name="accion" value="rechazar">Rechazar</button>
-                                            <button class="btn btn-success" type="submit" name="accion" value="aprobar">Aprobar Calidad</button>
-                                            {% endif %}
-                                        </form>
-                                        {% endif %}
+                                    <div class="op-lab-panel operacion-calidad-box{% if paso.es_calidad_manual %} calidad-manual{% endif %}{% if paso.es_calidad_manual_sbh %} calidad-manual-sbh{% endif %}" data-paso="{{ paso.nombre }}">
                                         <div class="op-quality-overview">
                                             <div class="op-lab-title"><i class="fas fa-flask"></i> {% if es_new_jersey_p2 %}Calidad{% else %}Analisis y Calidad{% endif %}</div>
-                                            <div class="op-lab-subtitle">{% if paso.calidad_paralela %}Proceso paralelo al avance operacional del camion{% else %}Proceso interno automatico de TERRAVIEW{% endif %}</div>
+                                            <div class="op-lab-subtitle">Responsable: CALIDAD{% if paso.calidad_paralela %} &middot; Proceso paralelo al avance operacional del cami&oacute;n{% endif %}</div>
                                             <div class="op-result-dashboard-grid mt-3">
                                                 <div class="op-dashboard-card"><div class="op-dashboard-card-title">Citacion</div><strong>#{{ citacion.id }}</strong></div>
                                                 <div class="op-dashboard-card"><div class="op-dashboard-card-title">Numero de guia</div><strong>{{ numero_guia_operacion|default:'Sin registrar' }}</strong></div>
-                                                {% if not es_new_jersey_p2 %}<div class="op-dashboard-card"><div class="op-dashboard-card-title">Patente</div><strong>{{ patente|default:'Sin registrar' }}</strong></div>{% endif %}
+                                                <div class="op-dashboard-card"><div class="op-dashboard-card-title">Patente</div><strong>{{ patente|default:'Sin información' }}</strong></div>
                                                 <div class="op-dashboard-card"><div class="op-dashboard-card-title">Insumo</div><strong>{{ insumo_operacion|default:'Sin insumo' }}</strong></div>
                                             </div>
+                                            {% if datos_para_calidad %}
+                                            <div class="card border-light mt-3 datos-para-calidad">
+                                                <div class="card-body py-3">
+                                                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-2">
+                                                        <strong>DATOS PARA CALIDAD</strong>
+                                                        <button type="button" class="btn btn-outline-primary btn-sm btn-copiar-datos-calidad">Copiar todos</button>
+                                                    </div>
+                                                    <div class="row">
+                                                        <div class="col-md-6 mb-2"><small>Nombre de insumo</small><div><span data-calidad-campo="insumo" data-copy-value="{{ datos_para_calidad.insumo|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.insumo|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="insumo">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>N&deg; gu&iacute;a</small><div><span data-calidad-campo="guia" data-copy-value="{{ datos_para_calidad.guia|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.guia|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="guia">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>Estanque destino</small><div><span data-calidad-campo="estanque" data-copy-value="{{ datos_para_calidad.estanque|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.estanque|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="estanque">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>Cliente</small><div><span data-calidad-campo="cliente" data-copy-value="{{ datos_para_calidad.cliente|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.cliente|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="cliente">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>SUI</small><div><span data-calidad-campo="sui" data-copy-value="{{ datos_para_calidad.sui|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.sui|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="sui">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>Proveedor</small><div><span data-calidad-campo="proveedor" data-copy-value="{{ datos_para_calidad.proveedor|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.proveedor|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="proveedor">Copiar</button></div></div>
+                                                        <div class="col-md-6 mb-2"><small>BL</small><div><span data-calidad-campo="bl" data-copy-value="{{ datos_para_calidad.bl|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.bl|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="bl">Copiar</button></div></div>
+                                                        {% if es_new_jersey_p2 %}<div class="col-md-6 mb-2"><small>Contenedor</small><div><span data-calidad-campo="contenedor" data-copy-value="{{ datos_para_calidad.contenedor|default:'Sin informaci&oacute;n' }}">{{ datos_para_calidad.contenedor|default:'Sin informaci&oacute;n' }}</span> <button type="button" class="btn btn-link btn-sm btn-copiar-campo-calidad" data-campo="contenedor">Copiar</button></div></div>{% endif %}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            {% endif %}
+                                            {% if paso.es_calidad_manual_sbh and sap_recepcion_preview_enabled %}
+                                            {% if paso.activo and paso.puede_editar %}
+                                            <div class="mt-3 operacion-sap-recepcion-preview-card">
+                                                <button type="button" class="btn btn-outline-info btn-preview-sap-recepcion">Previsualizar Borrador SAP</button>
+                                                <small class="d-block text-muted mt-1">Solo lectura. No crea ni modifica el Draft.</small>
+                                            </div>
+                                            {% endif %}
+                                            {% endif %}
+                                            {% if paso.puede_decidir_calidad %}
+                                            <div class="mt-3">
+                                                <label for="calidad-manual-observacion-{{ paso.orden }}">Observaci&oacute;n (obligatoria al rechazar)</label>
+                                                <textarea id="calidad-manual-observacion-{{ paso.orden }}" class="form-control calidad-manual-observacion" rows="2"></textarea>
+                                                <div class="d-flex flex-wrap mt-2">
+                                                    <button type="button" class="btn btn-success mr-2 btn-resultado-calidad" data-resultado="APROBADO">APROBAR</button>
+                                                    <button type="button" class="btn btn-danger btn-resultado-calidad" data-resultado="RECHAZADO">RECHAZAR</button>
+                                                </div>
+                                            </div>
+                                            {% endif %}
                                             <div class="op-action-state mt-3">
-                                                <strong>{{ paso.resultado_calidad.mensaje }}</strong>
+                                                <strong>{% if paso.es_calidad_manual and paso.resultado_calidad.estado == 'PENDIENTE' or paso.es_calidad_manual and paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' %}Pendiente de decisi&oacute;n manual de CALIDAD{% else %}{{ paso.resultado_calidad.mensaje }}{% endif %}</strong>
                                                 Estado: {{ paso.resultado_calidad.estado }} | Origen: {{ paso.resultado_calidad.origen }}
                                             </div>
-                                            {% if paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' and paso.puede_editar %}
+                                            {% if paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' and paso.puede_editar and not paso.es_calidad_manual %}
                                                 <div class='card border-warning mt-3 operacion-revision-calidad-manual'>
                                                     <div class='card-body'>
                                                         <h6 class='card-title'><i class='fas fa-clipboard-check mr-2'></i>Revisi&oacute;n manual de Calidad</h6>
@@ -3147,7 +3422,7 @@
                                                     </div>
                                                 </div>
                                             {% endif %}
-                                            {% if paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' %}
+                                            {% if paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' and not paso.es_calidad_manual %}
                                                 <div class='alert alert-warning mt-3 mb-0'>
                                                     <i class='fas fa-user-check mr-2'></i>
                                                     Resultado rechazado por an&aacute;lisis autom&aacute;tico. Pendiente de revisi&oacute;n manual de Calidad.
@@ -3157,7 +3432,7 @@
                                             {% elif paso.resultado_calidad.estado == 'APRUEBA_CLIENTE' %}
                                                 <div class="alert alert-warning mt-3 mb-0"><i class="fas fa-user-clock mr-2"></i>En espera de aprobaci&oacute;n del cliente</div>
                                             {% elif paso.resultado_calidad.estado == 'APROBADO' %}
-                                                <div class="alert alert-success mt-3 mb-0"><i class="fas fa-check-circle mr-2"></i>{% if paso.calidad_paralela %}Calidad completada; el avance operacional permanece independiente{% else %}Etapa cerrada autom&aacute;ticamente y avance a Resultado Calidad{% endif %}</div>
+                                                <div class="alert alert-success mt-3 mb-0"><i class="fas fa-check-circle mr-2"></i>{% if paso.calidad_paralela %}Calidad aprobada; el avance operacional permanece independiente{% else %}Calidad aprobada correctamente{% endif %}</div>
                                             {% endif %}
                                         </div>
                                         <div class="op-lab-result-card op-quality-clock-panel">
@@ -3367,7 +3642,15 @@
                                                 </div>
                                                 <div>
                                                     <label>Estanque destino</label>
-                                                    {% if paso.preparacion_descarga.usuario %}
+                                                    {% if paso.preparacion_descarga.estanque_solo_lectura %}
+                                                        <input type="text"
+                                                               class="form-control prep-estanque-destino"
+                                                               value="{{ paso.preparacion_descarga.estanque_destino|default:'' }}"
+                                                               placeholder="Sin estanque confirmado"
+                                                               data-estanque-confirmado="true"
+                                                               readonly
+                                                               aria-readonly="true">
+                                                    {% elif paso.preparacion_descarga.usuario %}
                                                         <div class="op-field-summary-card">
                                                             <div class="op-field-summary-label">Estanque destino</div>
                                                             <div class="op-field-summary-value {% if not paso.preparacion_descarga.estanque_destino %}is-muted{% endif %}">
@@ -3790,7 +4073,11 @@
                                                 <option value="{{ tk }}" {% if tk == new_jersey_p2_sap_destino %}selected{% endif %}>{{ tk }}</option>
                                                 {% endfor %}
                                             </select>
+                                            {% if new_jersey_p2_sap_destino_valido %}
                                             <small class="form-text text-muted">Destino heredado desde P1. Puede modificarlo antes de crear la solicitud SAP.</small>
+                                            {% else %}
+                                            <small class="form-text text-warning">El destino heredado de P1 ({{ new_jersey_p2_tk_heredado|default:'Sin información' }}) no es un estanque SAP P2. Seleccione y guarde un TK antes de crear la solicitud.</small>
+                                            {% endif %}
                                             {% if new_jersey_p2_tk_heredado != new_jersey_p2_sap_destino %}
                                             <small class="form-text text-muted">TK heredado de P1: {{ new_jersey_p2_tk_heredado }}</small>
                                             {% endif %}
@@ -3800,7 +4087,7 @@
                                                 <h5 class="mb-2">SOLICITUD SAP</h5>
                                                 <div><strong>Estado:</strong> {% if solicitud_sap_new_jersey_p2.created %}Creada{% else %}No creada{% endif %}</div>
                                                 <div><strong>Origen SAP:</strong> {{ solicitud_sap_new_jersey_p2.origen|default:new_jersey_p2_sap_origen }}</div>
-                                                <div><strong>Destino solicitado:</strong> {{ solicitud_sap_new_jersey_p2.destino|default:new_jersey_p2_sap_destino }}</div>
+                                                <div><strong>Destino solicitado:</strong> {% if solicitud_sap_new_jersey_p2.created %}{{ solicitud_sap_new_jersey_p2.destino }}{% elif new_jersey_p2_sap_destino_valido %}{{ new_jersey_p2_sap_destino }}{% else %}Pendiente de seleccionar estanque SAP{% endif %}</div>
                                                 {% if solicitud_sap_new_jersey_p2.created %}
                                                     <div><strong>DocEntry:</strong> {{ solicitud_sap_new_jersey_p2.docentry }}</div>
                                                     <div><strong>DocNum:</strong> {{ solicitud_sap_new_jersey_p2.docnum|default:'Sin informar' }}</div>
@@ -3812,11 +4099,9 @@
                                                     <div class="alert alert-info mt-2 mb-2">Debe crear la solicitud de traslado SAP antes de iniciar la descarga.</div>
                                                     {% if paso.activo and paso.puede_editar %}
                                                     <div class="op-discharge-actions">
-                                                        {% if sap_preview_new_jersey_p2_enabled %}
                                                         <button type="button" class="op-glass-button is-secondary btn-preview-solicitud-sap-new-jersey-p2">
                                                             <i class="op-glass-icon fas fa-file-code"></i> PREVISUALIZAR SOLICITUD SAP
                                                         </button>
-                                                        {% endif %}
                                                         <button type="button" class="op-glass-button is-success btn-crear-solicitud-sap-new-jersey-p2">
                                                             <i class="op-glass-icon fas fa-paper-plane"></i> CREAR SOLICITUD DE TRASLADO SAP
                                                         </button>
@@ -4424,8 +4709,10 @@
                                             <div class="alert alert-light border mt-3 mb-0">{{ paso.solo_lectura_msg|default:'Pendiente de Pesaje Salida' }}</div>
                                         {% endif %}
                                     </div>                                    {% elif paso.requiere_autorizar_salida %}
-                                    <div class="op-exit-panel operacion-autorizar-salida-box"
+                                    <div class="{% if transferencia_sbh_v2 %}op-transferencia-sbh-autorizar-content{% else %}op-exit-panel operacion-autorizar-salida-box{% endif %}"
                                          data-paso="{{ paso.nombre }}"
+                                         data-transferencia-sbh-v2="{% if transferencia_sbh_v2 %}true{% else %}false{% endif %}"
+                                         data-prosesa-piso1="{% if paso.requiere_autorizar_salida_prosesa_piso_1 %}true{% else %}false{% endif %}"
                                          data-registrada="{% if paso.autorizar_salida.registrada %}true{% else %}false{% endif %}"
                                          data-sap-updated="{% if paso.sap_update_despacho.updated %}true{% else %}false{% endif %}"
                                          data-sap-error="{% if paso.sap_update_despacho.is_error %}true{% else %}false{% endif %}"
@@ -4448,6 +4735,34 @@
                                                 <i class="fas {% if paso.autorizar_salida.registrada %}fa-check-circle{% elif paso.activo %}fa-clipboard-list{% else %}fa-circle{% endif %}"></i>
                                                 {% if paso.autorizar_salida.registrada %}Salida autorizada{% elif paso.activo %}Pendiente de autorizacion{% else %}Pendiente{% endif %}
                                             </span>
+                                        </div>
+                                        {% endif %}
+
+                                        {% if transferencia_sbh_v2 %}
+                                            {% include 'home/CITACION/_transferencia_sbh_final.html' %}
+                                        {% endif %}
+
+                                        {% if paso.requiere_autorizar_salida_prosesa_piso_1 %}
+                                        <div class="op-lab-panel mt-3">
+                                            <div class="op-lab-title"><i class="fas fa-file-pdf mr-1"></i> Ticket de Pesaje de Salida</div>
+                                            {% if paso.ticket_salida_autorizacion %}
+                                            <div class="op-field-summary-grid mt-2">
+                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Peso salida</div><div class="op-field-summary-value">{{ paso.ticket_salida_autorizacion.peso_neto }} kg</div></div>
+                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Folio</div><div class="op-field-summary-value">{{ paso.ticket_salida_autorizacion.folio }}</div></div>
+                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Patente</div><div class="op-field-summary-value">{{ paso.ticket_salida_autorizacion.patente|default:'Sin información' }}</div></div>
+                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Fecha/hora</div><div class="op-field-summary-value">{{ paso.ticket_salida_autorizacion.fecha_hora_ticket|default:'Sin información' }}</div></div>
+                                            </div>
+                                            <div class="mt-2">{{ paso.ticket_salida_autorizacion.nombre_archivo_pdf }}
+                                                <a class="btn btn-outline-secondary btn-sm ml-2" href="{{ paso.ticket_salida_autorizacion.download_url }}" target="_blank" rel="noopener"><i class="fas fa-eye mr-1"></i> Ver / Descargar PDF</a>
+                                            </div>
+                                            {% else %}
+                                            <div class="alert alert-warning mt-2 mb-0">Debe existir un Ticket de Pesaje de Salida válido antes de autorizar.</div>
+                                            {% endif %}
+                                            {% if paso.autorizar_salida.registrada and paso.autorizar_salida.ticket_validacion.validado %}
+                                            <div class="alert alert-success mt-2 mb-0">Ticket validado por {{ paso.autorizar_salida.ticket_validacion.usuario }} el {{ paso.autorizar_salida.ticket_validacion.fecha_iso }}.</div>
+                                            {% elif paso.activo and paso.puede_editar and paso.ticket_salida_autorizacion %}
+                                            <label class="d-block mt-3"><input type="checkbox" class="op-ticket-salida-validado mr-1"> He revisado y valido el Ticket de Pesaje de Salida.</label>
+                                            {% endif %}
                                         </div>
                                         {% endif %}
 
@@ -4520,16 +4835,17 @@
                                             <button type="button" class="op-glass-button is-primary btn-calcular-peso-real-new-jersey-p3"><i class="fas fa-calculator mr-1"></i> Calcular y validar peso real</button>
                                             {% endif %}
                                             <hr>
-                                            <div class="row align-items-end"><div class="col-md-5 mb-2"><label for="tk-destino-final-new-jersey-p3"><strong>TK destino final *</strong></label><select id="tk-destino-final-new-jersey-p3" class="form-control tk-destino-final-new-jersey-p3" {% if transferencia.status.bloqueada or not paso.activo or not paso.puede_editar %}disabled{% endif %}>{% for tk in nj.opciones_tk %}<option value="{{ tk }}" {% if tk == nj.tk_destino %}selected{% endif %}>{{ tk }}</option>{% endfor %}</select><small class="form-text text-muted">Heredado desde P1/P2. Puede modificarlo antes de crear el StockTransfer.</small></div>{% if paso.activo and paso.puede_editar and not transferencia.status.bloqueada %}<div class="col-md-3 mb-2"><button type="button" class="btn btn-outline-primary btn-sm btn-guardar-tk-final-new-jersey-p3"><i class="fas fa-save mr-1"></i> Guardar TK final</button></div>{% endif %}</div>
+                                            <div class="mb-3"><strong>TK destino final</strong><div class="op-field-summary-value">{{ nj.tk_destino|default:'Sin información' }}</div><small class="form-text text-muted">Destino confirmado previamente en P2.</small></div>
+                                            {% if not nj.tk_destino %}<div class="alert alert-warning">No existe un TK destino confirmado en P2 para esta operación.</div>{% endif %}
                                             <div class="op-field-summary-grid mt-3">
                                                 <div class="op-field-summary-card"><div class="op-field-summary-label">Origen</div><div class="op-field-summary-value">{{ transferencia.source_data.origen|default:'Pendiente' }}</div></div>
-                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Destino</div><div class="op-field-summary-value">{{ transferencia.source_data.destino|default:nj.tk_destino|default:'-' }}</div></div>
+                                                <div class="op-field-summary-card"><div class="op-field-summary-label">Destino heredado de P2</div><div class="op-field-summary-value">{{ nj.tk_destino|default:'Sin información' }}</div></div>
                                                 <div class="op-field-summary-card"><div class="op-field-summary-label">ItemCode</div><div class="op-field-summary-value">{{ transferencia.source_data.item_code|default:'-' }}</div></div>
                                                 <div class="op-field-summary-card"><div class="op-field-summary-label">Lote</div><div class="op-field-summary-value">{{ transferencia.source_data.batch_number|default:'-' }}</div></div>
                                                 <div class="op-field-summary-card"><div class="op-field-summary-label">Cantidad SAP</div><div class="op-field-summary-value">{{ transferencia.source_data.quantity_mt|default:'-' }} MT</div></div>
                                                 <div class="op-field-summary-card"><div class="op-field-summary-label">Solicitud P2</div><div class="op-field-summary-value">DocEntry {{ transferencia.source_data.solicitud_p2_docentry|default:'-' }}</div></div>
                                             </div>
-                                            {% if transferencia.status.creada %}<div class="alert alert-success mt-3">StockTransfer creada | DocEntry <strong>{{ transferencia.status.docentry }}</strong> | DocNum <strong>{{ transferencia.status.docnum|default:'-' }}</strong>. TK final bloqueado.</div>{% elif transferencia.status.bloqueada %}<div class="alert alert-warning mt-3">Envio SAP pendiente o incierto. Debe conciliar Reference2 antes de reintentar.</div>{% elif transferencia.errors and nj.resultado_valido %}<div class="alert alert-warning mt-3">{{ transferencia.errors|join:' ' }}</div>{% endif %}
+                                            {% if transferencia.status.creada %}<div class="alert alert-success mt-3">StockTransfer creada | DocEntry <strong>{{ transferencia.status.docentry }}</strong> | DocNum <strong>{{ transferencia.status.docnum|default:'-' }}</strong>. Destino utilizado: {{ transferencia.status.destino|default:'Sin información' }}.</div>{% elif transferencia.status.bloqueada %}<div class="alert alert-warning mt-3">Envio SAP pendiente o incierto. Debe conciliar Reference2 antes de reintentar.</div>{% elif transferencia.errors and nj.resultado_valido %}<div class="alert alert-warning mt-3">{{ transferencia.errors|join:' ' }}</div>{% endif %}
                                             {% if paso.activo and paso.puede_editar and nj.resultado_valido and not transferencia.status.bloqueada %}<div class="d-flex flex-wrap mt-3">{% if nj.preview_habilitado %}<button type="button" class="btn btn-outline-info btn-sm mr-2 mb-2 btn-preview-transferencia-sap-new-jersey-p3"><i class="fas fa-file-code mr-1"></i> Previsualizar Transferencia SAP</button>{% endif %}{% if transferencia.ready_for_post %}<button type="button" class="btn btn-success btn-sm mb-2 btn-crear-transferencia-sap-new-jersey-p3"><i class="fas fa-paper-plane mr-1"></i> Crear StockTransfer SAP</button>{% endif %}</div>{% endif %}
                                         </section>
                                         {% endwith %}
@@ -4542,7 +4858,7 @@
                                          {% if paso.autorizar_salida.registrada %}
                                             <div class="op-exit-summary">
                                                 <div class="op-field-summary-card">
-                                                    <div class="op-field-summary-label">Recepcion conforme</div>
+                                                    <div class="op-field-summary-label">{% if citacion.CI_CTIPO == 'DESPACHO' %}Despacho{% else %}Recepción{% endif %} conforme</div>
                                                     <div class="op-field-summary-value">{{ paso.autorizar_salida.recepcion_conforme|default:'Sin registrar' }}</div>
                                                 </div>
                                                 <div class="op-field-summary-card">
@@ -4608,6 +4924,9 @@
                                                             <i class="fas fa-sync-alt"></i> Actualizaci&oacute;n Borrador SAP Recepci&oacute;n
                                                         </div>
                                                         <div class="op-dashboard-muted">
+                                                            {% if paso.sin_lote_sap_recepcion %}
+                                                                Actualice el Draft SAP con el peso real de Pesaje de Salida y los datos operacionales confirmados.
+                                                            {% else %}
                                                             Actualiza el Draft SAP con el peso real del Pesaje de Salida.
                                                             {% if paso.permite_generar_lote_sap_recepcion %}
                                                                 Genere y persista el lote SAP. Luego actualice el mismo Draft con el peso real y el lote.
@@ -4615,6 +4934,7 @@
                                                                 El lote ser&aacute; ingresado manualmente en SAP durante la marcha blanca.
                                                             {% else %}
                                                                 TERRAVIEW generar&aacute; y enviar&aacute; el lote SAP.
+                                                            {% endif %}
                                                             {% endif %}
                                                         </div>
                                                     </div>
@@ -4636,7 +4956,7 @@
                                                         | ItemCode: <strong>{{ paso.sap_update_recepcion.item_code|default:'-' }}</strong>
                                                     </div>
                                                     <div class="sap-update-result-line">
-                                                        {% if not paso.permite_generar_lote_sap_recepcion %}
+                                                        {% if not paso.permite_generar_lote_sap_recepcion and not paso.sin_lote_sap_recepcion %}
                                                             {% if paso.sap_update_recepcion.lote_manual %}
                                                                 Lote: <strong>Pendiente de ingreso manual en SAP</strong> |
                                                             {% else %}
@@ -4702,7 +5022,7 @@
                                                         <button type="button"
                                                                 class="btn btn-outline-info btn-sm btn-preview-update-sap-recepcion mr-2 mb-2"
                                                                 {% if paso.permite_generar_lote_sap_recepcion and not paso.lote_sap_recepcion %}disabled aria-disabled="true"{% endif %}>
-                                                            <i class="fas fa-file-code mr-1"></i> Previsualizar JSON SAP
+                                                            <i class="fas fa-file-code mr-1"></i> {% if paso.sin_lote_sap_recepcion %}PREVISUALIZAR BORRADOR SAP{% else %}Previsualizar JSON SAP{% endif %}
                                                         </button>
                                                         {% endif %}
                                                         <button type="button"
@@ -4898,7 +5218,7 @@
                                                 {% endif %}
                                             </div>
                                             {% endif %}
-                                            {% if not paso.autorizar_salida.registrada %}
+                                            {% if not paso.autorizar_salida.registrada and not transferencia_sbh_v2 %}
                                             <div class="op-exit-grid">
                                                 <div>
                                                     <div class="op-lab-title"><i class="fas fa-clipboard-list"></i> Revision de descarga</div>
@@ -4930,8 +5250,8 @@
                                                         </div>
                                                     {% endif %}
                                                 </div>
-                                                <div>
-                                                    <div class="op-lab-title"><i class="fas fa-check-double"></i> Recepcion Conforme</div>
+                                                {% if not transferencia_sbh_v2 %}<div>
+                                                    <div class="op-lab-title"><i class="fas fa-check-double"></i> {% if citacion.CI_CTIPO == 'DESPACHO' %}DESPACHO CONFORME{% else %}RECEPCIÓN CONFORME{% endif %}</div>
                                                     <div class="op-dashboard-muted">Presione Si o No para guardar la revisión. La salida se autoriza sólo con el botón final.</div>
                                                     <div class="op-auth-toggle op-conforme-toggle">
                                                         <label class="op-auth-option op-conforme-option op-conforme-si">
@@ -4951,20 +5271,41 @@
                                                             <span><i class="fas fa-times"></i> No</span>
                                                         </label>
                                                     </div>
-                                                </div>
+                                                </div>{% endif %}
                                              </div>
+                                            {# La autorizacion dentro de la revision se conserva solo para Recepcion. #}
+                                            {% if not paso.es_despacho %}
                                             {% if paso.activo and paso.puede_editar %}
                                             {% if not es_new_jersey_p1 and not paso.es_new_jersey_p3 %}
                                             {% if not paso.es_sbh_recepcion or citacion.SC_NID.SE_CCODIGO != 'RECEPCION_BODEGA_EXTERNA' %}
-                                            <div class="op-authorize-final-actions" {% if not paso.autorizar_salida.revision_conformidad.recepcion_conforme %}hidden{% endif %}>
-                                                <button type="button" class="op-glass-button is-success btn-autorizar-salida-operacion"
-                                                        {% if paso.es_new_jersey_p3 and not transferencia_sap_new_jersey_p3.transferencia_sap_creada or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.documentacion_completa or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.todos_actualizados or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.completos or paso.permite_generar_lote_sap_recepcion and not paso.sap_update_recepcion.updated %}disabled{% endif %}>
+                                            <div class="op-authorize-final-actions" {% if not transferencia_sbh_v2 and not paso.autorizar_salida.revision_conformidad.recepcion_conforme or paso.requiere_autorizar_salida_prosesa_piso_1 %}hidden{% endif %}>
+                                                <button type="button" class="op-glass-button {% if transferencia_sbh_v2 %}is-secondary{% else %}is-success{% endif %} btn-autorizar-salida-operacion"
+                                                        {% if paso.requiere_autorizar_salida_prosesa_piso_1 or transferencia_sbh_v2 and not transferencia_sbh_final.created or paso.es_new_jersey_p3 and not transferencia_sap_new_jersey_p3.transferencia_sap_creada or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.documentacion_completa or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.todos_actualizados or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.completos or paso.permite_generar_lote_sap_recepcion and not paso.sap_update_recepcion.updated %}disabled{% endif %}>
                                                     <i class="op-glass-icon fas fa-check-circle"></i> Autorizar salida
                                                 </button>
                                             </div>
                                             {% endif %}
                                             {% endif %}
                                             {% endif %}
+                                            {% endif %}
+                                            {# Despachos no Terramar autorizan desde un bloque final separado. #}
+                                            {% if paso.es_despacho and paso.requiere_autorizar_salida and not paso.requiere_autorizar_salida_despacho_terramar %}
+                                            <div class="op-lab-panel op-result-dashboard-panel operacion-autorizar-final-despacho mt-4">
+                                                <div class="op-lab-title"><i class="fas fa-clipboard-check"></i> Autorizar Salida</div>
+                                                <div class="op-lab-subtitle">Responsable: {{ paso.responsable }}</div>
+                                                {% if paso.activo and paso.puede_editar %}
+                                                <div class="op-authorize-final-actions" {% if not paso.autorizar_salida.revision_conformidad.recepcion_conforme %}hidden{% endif %}>
+                                                    <button type="button" class="op-glass-button is-success btn-autorizar-salida-operacion"
+                                                            {% if paso.es_new_jersey_p3 and not transferencia_sap_new_jersey_p3.transferencia_sap_creada or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.documentacion_completa or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.todos_actualizados or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.completos %}disabled{% endif %}>
+                                                        <i class="op-glass-icon fas fa-check-circle"></i> Autorizar salida
+                                                    </button>
+                                                </div>
+                                                {% elif not paso.puede_editar %}
+                                                <div class="alert alert-light border mt-3 mb-0">Solo lectura: este paso corresponde a {{ paso.responsable }}.</div>
+                                         {% endif %}
+                                            </div>
+                                            {% endif %}
+                                            {# Fin autorizacion final despacho. #}
                                          {% endif %}
                                         {% endif %}
                                     </div>
@@ -4996,7 +5337,7 @@
                                                 <div class="op-exit-grid">
                                                     <div>
                                                         <div class="op-lab-title"><i class="fas fa-door-open"></i> Confirmacion de salida</div>
-                                                        <div class="op-dashboard-muted">Registre la salida fisica del camion desde porteria.</div>
+                                                        <div class="op-dashboard-muted">{% if paso.es_sidelifter %}Confirme la salida del camión tras finalizar el movimiento.{% else %}Registre la salida fisica del camion desde porteria.{% endif %}</div>
                                                         <label>Observacion</label>
                                                         <textarea name="observacion_visual"
                                                                   class="form-control confirmar-salida-observacion"
@@ -5049,10 +5390,13 @@
                                         </div>
                                     {% endif %}
 
-                                    {% if paso.ciclo_carga_terramar.aplicable and paso.nombre == 'Ciclo Carga' %}
+                                    {% if paso.ciclo_carga_terramar.aplicable and paso.nombre == paso.ciclo_carga_terramar.paso %}
                                     <div class="op-lab-panel op-result-dashboard-panel" data-ciclo-carga-terramar="true">
                                         <div class="op-result-dashboard-section">
-                                            <div class="op-lab-title"><i class="fas fa-truck-loading"></i> Ciclo Carga</div>
+                                            <div class="op-lab-title"><i class="fas fa-truck-loading"></i> {{ paso.ciclo_carga_terramar.titulo }}</div>
+                                            {% if carga_relleno.aplicable and paso.trayecto_relleno.salida_registrada %}
+                                            <div class="small mb-2">Tiempo fuera de planta: <strong {% if paso.trayecto_relleno.en_proceso %}data-wait-start="{{ paso.trayecto_relleno.inicio_iso }}"{% endif %}>{{ paso.trayecto_relleno.duracion_legible }}</strong></div>
+                                            {% endif %}
                                             <div class="op-lab-subtitle">Responsable: Asistente Bodega</div>
                                             <span class="badge {% if paso.ciclo_carga_terramar.completado %}badge-success{% else %}badge-warning{% endif %}">{% if paso.ciclo_carga_terramar.completado %}COMPLETADO{% else %}PENDIENTE{% endif %}</span>
                                             <hr><h6>Documentación de carga</h6>
@@ -5066,10 +5410,14 @@
                                                 {% else %}
                                                     <span class="badge badge-secondary ml-2">PENDIENTE</span>
                                                 {% endif %}
-                                                {% if paso.ciclo_carga_terramar.activo and paso.ciclo_carga_terramar.puede_editar and not paso.ciclo_carga_terramar.completado and not documento.cargado %}
+                                                {% if paso.ciclo_carga_terramar.activo and paso.ciclo_carga_terramar.puede_editar and not paso.ciclo_carga_terramar.completado %}
                                                 <form class="form-ciclo-carga-terramar mt-2" enctype="multipart/form-data" data-codigo="{{ documento.codigo }}">
                                                     {% csrf_token %}<input type="file" name="archivo" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" required>
-                                                    <button class="btn btn-sm btn-primary" type="submit">Cargar</button>
+                                                    {% if documento.dato_id %}
+                                                    <input type="hidden" name="reemplazar" value="1">
+                                                    <input type="hidden" name="dato_id" value="{{ documento.dato_id }}">
+                                                    {% endif %}
+                                                    <button class="btn btn-sm btn-primary" type="submit">{% if documento.dato_id %}Reemplazar{% else %}Cargar{% endif %}</button>
                                                 </form>
                                                 {% endif %}
                                             </div>
@@ -5078,11 +5426,54 @@
                                             <form class="form-completar-ciclo-carga-terramar mt-3">
                                                 {% csrf_token %}
                                                 <textarea class="form-control mb-2" name="observacion" placeholder="Observación opcional"></textarea>
-                                                <button class="btn btn-success" type="submit" {% if not paso.ciclo_carga_terramar.todos_cargados %}disabled{% endif %}>Completar Ciclo Carga</button>
+                                                <button class="btn btn-success" type="submit" {% if not paso.ciclo_carga_terramar.todos_cargados %}disabled{% endif %}>Completar {{ paso.nombre }}</button>
                                                 {% if not paso.ciclo_carga_terramar.todos_cargados %}<small class="d-block text-muted mt-1">Faltan: {{ paso.ciclo_carga_terramar.faltantes|join:', ' }}</small>{% endif %}
                                             </form>
                                             {% elif not paso.ciclo_carga_terramar.puede_editar %}
                                             <div class="alert alert-light border mt-3 mb-0">Solo lectura: este paso corresponde a Asistente Bodega.</div>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                    {% endif %}
+
+                                    {% if paso.es_salida_relleno_bodega_externa %}
+                                    <div class="op-lab-panel op-result-dashboard-panel operacion-salida-relleno-box">
+                                        <div class="op-result-dashboard-section">
+                                            <div class="op-lab-title"><i class="fas fa-warehouse"></i> Salida a Bodega Externa</div>
+                                            <div class="op-lab-subtitle">Responsable: Guardia Portería</div>
+                                            <div class="alert alert-info mt-3">{% if paso.es_recepcion_terramar_bodega_externa %}Autorice la salida física hacia Bodega Externa antes de iniciar Ciclo Descarga.{% elif carga_relleno.orden_historico %}Salida intermedia para completar la carga.{% else %}Autorice la salida física hacia Bodega Externa antes de iniciar Ciclo Carga.{% endif %} La citación permanece abierta y conserva la misma patente.</div>
+                                            <div class="small mb-3"><strong>Patente:</strong> {{ paso.trayecto_relleno.patente }} | <strong>Estado:</strong> {{ paso.trayecto_relleno.estado }}</div>
+                                            {% if paso.activo and paso.puede_editar %}
+                                            <form class="form-salida-relleno-bodega-externa">
+                                                {% csrf_token %}
+                                                <textarea class="form-control mb-2" name="observacion" rows="2" placeholder="Observación opcional de la salida"></textarea>
+                                                <button type="submit" class="btn btn-success">Autorizar salida a Bodega Externa</button>
+                                            </form>
+                                            {% elif not paso.puede_editar %}
+                                            <div class="alert alert-light border mb-0">Solo lectura: este paso corresponde a Guardia Portería.</div>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                    {% endif %}
+
+                                    {% if paso.es_retorno_relleno_planta %}
+                                    <div class="op-lab-panel op-result-dashboard-panel operacion-retorno-relleno-box">
+                                        <div class="op-result-dashboard-section">
+                                            <div class="op-lab-title"><i class="fas fa-route"></i> Retorno a Planta</div>
+                                            <div class="op-lab-subtitle">Responsable: Guardia Portería</div>
+                                            <div class="alert alert-info mt-3">Verifique que retorna el mismo camión antes de habilitar {% if not carga_relleno.con_relleno or carga_relleno.orden_historico %}Pesaje Salida{% else %}la carga final en Planta Terramar{% endif %}.</div>
+                                            <div class="small mb-3"><strong>Salida:</strong> {{ paso.trayecto_relleno.fecha_salida|default:'Sin registrar' }} | <strong>Usuario:</strong> {{ paso.trayecto_relleno.usuario_salida|default:'-' }}</div>
+                                            <div class="small mb-3">Tiempo fuera de planta: <strong {% if paso.trayecto_relleno.en_proceso %}data-wait-start="{{ paso.trayecto_relleno.inicio_iso }}"{% endif %}>{{ paso.trayecto_relleno.duracion_legible }}</strong></div>
+                                            {% if paso.activo and paso.puede_editar %}
+                                            <form class="form-retorno-relleno-planta">
+                                                {% csrf_token %}
+                                                <label>Patente del camión que retorna</label>
+                                                <input class="form-control mb-2" name="patente" required autocomplete="off" value="{{ paso.trayecto_relleno.patente }}">
+                                                <textarea class="form-control mb-2" name="observacion" rows="2" placeholder="Observación opcional del retorno"></textarea>
+                                                <button type="submit" class="btn btn-success">Confirmar retorno y habilitar {% if not carga_relleno.con_relleno or carga_relleno.orden_historico %}Pesaje Salida{% else %}carga en planta{% endif %}</button>
+                                            </form>
+                                            {% elif not paso.puede_editar %}
+                                            <div class="alert alert-light border mb-0">Solo lectura: este paso corresponde a Guardia Portería.</div>
                                             {% endif %}
                                         </div>
                                     </div>
@@ -5142,7 +5533,7 @@
                                     {% if paso.requiere_recepcion_conforme_servicio %}
                                     <div class="op-lab-panel op-result-dashboard-panel recepcion-servicio-conforme">
                                         <div class="op-lab-title"><i class="fas fa-clipboard-check"></i> Recepción Conforme</div>
-                                        <div class="op-lab-subtitle">Responsable: Asistente CD</div>
+                                        <div class="op-lab-subtitle">Responsable: {{ paso.responsable }}</div>
                                         <div class="row mt-3">
                                             <div class="col-md-4 mb-2"><strong>Servicio:</strong><br>{{ paso.recepcion_servicio.detalle.get_RSD_CTIPO_SERVICIO_display }}</div>
                                             <div class="col-md-4 mb-2"><strong>Proveedor:</strong><br>{{ paso.recepcion_servicio.detalle.PRO_NID.SN_CRAZONSOCIAL }}</div>
@@ -5198,11 +5589,34 @@
                                     </div>
                                     {% endif %}
 
+                                    {% if paso.requiere_documento_despacho_servicio %}
+                                    <div class="op-lab-panel op-result-dashboard-panel">
+                                        <div class="op-lab-title"><i class="fas fa-file-alt"></i> Emisión de documento de salida</div>
+                                        <div class="op-lab-subtitle">Responsable: Asistente Despacho</div>
+                                        {% if paso.activo and paso.puede_editar %}
+                                        <form method="post" enctype="multipart/form-data" action="{% url 'operacion_planta_despacho_servicio_documento' citacion.id %}">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
+                                            <div class="form-row mt-3">
+                                                <div class="form-group col-md-4"><label>Tipo documento *</label><select name="tipo_documento" class="form-control" required><option value="GUIA_DESPACHO">Guía de despacho</option></select></div>
+                                                <div class="form-group col-md-4"><label>Número documento *</label><input name="numero_documento" class="form-control" maxlength="128" required></div>
+                                                <div class="form-group col-md-4"><label>Adjunto guía *</label><input type="file" name="guia" class="form-control-file" accept=".pdf,.jpg,.jpeg,.png" required></div>
+                                            </div>
+                                            <button type="submit" class="btn btn-primary">Registrar guía y avanzar</button>
+                                        </form>
+                                        {% elif paso.estado == 'COMPLETADO' %}
+                                        <div class="alert alert-success mt-3 mb-0">{{ citacion.CI_CTIPODOCUMENTO }} Nº {{ citacion.CI_CNUMERODOCUMENTO }} · {{ paso.usuario }} · {{ paso.fecha|date:'d/m/Y H:i' }}
+                                            {% if documento_despacho_servicio %}<br><a href="{% url 'expediente_citacion_documento_descargar' documento_despacho_servicio.id %}">Descargar guía adjunta</a>{% endif %}
+                                        </div>
+                                        {% else %}<div class="alert alert-light border mt-3 mb-0">{{ paso.solo_lectura_msg }}</div>{% endif %}
+                                    </div>
+                                    {% endif %}
+
                                     {% if paso.requiere_documentacion_despacho_terramar %}
                                     <div class="op-lab-panel op-result-dashboard-panel operacion-documentacion-despacho-terramar" data-paso="{{ paso.nombre }}">
                                         <div class="op-result-dashboard-section">
                                             <div class="op-lab-title"><i class="fas fa-folder-open"></i> Documentación</div>
-                                            <div class="op-lab-subtitle">Responsable: Asistente Recepción</div>
+                                            <div class="op-lab-subtitle">Responsable: {{ paso.responsable }}</div>
                                             <div class="op-cycle-runtime mt-3">
                                                 <div class="op-hourglass {% if paso.documentacion_despacho_terramar.temporizador.finalizado %}descarga-finalizada{% else %}descarga-activa{% endif %}"><div class="op-hourglass-inner"><span class="op-hourglass-neck"></span><span class="op-hourglass-glass-shine"></span><span class="op-hourglass-sand-layer"><span class="op-hourglass-sand-top"></span><span class="op-hourglass-flow"></span><span class="op-hourglass-sand-bottom"></span></span></div></div>
                                                 <div>
@@ -5224,9 +5638,7 @@
                                             {% elif paso.activo and paso.puede_editar %}
                                                 <form class="form-documentacion-despacho-terramar-guia mb-3" enctype="multipart/form-data">{% csrf_token %}<input type="file" name="archivo" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" required><button class="btn btn-primary btn-sm" type="submit">Cargar guía</button></form>
                                             {% else %}<div class="alert alert-light border">PENDIENTE</div>{% endif %}
-                                            {% if paso.activo and paso.puede_editar and not paso.documentacion_despacho_terramar.completada %}
-                                                <form class="form-documentacion-despacho-terramar-completar">{% csrf_token %}<textarea name="observacion" class="form-control mb-2" rows="2" placeholder="Observación opcional"></textarea><button class="btn btn-success" type="submit" {% if not paso.documentacion_despacho_terramar.encarpe_ok or not paso.documentacion_despacho_terramar.guia_cargada %}disabled{% endif %}>Guía lista</button></form>
-                                            {% elif not paso.puede_editar %}<div class="alert alert-light border mb-0">Solo lectura: este paso corresponde a Asistente Recepción.</div>{% endif %}
+                                            {% include 'home/CITACION/_documentacion_conforme_despacho_terramar.html' %}
                                         </div>
                                     </div>
                                     {% endif %}
@@ -5270,12 +5682,29 @@
                                         </tbody></table></div>
                                         {% else %}<div class="alert alert-light border">No hay ticket de Pesaje Entrada como antecedente.</div>{% endif %}
 
-                                        {% if paso.es_recepcion_terramar_principal %}
+                                        {% if paso.es_recepcion_terramar_principal or paso.es_recepcion_terramar_bodega_externa %}
                                             {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
                                         {% endif %}
 
-                                        {% if paso.es_recepcion_terramar_principal and paso.documentacion_terramar.obligatorios_pendientes %}
+                                        {% if paso.es_recepcion_terramar_principal or paso.es_recepcion_terramar_bodega_externa %}
+                                        {% if paso.documentacion_terramar.obligatorios_pendientes %}
                                         <div class="alert alert-warning">Debe timbrar todos los documentos obligatorios antes de validar la documentación.</div>
+                                        {% endif %}
+                                        {% endif %}
+                                        {% if paso.es_recepcion_terramar_bodega_externa %}
+                                        <div class="op-lab-panel op-result-dashboard-panel mt-3 operacion-conformidad-recepcion-externa">
+                                            <div class="op-lab-title"><i class="fas fa-check-double"></i> RECEPCIÓN CONFORME</div>
+                                            {% if paso.documentacion_terramar.revision_conformidad.recepcion_conforme %}
+                                            <div class="small mb-2">Resultado: {{ paso.documentacion_terramar.revision_conformidad.recepcion_conforme }} | Usuario: {{ paso.documentacion_terramar.revision_conformidad.usuario }} | Fecha: {{ paso.documentacion_terramar.revision_conformidad.fecha_hora }}</div>
+                                            {% endif %}
+                                            <label>Observación de Recepción Conforme</label>
+                                            <textarea class="form-control observacion-conformidad-recepcion-externa mb-2" rows="3" {% if not paso.activo or not paso.puede_editar or paso.documentacion_terramar.validada %}readonly{% endif %}>{{ paso.documentacion_terramar.revision_conformidad.observacion }}</textarea>
+                                            {% if paso.activo and paso.puede_editar and not paso.documentacion_terramar.validada %}
+                                            <label><input type="radio" name="conformidad_recepcion_externa_{{ paso.orden }}" value="SI" {% if paso.documentacion_terramar.revision_conformidad.recepcion_conforme == 'SI' %}checked{% endif %}> Sí</label>
+                                            <label class="ml-3"><input type="radio" name="conformidad_recepcion_externa_{{ paso.orden }}" value="NO" {% if paso.documentacion_terramar.revision_conformidad.recepcion_conforme == 'NO' %}checked{% endif %}> No</label>
+                                            <button type="button" class="btn btn-outline-primary btn-sm btn-guardar-conformidad-recepcion-externa">Guardar observación y conformidad</button>
+                                            {% endif %}
+                                        </div>
                                         {% endif %}
                                         {% if paso.documentacion_terramar.validada %}
                                         <div class="alert alert-success">
@@ -5284,18 +5713,18 @@
                                         </div>
                                         {% elif paso.activo and paso.puede_editar %}
                                         <div class="custom-control custom-checkbox mb-3">
-                                            <input type="checkbox" class="custom-control-input documentacion-terramar-validada" id="documentacion-validada-{{ forloop.counter }}" {% if paso.es_recepcion_terramar_principal and not paso.documentacion_terramar.puede_validar_timbraje %}disabled{% endif %}>
+                                            <input type="checkbox" class="custom-control-input documentacion-terramar-validada" id="documentacion-validada-{{ forloop.counter }}" {% if paso.es_recepcion_terramar_principal or paso.es_recepcion_terramar_bodega_externa %}{% if not paso.documentacion_terramar.puede_validar_timbraje %}disabled{% endif %}{% endif %}>
                                             <label class="custom-control-label" for="documentacion-validada-{{ forloop.counter }}">He validado la documentación</label>
                                         </div>
                                         <div class="form-group"><label>Observación</label><textarea class="form-control documentacion-terramar-observacion" rows="3"></textarea></div>
-                                        <button type="button" class="btn btn-primary btn-validar-documentacion-terramar" {% if paso.es_recepcion_terramar_principal and not paso.documentacion_terramar.puede_validar_timbraje %}disabled{% endif %}><i class="fas fa-check"></i> {% if paso.es_recepcion_terramar_principal %}AUTORIZAR SALIDA{% else %}Pasar a siguiente etapa{% endif %}</button>
+                                        <button type="button" class="btn btn-primary btn-validar-documentacion-terramar" {% if paso.es_recepcion_terramar_principal or paso.es_recepcion_terramar_bodega_externa %}{% if not paso.documentacion_terramar.puede_validar_timbraje %}disabled{% endif %}{% endif %}><i class="fas fa-check"></i> {% if paso.es_recepcion_terramar_principal or paso.es_recepcion_terramar_bodega_externa %}AUTORIZAR SALIDA{% else %}Pasar a siguiente etapa{% endif %}</button>
                                         {% endif %}
                                     </div>
                                     {% endif %}
 
-                                    {% if paso.requiere_autorizar_salida_despacho_terramar %}
+                                    {% if paso.nombre == 'Autorizar Salida' and paso.requiere_autorizar_salida_despacho_terramar %}
                                     <div class="op-lab-panel op-result-dashboard-panel operacion-autorizar-salida-despacho-terramar">
-                                        <div class="op-lab-title"><i class="fas fa-clipboard-check"></i> Autorizar Salida</div><div class="op-lab-subtitle">Responsable: Asistente Despacho</div>
+                                        <div class="op-lab-title"><i class="fas fa-clipboard-check"></i> Autorizar Salida</div><div class="op-lab-subtitle">Responsable: {{ paso.responsable }}</div>
                                         <hr>
                                         <h6>Datos planificación</h6>
                                         <div class="row small">
@@ -5306,9 +5735,9 @@
                                         </div>
                                         <hr><h6>Transporte / Camión</h6><div class="small">A cargo de: {{ paso.autorizacion_salida_despacho_terramar.transporte.cargo|default:'-' }} | Empresa: {{ paso.autorizacion_salida_despacho_terramar.transporte.empresa|default:'-' }} | Conductor: {{ paso.autorizacion_salida_despacho_terramar.transporte.conductor|default:'-' }} | Teléfono: {{ paso.autorizacion_salida_despacho_terramar.transporte.telefono|default:'-' }} | Patente: {{ paso.autorizacion_salida_despacho_terramar.transporte.patente|default:'-' }}</div>
                                         <hr><h6>Pesajes</h6><div class="small">Entrada: {{ paso.autorizacion_salida_despacho_terramar.entrada.peso_neto|default:'-' }} | Folio: {{ paso.autorizacion_salida_despacho_terramar.entrada.folio|default:'-' }} {% if paso.autorizacion_salida_despacho_terramar.entrada.download_url %}<a href="{{ paso.autorizacion_salida_despacho_terramar.entrada.download_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% endif %}<br>Salida: {{ paso.autorizacion_salida_despacho_terramar.salida.peso_neto|default:'-' }} | Folio: {{ paso.autorizacion_salida_despacho_terramar.salida.folio|default:'-' }} {% if paso.autorizacion_salida_despacho_terramar.salida.download_url %}<a href="{{ paso.autorizacion_salida_despacho_terramar.salida.download_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% endif %}<br>MOP / Ejes: {{ paso.autorizacion_salida_despacho_terramar.mop.nombre|default:'Pendiente' }} {% if paso.autorizacion_salida_despacho_terramar.mop.download_url %}<a href="{{ paso.autorizacion_salida_despacho_terramar.mop.download_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% endif %}</div>
-                                        <hr><h6>Ciclo Carga</h6>{% for documento in paso.autorizacion_salida_despacho_terramar.ciclo.documentos %}<div class="small mb-1">{{ documento.nombre }}: {% if documento.cargado %}{{ documento.archivo_nombre }} <a href="{{ documento.archivo_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% else %}<span class="text-danger">PENDIENTE</span>{% endif %}</div>{% endfor %}
+                                        {% for ciclo in paso.autorizacion_salida_despacho_terramar.ciclos_carga %}<hr><h6>{{ ciclo.titulo }}</h6>{% for documento in ciclo.documentos %}<div class="small mb-1">{{ documento.nombre }}: {% if documento.cargado %}{{ documento.archivo_nombre }} <a href="{{ documento.archivo_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% else %}<span class="text-danger">PENDIENTE</span>{% endif %}</div>{% endfor %}{% endfor %}
                                         <hr><h6>Documentación</h6><div class="small">Encarpe: {% if paso.autorizacion_salida_despacho_terramar.documentacion.encarpe_ok %}✓ OK{% else %}PENDIENTE{% endif %}<br>Guía: {{ paso.autorizacion_salida_despacho_terramar.documentacion.guia_nombre|default:'Pendiente' }} {% if paso.autorizacion_salida_despacho_terramar.documentacion.guia_url %}<a href="{{ paso.autorizacion_salida_despacho_terramar.documentacion.guia_url }}" class="btn btn-sm btn-outline-primary">Descargar</a>{% endif %}<br>Duración: {{ paso.autorizacion_salida_despacho_terramar.documentacion.temporizador.duracion_legible|default:'-' }}</div>
-                                        {% if paso.activo and paso.puede_editar %}<form class="form-autorizar-salida-despacho-terramar mt-3">{% csrf_token %}<div class="custom-control custom-checkbox mb-2"><input class="custom-control-input check-autorizar-salida-despacho-terramar" id="check-aut-{{ forloop.counter }}" type="checkbox"><label class="custom-control-label" for="check-aut-{{ forloop.counter }}">He validado que toda la documentación está correcta</label></div><button class="btn btn-success" type="submit" disabled>Autorizar Salida</button></form>{% elif not paso.puede_editar %}<div class="alert alert-light border mt-3 mb-0">Solo lectura: este paso corresponde a Asistente Despacho.</div>{% endif %}
+                                        {% if paso.puede_autorizar_salida_despacho_terramar %}<form class="form-autorizar-salida-despacho-terramar mt-3">{% csrf_token %}<div class="custom-control custom-checkbox mb-2"><input class="custom-control-input check-autorizar-salida-despacho-terramar" id="check-aut-{{ forloop.counter }}" type="checkbox"><label class="custom-control-label" for="check-aut-{{ forloop.counter }}">He validado que toda la documentación está correcta</label></div><button class="btn btn-success btn-autorizar-salida-despacho-terramar" type="submit" disabled>Autorizar Salida</button></form>{% elif not paso.puede_editar %}<div class="alert alert-light border mt-3 mb-0">{{ paso.solo_lectura_msg }}</div>{% endif %}
                                     </div>
                                     {% endif %}
                                     {% if paso.requiere_autorizar_salida_terramar %}
@@ -5336,9 +5765,56 @@
                                         {% endif %}
 
                                         {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
-                                        {% if paso.activo and paso.puede_editar %}
+                                        {% if paso.activo and paso.puede_editar and not transferencia_sbh_v2 %}
                                         <div class="form-group"><label>Observación de autorización</label><textarea class="form-control autorizar-terramar-observacion" rows="3"></textarea></div>
                                         <button type="button" class="btn btn-primary btn-autorizar-salida-terramar" {% if not paso.documentacion_terramar.timbrado_completo %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
+                                        {% endif %}
+                                    </div>
+                                    {% endif %}
+
+                                    {% if transferencia_sbh_v2 and paso.requiere_autorizar_salida and not paso.autorizar_salida.registrada %}
+                                    <div class="op-exit-panel operacion-autorizar-salida-box op-transferencia-sbh-revision-final"
+                                         data-paso="{{ paso.nombre }}" data-transferencia-sbh-v2="true"
+                                         data-prosesa-piso1="false" data-registrada="false">
+                                        <div class="op-exit-grid">
+                                            <div>
+                                                <div class="op-lab-title"><i class="fas fa-clipboard-list"></i> Revision de descarga</div>
+                                                {% if paso.autorizar_salida.observacion_referencia %}
+                                                <div class="op-exit-reference">
+                                                    <strong>Referencia descarga</strong><br>
+                                                    {{ paso.autorizar_salida.observacion_referencia }}
+                                                </div>
+                                                {% endif %}
+                                                <label>Observacion descarga</label>
+                                                <textarea class="form-control autorizacion-observacion-descarga"
+                                                          rows="5"
+                                                          {% if not paso.puede_guardar_observacion or paso.autorizar_salida.revision_conformidad.recepcion_conforme %}readonly{% endif %}>{{ paso.autorizar_salida.revision_conformidad.observacion|default:paso.observacion|default:paso.autorizar_salida.observacion_descarga }}</textarea>
+                                                {% if paso.puede_guardar_observacion %}
+                                                <div class="d-flex justify-content-end mt-2">
+                                                    <button type="button" class="btn btn-outline-primary btn-sm btn-guardar-observacion"
+                                                            data-paso="{{ paso.nombre }}" data-observacion-target="autorizar_salida">
+                                                        <i class="fas fa-save mr-1"></i> Guardar observaci&oacute;n
+                                                    </button>
+                                                </div>
+                                                {% elif paso.observacion_registrada %}
+                                                <div class="text-right mt-2"><span class="badge badge-light border text-success"><i class="fas fa-lock mr-1"></i> Observaci&oacute;n registrada</span></div>
+                                                {% endif %}
+                                            </div>
+                                        </div>
+                                        <div class="op-lab-panel op-transferencia-sbh-conforme-card mt-3">
+                                            <div class="op-lab-title"><i class="fas fa-check-double"></i> {% if citacion.CI_CTIPO == 'DESPACHO' %}DESPACHO CONFORME{% else %}RECEPCIÓN CONFORME{% endif %}</div>
+                                            <div class="op-dashboard-muted">Seleccione Sí para registrar la conformidad al pulsar Autorizar Salida.</div>
+                                            <div class="op-auth-toggle op-conforme-toggle">
+                                                <label class="op-auth-option op-conforme-option op-conforme-si"><input type="radio" name="recepcion_conforme_{{ paso.orden }}" value="SI" {% if not paso.activo or not paso.puede_editar or not transferencia_sbh_final.created %}disabled{% endif %}><span><i class="fas fa-check"></i> Sí</span></label>
+                                                <label class="op-auth-option op-conforme-option op-conforme-no is-no"><input type="radio" name="recepcion_conforme_{{ paso.orden }}" value="NO" {% if not paso.activo or not paso.puede_editar or not transferencia_sbh_final.created %}disabled{% endif %}><span><i class="fas fa-times"></i> No</span></label>
+                                            </div>
+                                        </div>
+                                        {% if paso.activo and paso.puede_editar %}
+                                        <div class="op-authorize-final-actions">
+                                            <button type="button" class="op-glass-button is-secondary btn-autorizar-salida-operacion" {% if not transferencia_sbh_final.created %}disabled{% endif %}>
+                                                <i class="op-glass-icon fas fa-check-circle"></i> Autorizar salida
+                                            </button>
+                                        </div>
                                         {% endif %}
                                     </div>
                                     {% endif %}
@@ -5352,7 +5828,9 @@
                                     </div>
                                     {% endif %}
 
-                                    {% if not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa %}
+                                    {% if not paso.requiere_documentacion_despacho_terramar %}
+                                    {% if not paso.requiere_movimiento_sidelifter and not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documento_despacho_servicio and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa and not paso.es_salida_relleno_bodega_externa and not paso.es_retorno_relleno_planta %}
+                                    {% if not paso.ciclo_carga_terramar.activo %}
                                     <div class="form-group">
                                         <label>Observacion</label>
                                         <textarea class="form-control operacion-observacion" data-paso="{{ paso.nombre }}" rows="4" {% if not paso.puede_guardar_observacion %}readonly{% endif %}>{{ paso.observacion }}</textarea>
@@ -5375,11 +5853,13 @@
                                         {% endif %}
                                     </div>
                                     {% endif %}
+                                    {% endif %}
 
-                                    {% if paso.activo and paso.puede_editar and not paso.requiere_recepcion_conforme_servicio and not paso.ciclo_carga_terramar.aplicable and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_ticket_pesaje and not paso.requiere_accion_toma_muestra and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa %}
+                                    {% if paso.activo and paso.puede_editar and not paso.requiere_movimiento_sidelifter and not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documento_despacho_servicio and not paso.ciclo_carga_terramar.aplicable and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_ticket_pesaje and not paso.requiere_accion_toma_muestra and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa and not paso.es_salida_relleno_bodega_externa and not paso.es_retorno_relleno_planta %}
                                     <button type="button" class="btn btn-primary btn-guardar-operacion" data-paso="{{ paso.nombre }}">
                                         <i class="fas fa-save"></i> Guardar paso
                                     </button>
+                                    {% endif %}
                                     {% endif %}
                                     {% endif %}
                                 </div>
@@ -5463,12 +5943,17 @@
                     {method: 'POST', body: form, credentials: 'same-origin', headers: {'X-CSRFToken': getCookie('csrftoken')}}
                 );
                 const data = await response.json();
-                if (!response.ok || !data.success) throw new Error((data.preview && data.preview.errors || []).join(' ') || data.message);
+                if (!response.ok || !data.preview) throw new Error(data.message || 'No fue posible previsualizar la solicitud.');
                 const preview = data.preview;
                 const source = preview.source_data || {};
+                const errores = preview.errors || [];
                 Swal.fire({
                     title: 'Solicitud de traslado SAP',
+                    icon: preview.ready_for_post ? 'info' : 'warning',
                     html: '<div class="text-left">' +
+                        (errores.length ? '<div class="alert alert-warning"><strong>No se puede crear la solicitud SAP:</strong><br>' +
+                            errores.map(escapeHtml).join('<br>') + '</div>' : '') +
+                        '<div><strong>Citación P2:</strong> ' + escapeHtml(source.citacion_p2) + '</div>' +
                         '<div><strong>Endpoint:</strong> ' + escapeHtml(preview.endpoint) + '</div>' +
                         '<div><strong>Origen:</strong> ' + escapeHtml(source.origen) + '</div>' +
                         '<div><strong>Destino:</strong> ' + escapeHtml(source.destino) + '</div>' +
@@ -5524,6 +6009,7 @@
     const OP_CALIDAD_FECHA_INGRESO = "{{ fecha_ingreso_operacion|default:'Sin fecha'|escapejs }}";
     const OP_CALIDAD_CITACION = "{{ citacion.id|escapejs }}";
     const OP_CALIDAD_GUIA_URL = "{{ guia_operacion_url|default:''|escapejs }}";
+    const ENVIAR_VAPOR_URL = "{% url 'ajax_operacion_planta_enviar_vapor' citacion.id %}";
     const FINALIZAR_VAPOR_URL = "{% url 'ajax_operacion_planta_finalizar_vapor' citacion.id %}";
 
     function normalizarCodigoEtapaOperacion(valor) {
@@ -5679,6 +6165,12 @@
             row('CardCode', payload.CardCode || source.card_code) +
             row('Proveedor', source.card_name) +
             row('Documento', [source.folio_prefix, source.folio_number].filter(Boolean).join(' ')) +
+            row('N° guia', source.guia || source.numero_guia || source.folio_number) +
+            row('Pedido SAP', source.pedido_sap) +
+            row('DocEntry pedido', source.doc_entry) +
+            row('Series', payload.Series ?? source.series) +
+            row('FolioPrefixString', payload.FolioPrefixString ?? source.folio_prefix) +
+            row('FolioNumber', payload.FolioNumber ?? source.folio_number) +
             row('Tipo recepción', presentation.tipo_recepcion_label || presentation.tipo_recepcion) +
             row('Documento base SAP', documentoBaseSap) +
             row('ItemCode', documentLine.ItemCode || selectedLine.ItemCode || source.item_code) +
@@ -5689,7 +6181,10 @@
             row('WarehouseCode', documentLine.WarehouseCode || source.warehouse_code) +
             row('LineTotal', documentLine.LineTotal ?? selectedLine.LineTotal) +
             row('Cantidad abierta SAP', source.remaining_open_quantity ?? selectedLine.RemainingOpenQuantity) +
+            row('Lote', source.batch_number || ((documentLine.BatchNumbers || [])[0] || {}).BatchNumber) +
             '</tbody></table></div>' +
+            '<details class="text-left mb-3"><summary>DocumentLines SAP</summary><pre class="bg-light border rounded p-2 mt-2" style="max-height:240px;overflow:auto;">' +
+            escapeHtml(JSON.stringify(payload.DocumentLines || [], null, 2)) + '</pre></details>' +
             '<div class="card mb-3"><div class="card-header text-left py-2"><strong>Warnings / errores</strong></div><div class="card-body py-2">' + warningHtml + '</div></div>' +
             existingHtml +
             '<details class="text-left"><summary>JSON completo del payload</summary><pre class="bg-light border rounded p-2 mt-2" style="max-height:320px;overflow:auto;">' +
@@ -6447,6 +6942,27 @@
         });
     });
 
+    $(document).on('click', '.btn-guardar-conformidad-recepcion-externa', function () {
+        const boton = $(this);
+        const box = boton.closest('.operacion-conformidad-recepcion-externa');
+        const valor = box.find('input[type=radio]:checked').val();
+        if (!valor) {
+            Swal.fire({ icon: 'warning', title: 'Conformidad requerida', text: 'Seleccione Sí o No.' });
+            return;
+        }
+        boton.prop('disabled', true);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_validar_documentacion_terramar' citacion.id %}",
+            type: 'POST',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            data: { accion: 'guardar_conformidad', recepcion_conforme: valor,
+                observacion_conformidad: box.find('.observacion-conformidad-recepcion-externa').val() || '',
+                _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
+            success: response => Swal.fire({ icon: 'success', title: 'Recepción Conforme', text: response.message }).then(() => location.reload()),
+            error: xhr => { const r = xhr.responseJSON || {}; Swal.fire({ icon: 'error', title: 'No fue posible guardar', text: r.message || 'Error de validación.' }); boton.prop('disabled', false); }
+        });
+    });
+
     $(document).on('click', '.btn-validar-documentacion-terramar', function () {
         const boton = $(this);
         const box = boton.closest('.operacion-documentacion-terramar');
@@ -6537,7 +7053,9 @@
         const box = obtenerPreparacionDescargaBoxOperacion(paso);
         const sitio = (box.find('.prep-sitio-descarga').val() || '').trim();
         const bomba = (box.find('.prep-bomba-descarga').val() || '').trim();
-        const estanque = (box.find('.prep-estanque-destino').val() || '').trim();
+        const campoEstanque = box.find('.prep-estanque-destino');
+        const estanque = (campoEstanque.val() || '').trim();
+        const estanqueConfirmado = campoEstanque.attr('data-estanque-confirmado') === 'true';
         const observaciones = (box.find('.prep-observaciones-descarga').val() || '').trim();
         const textoOriginal = boton.html();
 
@@ -6550,7 +7068,13 @@
             return;
         }
         if (!estanque) {
-            Swal.fire({ icon: 'warning', title: 'Estanque requerido', text: 'Debe indicar estanque destino.' });
+            Swal.fire({
+                icon: 'warning',
+                title: 'Estanque requerido',
+                text: estanqueConfirmado
+                    ? 'No existe un estanque destino confirmado para esta recepci&oacute;n.'
+                    : 'Debe indicar estanque destino.'
+            });
             return;
         }
 
@@ -7038,6 +7562,11 @@
     function autorizarSalidaOperacion(box, recepcionConforme, control) {
         const observacion = (box.find('.autorizacion-observacion-descarga').val() || '').trim();
 
+        if (box.find('.op-ticket-salida-validado').length && !box.find('.op-ticket-salida-validado').prop('checked')) {
+            Swal.fire({ icon: 'warning', title: 'Ticket pendiente', text: 'Debe revisar y validar el Ticket de Pesaje de Salida.' });
+            return;
+        }
+
         if (box.find('.operacion-sap-despacho-update-box').length && box.attr('data-sap-updated') !== 'true') {
             const bloqueoSap = mensajeBloqueoSapDespacho(box);
             Swal.fire({ icon: 'warning', title: bloqueoSap.title, text: bloqueoSap.text });
@@ -7051,7 +7580,7 @@
         }
 
         if (!recepcionConforme) {
-            Swal.fire({ icon: 'warning', title: 'Recepcion requerida', text: 'Debe seleccionar Recepcion Conforme: Si o No.' });
+            Swal.fire({ icon: 'warning', title: 'Conformidad requerida', text: 'Debe seleccionar {% if citacion.CI_CTIPO == 'DESPACHO' %}Despacho{% else %}Recepción{% endif %} Conforme: Sí o No.' });
             return;
         }
 
@@ -7061,6 +7590,7 @@
             data: {
                 recepcion_conforme: recepcionConforme,
                 observacion_descarga: observacion,
+                ticket_validado: box.find('.op-ticket-salida-validado').prop('checked') ? '1' : '',
                 _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
                 empresa_id: OPERACION_PLANTA_EMPRESA_ID
             },
@@ -7210,23 +7740,12 @@
             }
         });
     });
-    $(document).on('click', '.btn-guardar-tk-final-new-jersey-p3', function () {
-        const boton = $(this), box = boton.closest('.operacion-transferencia-sap-new-jersey-p3-box');
-        $.ajax({
-            url: "{% url 'ajax_operacion_planta_guardar_tk_final_new_jersey_p3' citacion.id %}", type: 'POST',
-            data: {_empresa_id: OPERACION_PLANTA_EMPRESA_ID, tk_destino: box.find('.tk-destino-final-new-jersey-p3').val()},
-            headers: {'X-CSRFToken': getCookie('csrftoken')}, beforeSend: () => boton.prop('disabled', true),
-            success: respuesta => Swal.fire('TK final guardado', respuesta.message, 'success').then(() => location.reload()),
-            error: xhr => { boton.prop('disabled', false); Swal.fire('No fue posible guardar', (xhr.responseJSON || {}).message || 'Revise el TK seleccionado.', 'warning'); }
-        });
-    });
-
     function mostrarPreviewTransferenciaSapNewJerseyP3(respuesta) {
         const preview = respuesta.preview || {}, source = preview.source_data || {};
         const valor = dato => escapeHtml(dato === null || dato === undefined || dato === '' ? '-' : String(dato));
         const filas = [
             ['Endpoint', 'POST /StockTransfers'], ['Ingreso P1', source.ingreso_p1_docentry],
-            ['Solicitud P2', source.solicitud_p2_docentry], ['Origen', source.origen], ['Destino final', source.destino],
+            ['Solicitud P2', source.solicitud_p2_docentry], ['Origen', source.origen], ['Destino heredado de P2', source.destino],
             ['ItemCode', source.item_code], ['Lote', source.batch_number], ['Peso real', source.peso_real_kg == null ? '-' : source.peso_real_kg + ' kg'],
             ['Cantidad SAP', source.quantity_mt == null ? '-' : source.quantity_mt + ' MT']
         ].map(fila => '<tr><th class="text-left pr-3">' + valor(fila[0]) + '</th><td class="text-left">' + valor(fila[1]) + '</td></tr>').join('');
@@ -7440,6 +7959,14 @@
         autorizarSalidaOperacion(box, recepcionConforme, button);
     });
 
+    $(document).on('change', '.op-ticket-salida-validado', function () {
+        const box = $(this).closest('.operacion-autorizar-salida-box');
+        box.find('.btn-autorizar-salida-operacion').prop('disabled', !this.checked);
+        if (box.find('.op-conforme-toggle input[type="radio"]:checked').length) {
+            box.find('.op-authorize-final-actions').prop('hidden', !this.checked);
+        }
+    });
+
     $(document).on('click', '.op-conforme-option', function (event) {
         const opcion = $(this);
         const input = opcion.find('input[type="radio"]');
@@ -7459,6 +7986,17 @@
         event.preventDefault();
         const toggle = opcion.closest('.op-conforme-toggle');
         const box = opcion.closest('.operacion-autorizar-salida-box');
+        if (box.attr('data-transferencia-sbh-v2') === 'true') {
+            input.prop('checked', true);
+            toggle.find('.op-conforme-option').removeClass('active');
+            opcion.addClass('active');
+            box.find('.op-authorize-final-actions').prop('hidden', input.val() !== 'SI');
+            return;
+        }
+        if (box.find('.op-ticket-salida-validado').length && input.val() === 'NO' && !(box.find('.autorizacion-observacion-descarga').val() || '').trim()) {
+            Swal.fire({ icon: 'warning', title: 'Observación requerida', text: 'Debe ingresar una observación cuando la recepción no es conforme.' });
+            return;
+        }
         input.prop('checked', true);
         toggle.find('.op-conforme-option').removeClass('active');
         opcion.addClass('active');
@@ -7466,7 +8004,7 @@
             url: "{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}", type: 'POST',
             data: { accion: 'guardar_conformidad', recepcion_conforme: input.val() || '', observacion_descarga: (box.find('.autorizacion-observacion-descarga').val() || '').trim(), _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
             headers: { 'X-CSRFToken': getCookie('csrftoken') },
-            success: response => { box.find('.op-conforme-toggle input[type="radio"]').prop('disabled', true); box.find('.autorizacion-observacion-descarga').prop('readonly', true); box.find('.op-authorize-final-actions').prop('hidden', false); Swal.fire({ icon: 'success', title: 'Conformidad registrada', text: response.message }); },
+            success: response => { box.find('.op-conforme-toggle input[type="radio"]').prop('disabled', true); box.find('.autorizacion-observacion-descarga').prop('readonly', true); box.find('.op-authorize-final-actions').prop('hidden', box.attr('data-prosesa-piso1') === 'true' && !box.find('.op-ticket-salida-validado').prop('checked')); Swal.fire({ icon: 'success', title: 'Conformidad registrada', text: response.message }); },
             error: xhr => { const r=xhr.responseJSON||{}; Swal.fire({ icon:'error', title:'No fue posible guardar', text:r.message||'Error de conformidad.' }); }
         });
     });
@@ -7476,6 +8014,38 @@
         const box = form.closest('.operacion-confirmar-salida-box');
         form.find('input[name="observacion"]').val((box.find('.confirmar-salida-observacion').val() || '').trim());
     });
+
+    $(document).on('submit', '.form-movimiento-sidelifter', function (event) {
+        event.preventDefault();
+        const form = $(this);
+        const boton = form.find('button[type="submit"]');
+        boton.prop('disabled', true);
+        $.ajax({
+            url: form.attr('action'),
+            type: 'POST',
+            data: form.serialize(),
+            success: function () { window.location.reload(); },
+            error: function (xhr) {
+                boton.prop('disabled', false);
+                const respuesta = xhr.responseJSON || {};
+                Swal.fire({icon: 'error', title: 'Movimiento no registrado', text: respuesta.message || 'Revise el estado del movimiento.'});
+            }
+        });
+    });
+
+    function actualizarTiempoMovimientoSidelifter() {
+        $('.movimiento-sidelifter-tiempo[data-inicio-iso]').each(function () {
+            const inicio = Date.parse($(this).attr('data-inicio-iso'));
+            if (isNaN(inicio)) return;
+            const total = Math.max(0, Math.floor((Date.now() - inicio) / 1000));
+            const partes = [Math.floor(total / 3600), Math.floor(total % 3600 / 60), total % 60];
+            $(this).text(partes.map(function (valor) { return String(valor).padStart(2, '0'); }).join(':'));
+        });
+    }
+    if ($('.movimiento-sidelifter-tiempo[data-inicio-iso]').length) {
+        actualizarTiempoMovimientoSidelifter();
+        window.setInterval(actualizarTiempoMovimientoSidelifter, 1000);
+    }
 
     $(document).on('click', '.btn-resolver-revision-calidad', function () {
         const boton = $(this);
@@ -7547,14 +8117,22 @@
     function registrarResultadoCalidadOperacion(boton) {
         const resultado = boton.data('resultado');
         const calidadBox = boton.closest('.operacion-calidad-box');
+        const esManual = calidadBox.hasClass('calidad-manual');
         const paso = calidadBox.data('paso');
-        const textarea = obtenerObservacionPasoOperacion(paso);
+        const textarea = esManual
+            ? calidadBox.find('.calidad-manual-observacion')
+            : obtenerObservacionPasoOperacion(paso);
+        const comentario = String(textarea.val() || '').trim();
+        if (esManual && resultado === 'RECHAZADO' && !comentario) {
+            Swal.fire({ icon: 'warning', title: 'Motivo requerido', text: 'Indique el motivo del rechazo.' });
+            return;
+        }
         const archivoInput = calidadBox.find('.operacion-calidad-documento')[0];
         const textoOriginal = boton.html();
         const formData = new FormData();
 
         formData.append('resultado_calidad', resultado);
-        formData.append('comentario', textarea.val() || '');
+        formData.append('comentario', comentario);
         formData.append('_empresa_id', OPERACION_PLANTA_EMPRESA_ID);
         formData.append('empresa_id', OPERACION_PLANTA_EMPRESA_ID);
         if (archivoInput && archivoInput.files && archivoInput.files.length) {
@@ -7595,7 +8173,9 @@
                 }
                 calidadBox.attr('data-calidad-registrada', 'true').data('calidad-registrada', true);
                 calidadBox.find('.operacion-calidad-documento').prop('disabled', true);
-                calidadBox.find('.op-lab-result-card').html(detalle.join('<br>'));
+                if (!esManual) {
+                    calidadBox.find('.op-lab-result-card').html(detalle.join('<br>'));
+                }
 
                 Swal.fire({ icon: 'success', title: 'Resultado registrado', text: response.message || 'Resultado de calidad registrado.' }).then(function () {
                     location.reload();
@@ -7605,7 +8185,11 @@
                 calidadBox.find('.btn-resultado-calidad').prop('disabled', false);
                 boton.html(textoOriginal);
                 const response = xhr.responseJSON || {};
-                Swal.fire({ icon: 'error', title: 'No fue posible registrar', text: response.message || ('Error HTTP ' + xhr.status + ' al registrar calidad.') });
+                const alerta = Swal.fire({ icon: 'error', title: 'No fue posible registrar', text: response.message || ('Error HTTP ' + xhr.status + ' al registrar calidad.') });
+                {% if transferencia_sbh_v2 %}
+                // Recargar evidencia persistida y el botón de reenvío, sin reenviar SAP.
+                if (response.status) alerta.then(function () { location.reload(); });
+                {% endif %}
             }
         });
     }
@@ -7715,7 +8299,7 @@
     $(document).on('click', '.btn-resultado-calidad', function () {
         const boton = $(this);
         const calidadBox = boton.closest('.operacion-calidad-box');
-        if (String(calidadBox.attr('data-validacion-calidad')) !== 'true') {
+        if (!calidadBox.hasClass('calidad-manual') && String(calidadBox.attr('data-validacion-calidad')) !== 'true') {
             Swal.fire({
                 icon: 'warning',
                 title: 'Validacion requerida',
@@ -7724,6 +8308,40 @@
             return;
         }
         registrarResultadoCalidadOperacion(boton);
+    });
+
+    function copiarTextoCalidad(texto) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(texto);
+        }
+        const temporal = $('<textarea>').val(texto).appendTo('body');
+        temporal[0].select();
+        const copiado = document.execCommand('copy');
+        temporal.remove();
+        return copiado ? Promise.resolve() : Promise.reject();
+    }
+
+    $(document).on('click', '.btn-copiar-campo-calidad, .btn-copiar-datos-calidad', function () {
+        const boton = $(this);
+        const panel = boton.closest('.datos-para-calidad');
+        const datos = panel.find('[data-calidad-campo]').map(function () {
+            return {
+                campo: $(this).attr('data-calidad-campo'),
+                valor: $(this).attr('data-copy-value') || 'Sin información'
+            };
+        }).get();
+        const campo = boton.data('campo');
+        const seleccionado = datos.find(function (dato) {
+            return dato.campo === campo;
+        });
+        const texto = campo ? (seleccionado ? seleccionado.valor : '') : datos.map(function (dato) {
+            return dato.valor;
+        }).join('\t');
+        copiarTextoCalidad(texto).then(function () {
+            Swal.fire({ icon: 'success', title: 'Copiado', timer: 1000, showConfirmButton: false });
+        }).catch(function () {
+            Swal.fire({ icon: 'warning', title: 'No se pudo copiar', text: 'Seleccione el dato manualmente.' });
+        });
     });
 
     $(document).on('click', '.btn-accion-toma-muestra', function () {
@@ -7785,6 +8403,43 @@
         });
     });
 
+    $(document).on('click', '.btn-enviar-vapor', function () {
+        const boton = $(this);
+        const paso = boton.data('paso');
+        const textoOriginal = boton.html();
+
+        $.ajax({
+            url: ENVIAR_VAPOR_URL,
+            type: 'POST',
+            data: {
+                paso: paso,
+                _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
+                empresa_id: OPERACION_PLANTA_EMPRESA_ID
+            },
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            beforeSend: function () {
+                boton.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Enviando...');
+            },
+            success: function (response) {
+                if (!response.success) {
+                    boton.prop('disabled', false).html(textoOriginal);
+                    Swal.fire({ icon: 'error', title: 'Error', text: response.message || 'No fue posible iniciar Vapor.' });
+                    return;
+                }
+                Swal.fire({ icon: 'success', title: 'Vapor iniciado', text: response.message || 'Camion enviado a Vapor.' }).then(function () {
+                    location.reload();
+                });
+            },
+            error: function (xhr) {
+                boton.prop('disabled', false).html(textoOriginal);
+                const response = xhr.responseJSON || {};
+                Swal.fire({ icon: 'error', title: 'No fue posible iniciar Vapor', text: response.message || ('Error HTTP ' + xhr.status + '.') });
+            }
+        });
+    });
+
     $(document).on('click', '.btn-finalizar-toma-muestra', function () {
         const paso = $(this).data('paso');
         const tomaBox = obtenerTomaMuestraBoxOperacion(paso);
@@ -7805,13 +8460,15 @@
     $(document).on('click', '.btn-finalizar-vapor', function () {
         const boton = $(this);
         const textoOriginal = boton.html();
+        const observacion = boton.closest('.operacion-vapor-box').find('.operacion-vapor-observacion').val() || '';
 
         $.ajax({
             url: FINALIZAR_VAPOR_URL,
             type: 'POST',
             data: {
                 _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
-                empresa_id: OPERACION_PLANTA_EMPRESA_ID
+                empresa_id: OPERACION_PLANTA_EMPRESA_ID,
+                observacion: observacion
             },
             headers: {
                 'X-CSRFToken': getCookie('csrftoken')
@@ -7844,20 +8501,41 @@
         const mopBox = ticketBox.find('.operacion-ticket-mop');
         const estado = mopBox.find('.operacion-ticket-mop-estado');
         const nombre = mopBox.find('.operacion-ticket-mop-nombre');
+        const tipo = mopBox.find('.operacion-ticket-mop-tipo');
+        const diferencia = mopBox.find('.operacion-ticket-mop-diferencia');
+        const estadoDetalle = mopBox.find('.operacion-ticket-mop-estado-detalle');
+        const mensaje = mopBox.find('.operacion-ticket-mop-mensaje');
         const descarga = mopBox.find('.btn-descargar-ticket-mop');
-        const reintento = mopBox.find('.btn-reintentar-ticket-mop');
+        const obtener = mopBox.find('.btn-obtener-ticket-mop');
         mopBox.attr('data-mop-ok', response.mop_ok ? 'true' : 'false');
         estado
             .text(response.mop_ok ? 'DISPONIBLE' : 'PENDIENTE')
             .toggleClass('badge-success', !!response.mop_ok)
             .toggleClass('badge-warning', !response.mop_ok);
         nombre.text(response.mop_ok
-            ? (response.mop_nombre || 'Ticket MOP disponible.')
-            : (response.mop_mensaje || 'El Ticket MOP / Ejes todavía no está disponible.'));
+            ? (response.mop_nombre || '-')
+            : '-');
+        tipo.text(response.mop_ok ? (response.mop_tipo || '-') : '-');
+        diferencia.text(response.mop_ok
+            ? (String(response.mop_diferencia_minutos || 0) + ' minutos respecto al COM_SAL')
+            : '-');
+        estadoDetalle.text(response.mop_ok ? 'Asociado' : 'Pendiente');
+        const mensajePendiente = response.msg === 'Primero debe obtener el Ticket de Pesaje de Salida.'
+            ? 'Pendiente: primero debe obtener el Ticket de Pesaje de Salida.'
+            : 'Pendiente: debe obtener el Ticket MOP / Pesaje por Ejes.';
+        mensaje
+            .text(response.mop_ok
+                ? 'Ticket MOP / Pesaje por Ejes asociado correctamente.'
+                : mensajePendiente)
+            .toggleClass('alert-success', !!response.mop_ok)
+            .toggleClass('alert-warning', !response.mop_ok);
         descarga
             .attr('href', response.mop_download_url || '#')
             .toggleClass('d-none', !response.mop_ok);
-        reintento.toggleClass('d-none', !!response.mop_ok);
+        obtener.toggleClass('d-none', !!response.mop_ok);
+        ticketBox.find('.btn-finalizar-ticket-pesaje')
+            .prop('disabled', !response.mop_ok)
+            .attr('aria-disabled', response.mop_ok ? 'false' : 'true');
     }
 
     function actualizarTicketEstandarOperacion(ticketBox, response) {
@@ -7876,117 +8554,353 @@
         ticketBox.find('.btn-descargar-ticket-pesaje')
             .attr('href', response.download_url || '#')
             .removeClass('d-none');
-        ticketBox.find('.btn-finalizar-ticket-pesaje').prop('disabled', false);
+        ticketBox.find('.btn-finalizar-ticket-pesaje')
+            .prop('disabled', !!response.historico_bloqueado)
+            .attr('aria-disabled', response.historico_bloqueado ? 'true' : 'false');
+        const mopBox = ticketBox.find('.operacion-ticket-mop');
+        if (mopBox.length && mopBox.attr('data-mop-ok') !== 'true') {
+            mopBox.find('.operacion-ticket-mop-mensaje')
+                .text('Pendiente: debe obtener el Ticket MOP / Pesaje por Ejes.');
+            mopBox.find('.btn-obtener-ticket-mop').removeClass('d-none').prop('disabled', false);
+            ticketBox.find('.btn-finalizar-ticket-pesaje')
+                .prop('disabled', true)
+                .attr('aria-disabled', 'true');
+        }
     }
 
-    $(document).on('click', '.btn-obtener-ticket-pesaje', function () {
+    function mostrarReemplazoTicketEntrada(ticketBox, response) {
+        const reemplazar = ticketBox.find('.btn-reemplazar-ticket-entrada');
+        if (!reemplazar.length) return false;
+        const datoId = response.dato_id || response.ticket_id || '';
+        reemplazar.attr('data-dato-id', datoId).toggleClass('d-none', !datoId);
+        ticketBox.find('.btn-eliminar-ticket-entrada')
+            .attr('data-dato-id', datoId).toggleClass('d-none', !datoId);
+        ticketBox.find('.operacion-ticket-actions > .operacion-ticket-frozen-pill').removeClass('d-none');
+        return true;
+    }
+
+    function mostrarReemplazoTicketSalida(ticketBox, response) {
+        const reemplazar = ticketBox.find('.btn-reemplazar-ticket-salida');
+        if (!reemplazar.length) return false;
+        const datoId = response.dato_id || '';
+        reemplazar.attr('data-dato-id', datoId).toggleClass('d-none', !datoId);
+        ticketBox.find('.btn-eliminar-ticket-salida')
+            .attr('data-dato-id', datoId).toggleClass('d-none', !datoId);
+        ticketBox.find('.operacion-ticket-actions > .operacion-ticket-frozen-pill').removeClass('d-none');
+        return !!datoId;
+    }
+
+    function limpiarTicketEntradaVisual(ticketBox) {
+        ticketBox.attr('data-ticket-obtenido', 'false').data('ticket-obtenido', false);
+        ticketBox.find('.operacion-ticket-peso').val('');
+        ticketBox.find('.operacion-ticket-folio').text('Sin ticket');
+        ticketBox.find('.operacion-ticket-observacion')
+            .text('Sin observacion').addClass('operacion-ticket-card-value-muted');
+        ticketBox.find('.operacion-ticket-pdf-name')
+            .text('Sin PDF congelado').addClass('operacion-ticket-card-value-muted');
+        ticketBox.find('.btn-descargar-ticket-pesaje').attr('href', '#').addClass('d-none');
+        ticketBox.find('.operacion-ticket-info').removeClass('is-frozen')
+            .html('<i class="fas fa-hourglass-half"></i> <span class="operacion-ticket-empty">Pendiente: debe obtener el ticket COM_ENT antes de guardar este paso.</span>');
+        ticketBox.find('.operacion-ticket-actions > .operacion-ticket-frozen-pill').addClass('d-none');
+        ticketBox.find('.operacion-ticket-actions > .btn-obtener-ticket-pesaje')
+            .removeClass('d-none').prop('disabled', false);
+        ticketBox.find('.btn-finalizar-ticket-pesaje').prop('disabled', true).attr('aria-disabled', 'true');
+        ticketBox.find('.ticket-entrada-warning').remove();
+        ticketBox.find('.btn-reemplazar-ticket-entrada')
+            .attr('data-dato-id', '').addClass('d-none').prop('disabled', false);
+        ticketBox.find('.btn-eliminar-ticket-entrada')
+            .attr('data-dato-id', '').addClass('d-none').prop('disabled', false);
+    }
+
+    function copiarTextoPesaje(texto) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(texto);
+        }
+        return new Promise(function (resolve, reject) {
+            const temporal = document.createElement('textarea');
+            temporal.value = texto;
+            temporal.style.position = 'fixed';
+            temporal.style.opacity = '0';
+            document.body.appendChild(temporal);
+            temporal.select();
+            const copiado = document.execCommand('copy');
+            temporal.remove();
+            copiado ? resolve() : reject(new Error('No se pudo copiar'));
+        });
+    }
+
+    $(document).on('click', '.copiar-dato-pesaje', function () {
+        copiarTextoPesaje($(this).closest('.dato-sistema-pesaje').find('.dato-pesaje-value').text().trim())
+            .then(function () { Swal.fire({icon: 'success', title: 'Copiado', timer: 900, showConfirmButton: false}); })
+            .catch(function () { Swal.fire({icon: 'error', text: 'No se pudo copiar el dato.'}); });
+    });
+    $(document).on('click', '.copiar-datos-pesaje-todo', function () {
+        const lineas = $(this).closest('.datos-sistema-pesaje').find('.dato-sistema-pesaje').map(function () {
+            return $(this).find('.dato-pesaje-label').text().trim() + ': ' +
+                $(this).find('.dato-pesaje-value').text().trim();
+        }).get();
+        copiarTextoPesaje(lineas.join('\n'))
+            .then(function () { Swal.fire({icon: 'success', title: 'Datos copiados', timer: 900, showConfirmButton: false}); })
+            .catch(function () { Swal.fire({icon: 'error', text: 'No se pudieron copiar los datos.'}); });
+    });
+    $(document).on('click', '.btn-reemplazar-ticket-entrada, .btn-eliminar-ticket-entrada', function () {
         const boton = $(this);
-        const paso = boton.data('paso');
-        const tipoTicket = String(boton.data('tipo-ticket') || '');
-        const citacionId = "{{ citacion.id|escapejs }}";
-        const patenteVisible = "{{ patente|default:''|escapejs }}";
-        const ticketUrl = "{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}";
-        const ticketBox = obtenerTicketBoxOperacion(paso);
-        const textoOriginal = boton.html();
-        const esReintentoMop = boton.hasClass('btn-reintentar-ticket-mop');
-        let solicitudProcesada = false;
-        const ticketRequestData = {
-            citacion_id: citacionId,
+        const ticketBox = boton.closest('.operacion-ticket-pesaje');
+        const eliminar = boton.hasClass('btn-eliminar-ticket-entrada');
+        if (eliminar && !window.confirm('¿Eliminar el ticket de entrada seleccionado?')) return;
+        boton.prop('disabled', true);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_reemplazar_ticket_entrada' %}",
+            type: 'POST',
+            headers: {'X-CSRFToken': getCookie('csrftoken')},
+            data: {
+                citacion_id: boton.attr('data-citacion-id'),
+                dato_id: boton.attr('data-dato-id'),
+                accion: eliminar ? 'eliminar' : 'reemplazar',
+                paso_nombre: boton.attr('data-paso'),
+                _empresa_id: boton.attr('data-empresa-id'),
+                empresa_id: boton.attr('data-empresa-id')
+            },
+            success: function (response) {
+                if (!response.valid) {
+                    boton.prop('disabled', false);
+                    Swal.fire({icon: 'error', title: eliminar ? 'No se pudo eliminar' : 'No se pudo reemplazar', text: response.msg || 'Error al desvincular el ticket.'});
+                    return;
+                }
+                if (eliminar) {
+                    window.location.reload();
+                } else {
+                    limpiarTicketEntradaVisual(ticketBox);
+                }
+            },
+            error: function (xhr) {
+                boton.prop('disabled', false);
+                Swal.fire({icon: 'error', title: eliminar ? 'No se pudo eliminar' : 'No se pudo reemplazar', text: (xhr.responseJSON || {}).msg || 'Error al desvincular el ticket.'});
+            }
+        });
+    });
+
+    $(document).on('click', '.btn-reemplazar-ticket-salida, .btn-eliminar-ticket-salida', function () {
+        const boton = $(this);
+        const eliminar = boton.hasClass('btn-eliminar-ticket-salida');
+        Swal.fire({
+            icon: 'warning',
+            title: eliminar ? 'Eliminar ticket de salida' : 'Reemplazar ticket de salida',
+            text: eliminar
+                ? 'Se desvinculará solo el ticket de salida seleccionado. El archivo original no se borrará.'
+                : 'Se desvinculará el COM_SAL actual y, si corresponde, su MOP/Ejes. Los archivos originales no se borrarán.',
+            showCancelButton: true,
+            confirmButtonText: eliminar ? 'Eliminar ticket' : 'Reemplazar ticket',
+            cancelButtonText: 'Cancelar'
+        }).then(function (resultado) {
+            if (!resultado.isConfirmed) return;
+            boton.prop('disabled', true);
+            $.ajax({
+                url: "{% url 'ajax_operacion_planta_reemplazar_ticket_salida' %}",
+                type: 'POST',
+                headers: {'X-CSRFToken': getCookie('csrftoken')},
+                data: {
+                    citacion_id: boton.attr('data-citacion-id'),
+                    dato_id: boton.attr('data-dato-id'),
+                    accion: eliminar ? 'eliminar' : 'reemplazar',
+                    _empresa_id: boton.attr('data-empresa-id'),
+                    empresa_id: boton.attr('data-empresa-id')
+                },
+                success: function (response) {
+                    if (!response.valid) {
+                        boton.prop('disabled', false);
+                        Swal.fire({icon: 'error', title: eliminar ? 'No se pudo eliminar' : 'No se pudo reemplazar', text: response.msg || 'Error al desvincular el ticket.'});
+                        return;
+                    }
+                    Swal.fire({icon: 'success', title: 'Ticket desvinculado', text: response.msg}).then(function () {
+                        window.location.reload();
+                    });
+                },
+                error: function (xhr) {
+                    boton.prop('disabled', false);
+                    Swal.fire({icon: 'error', title: eliminar ? 'No se pudo eliminar' : 'No se pudo reemplazar', text: (xhr.responseJSON || {}).msg || 'Error al desvincular el ticket.'});
+                }
+            });
+        });
+    });
+
+    function htmlSeguroTicket(valor) {
+        return $('<div>').text(valor == null ? '' : String(valor)).html();
+    }
+
+    function datosSolicitudTicket(paso) {
+        return {
+            citacion_id: "{{ citacion.id }}",
             paso_nombre: paso,
             _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
             empresa_id: OPERACION_PLANTA_EMPRESA_ID
         };
+    }
 
-        console.group('[TICKET_PESAJE_DEBUG] Obtener ticket');
-        console.log('[TICKET_PESAJE_DEBUG] REQUEST', {
-            citacion_id: citacionId,
-            patente: patenteVisible,
-            tipo_ticket: tipoTicket,
-            paso: paso,
-            url: ticketUrl
+    function aplicarTicketConfirmado(boton, ticketBox, tipoTicket, textoOriginal, response) {
+        actualizarTicketEstandarOperacion(ticketBox, response);
+        const permiteReemplazo = mostrarReemplazoTicketEntrada(ticketBox, response)
+            || mostrarReemplazoTicketSalida(ticketBox, response);
+        if (permiteReemplazo) {
+            boton.prop('disabled', false).html(textoOriginal).addClass('d-none');
+        } else {
+            boton.addClass('d-none').prop('disabled', false).html(textoOriginal);
+        }
+        Swal.fire({
+            icon: 'success',
+            title: 'Ticket ' + tipoTicket + ' confirmado y congelado',
+            text: 'Peso obtenido: ' + (response.peso_neto || '')
+        }).then(function () {
+            if (response.recargar_operacion) window.location.reload();
         });
-        console.log('[TICKET_PESAJE_DEBUG] GET enviado:', ticketRequestData);
+    }
 
+    function registrarCancelacionTicket(paso, previewToken) {
+        const data = datosSolicitudTicket(paso);
+        data.accion = 'cancelar';
+        data.preview_token = previewToken || '';
         $.ajax({
-            url: ticketUrl,
-            type: 'GET',
-            data: ticketRequestData,
-            beforeSend: function () {
-                boton.prop('disabled', true).html('<i class="op-glass-icon fas fa-spinner fa-spin"></i> ' + (esReintentoMop ? 'Buscando MOP...' : 'Buscando ticket...'));
-            },
-            success: function (response, _textStatus, xhr) {
-                console.log('[TICKET_PESAJE_DEBUG] HTTP status:', xhr.status);
-                console.log('[TICKET_PESAJE_DEBUG] Respuesta JSON:', response);
-                solicitudProcesada = true;
-                if (!response.valid) {
+            url: "{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}",
+            type: 'POST',
+            headers: {'X-CSRFToken': getCookie('csrftoken')},
+            data: data
+        });
+    }
+
+    function confirmarCandidatoTicket(boton, ticketBox, paso, tipoTicket, textoOriginal, response) {
+        const advertencias = (response.advertencias || []).map(function (item) {
+            return '<div class="alert alert-warning py-2 mt-2 mb-0">' + htmlSeguroTicket(item) + '</div>';
+        }).join('');
+        const html = '<div class="text-left">' +
+            '<p><strong>Patente:</strong> ' + htmlSeguroTicket(response.patente) + '</p>' +
+            '<p><strong>Tipo:</strong> ' + htmlSeguroTicket(response.tipo_label) + '</p>' +
+            '<p><strong>Folio:</strong> ' + htmlSeguroTicket(response.folio) + '</p>' +
+            '<p><strong>Fecha:</strong> ' + htmlSeguroTicket(response.fecha_ticket) + '</p>' +
+            '<p><strong>Hora:</strong> ' + htmlSeguroTicket(response.hora_ticket) + '</p>' +
+            '<p><strong>Peso:</strong> ' + htmlSeguroTicket(response.peso_neto) + ' kg</p>' +
+            '<p><strong>Archivo:</strong> ' + htmlSeguroTicket(response.nombre_archivo_pdf) + '</p>' +
+            advertencias +
+            '<hr><p class="mb-0"><strong>USTED ESTÁ APROBANDO UN TICKET CON FECHA/HORA: ' +
+            htmlSeguroTicket(response.fecha_ticket + ' ' + response.hora_ticket) +
+            '</strong></p><p>¿Confirma que este ticket corresponde a la operación actual?</p></div>';
+        Swal.fire({
+            icon: (response.advertencias || []).length ? 'warning' : 'question',
+            title: 'CONFIRMAR TICKET DE PESAJE DE ' + (tipoTicket === 'ENT' ? 'ENTRADA' : 'SALIDA'),
+            html: html,
+            showCancelButton: true,
+            showDenyButton: true,
+            confirmButtonText: 'Confirmar ticket',
+            denyButtonText: 'Buscar nuevamente',
+            cancelButtonText: 'Cancelar',
+            width: 680
+        }).then(function (resultadoModal) {
+            if (resultadoModal.isDenied) {
+                buscarTicketPesaje(boton, textoOriginal);
+                return;
+            }
+            if (!resultadoModal.isConfirmed) {
+                registrarCancelacionTicket(paso, response.preview_token);
+                return;
+            }
+            const data = datosSolicitudTicket(paso);
+            data.accion = 'confirmar';
+            data.preview_token = response.preview_token;
+            boton.prop('disabled', true).html('<i class="op-glass-icon fas fa-spinner fa-spin"></i> Confirmando...');
+            $.ajax({
+                url: "{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}",
+                type: 'POST',
+                headers: {'X-CSRFToken': getCookie('csrftoken')},
+                data: data,
+                success: function (confirmado) {
+                    aplicarTicketConfirmado(boton, ticketBox, tipoTicket, textoOriginal, confirmado);
+                },
+                error: function (xhr) {
                     boton.prop('disabled', false).html(textoOriginal);
-                    Swal.fire({ icon: 'warning', title: 'Ticket no disponible', text: response.msg || 'No fue posible obtener el ticket.' });
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'El ticket no fue congelado',
+                        text: (xhr.responseJSON || {}).msg || 'Debe buscar y confirmar nuevamente.'
+                    });
+                }
+            });
+        });
+    }
+
+    function buscarTicketPesaje(boton, textoOriginal) {
+        const paso = boton.data('paso');
+        const tipoTicket = String(boton.data('tipo-ticket') || '');
+        const ticketBox = obtenerTicketBoxOperacion(paso);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}",
+            type: 'GET',
+            data: datosSolicitudTicket(paso),
+            beforeSend: function () {
+                boton.prop('disabled', true).html('<i class="op-glass-icon fas fa-spinner fa-spin"></i> Buscando nuevamente...');
+            },
+            success: function (response) {
+                boton.prop('disabled', false).html(textoOriginal);
+                if (response.guardado) {
+                    aplicarTicketConfirmado(boton, ticketBox, tipoTicket, textoOriginal, response);
                     return;
                 }
+                confirmarCandidatoTicket(boton, ticketBox, paso, tipoTicket, textoOriginal, response);
+            },
+            error: function (xhr) {
+                boton.prop('disabled', false).html(textoOriginal);
+                const response = xhr.responseJSON || {};
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Ticket no disponible',
+                    text: response.msg || 'No existe todavía un ticket válido reciente.',
+                    showCancelButton: true,
+                    confirmButtonText: 'Buscar nuevamente',
+                    cancelButtonText: 'Cerrar'
+                }).then(function (resultadoModal) {
+                    if (resultadoModal.isConfirmed) buscarTicketPesaje(boton, textoOriginal);
+                });
+            }
+        });
+    }
 
-                actualizarTicketEstandarOperacion(ticketBox, response);
+    $(document).on('click', '.btn-obtener-ticket-pesaje', function () {
+        const boton = $(this);
+        buscarTicketPesaje(boton, boton.html());
+    });
+
+    $(document).on('click', '.btn-obtener-ticket-mop', function () {
+        const boton = $(this);
+        const ticketBox = boton.closest('.operacion-ticket-pesaje');
+        const textoOriginal = boton.html();
+
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_obtener_ticket_mop' %}",
+            type: 'POST',
+            headers: {'X-CSRFToken': getCookie('csrftoken')},
+            data: {
+                citacion_id: boton.attr('data-citacion-id'),
+                _empresa_id: boton.attr('data-empresa-id'),
+                empresa_id: boton.attr('data-empresa-id')
+            },
+            beforeSend: function () {
+                boton.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Buscando MOP / Ejes...');
+            },
+            success: function (response) {
                 actualizarTicketMopOperacion(ticketBox, response);
-                if (esReintentoMop) {
-                    if (response.mop_ok) {
-                        boton.addClass('d-none');
-                    } else {
-                        boton.prop('disabled', false).html(textoOriginal);
-                    }
-                } else {
-                    boton.replaceWith('<div class="operacion-ticket-frozen-pill"><i class="fas fa-check-circle"></i> Ticket ya congelado</div>');
-                }
-
-                if (response.recargar_operacion) {
-                    window.setTimeout(function () { window.location.reload(); }, 700);
-                }
-
-                if (response.mop_requerido && !response.mop_ok) {
-                    Swal.fire({
-                        icon: 'info',
-                        title: 'Ticket de salida obtenido',
-                        text: 'Ticket de pesaje de salida obtenido correctamente. El Ticket MOP / Ejes todavía no está disponible.'
-                    });
-                } else {
-                    Swal.fire({
-                        icon: 'success',
-                        title: response.mop_requerido ? 'Tickets de salida obtenidos' : ('Ticket ' + tipoTicket + ' congelado'),
-                        text: response.mop_requerido ? response.mop_mensaje : ('Peso obtenido: ' + (response.peso_neto || ''))
-                    });
-                }
+                Swal.fire({
+                    icon: 'success',
+                    title: 'Ticket MOP / Pesaje por Ejes obtenido',
+                    text: response.mop_mensaje || 'Documento asociado correctamente.'
+                });
             },
             error: function (xhr) {
                 const response = xhr.responseJSON || {};
-                console.log('[TICKET_PESAJE_DEBUG] HTTP status:', xhr.status);
-                console.log('[TICKET_PESAJE_DEBUG] Respuesta JSON:', xhr.responseJSON || null);
-                console.error('[TICKET_PESAJE_DEBUG] ERROR', {
-                    status: xhr.status,
-                    statusText: xhr.statusText,
-                    respuesta: xhr.responseJSON || null
-                });
-                if (response.guardado) {
-                    solicitudProcesada = true;
-                    actualizarTicketEstandarOperacion(ticketBox, response);
-                    actualizarTicketMopOperacion(ticketBox, response);
-                    if (!esReintentoMop) {
-                        boton.replaceWith('<div class="operacion-ticket-frozen-pill"><i class="fas fa-check-circle"></i> Ticket ya congelado</div>');
-                    } else {
-                        boton.prop('disabled', false).html(textoOriginal);
-                    }
-                }
-                const detalle = response.msg || response.mop_mensaje || response.message || ('Error HTTP ' + xhr.status + ' al obtener el ticket de pesaje.');
-                const errorMop = esReintentoMop || response.mop_requerido === true;
-                const nombrePesaje = tipoTicket === 'ENT' ? 'Entrada' : 'Salida';
+                actualizarTicketMopOperacion(ticketBox, response);
+                boton.prop('disabled', false).html(textoOriginal);
                 Swal.fire({
-                    icon: 'error',
-                    title: errorMop ? 'No fue posible obtener Ticket MOP' : ('No fue posible obtener Ticket de Pesaje de ' + nombrePesaje),
-                    text: detalle
+                    icon: response.mop_estado === 'MOP_NO_ENCONTRADO' ? 'warning' : 'error',
+                    title: 'No fue posible obtener Ticket MOP / Ejes',
+                    text: response.msg || response.mop_mensaje || ('Error HTTP ' + xhr.status + '.')
                 });
-            },
-            complete: function () {
-                if (!solicitudProcesada) {
-                    boton.prop('disabled', false).html(textoOriginal);
-                }
-                console.groupEnd();
             }
         });
     });
@@ -8048,7 +8962,11 @@
             return;
         }
 
-        if (tomaBox.length && String(tomaBox.attr('data-accion-registrada')) !== 'true') {
+        if (
+            tomaBox.length
+            && String(tomaBox.attr('data-vapor-permitido')) !== 'true'
+            && String(tomaBox.attr('data-accion-registrada')) !== 'true'
+        ) {
             Swal.fire({
                 icon: 'warning',
                 title: 'Accion obligatoria',
@@ -8181,6 +9099,30 @@
             .done(function(){ window.location.reload(); })
             .fail(function(xhr){ const r=xhr.responseJSON||{}; Swal.fire('No fue posible completar', r.error || 'Revise los documentos obligatorios.', 'warning'); });
     });
+    $(document).on('submit', '.form-salida-relleno-bodega-externa', function(event) {
+        event.preventDefault();
+        const form = this;
+        $(form).find('button[type="submit"]').prop('disabled', true);
+        $.post("{% url 'ajax_operacion_planta_relleno_salida_bodega_externa' citacion.id %}", $(form).serialize())
+            .done(function(){ window.location.reload(); })
+            .fail(function(xhr){
+                $(form).find('button[type="submit"]').prop('disabled', false);
+                const r = xhr.responseJSON || {};
+                Swal.fire('No fue posible registrar la salida', r.error || 'Revise el estado de la citación.', 'warning');
+            });
+    });
+    $(document).on('submit', '.form-retorno-relleno-planta', function(event) {
+        event.preventDefault();
+        const form = this;
+        $(form).find('button[type="submit"]').prop('disabled', true);
+        $.post("{% url 'ajax_operacion_planta_relleno_retorno_planta' citacion.id %}", $(form).serialize())
+            .done(function(){ window.location.reload(); })
+            .fail(function(xhr){
+                $(form).find('button[type="submit"]').prop('disabled', false);
+                const r = xhr.responseJSON || {};
+                Swal.fire('No fue posible verificar el retorno', r.error || 'Revise la patente y el estado de la citación.', 'warning');
+            });
+    });
     $(document).on('submit', '.form-documentacion-despacho-terramar-encarpe', function(event) {
         event.preventDefault();
         const form = this;
@@ -8195,13 +9137,40 @@
             .done(function(){ window.location.reload(); })
             .fail(function(xhr){ const r=xhr.responseJSON||{}; Swal.fire('No fue posible cargar la guía', r.error || 'Revise el archivo.', 'warning'); });
     });
-    $(document).on('submit', '.form-documentacion-despacho-terramar-completar', function(event) {
-        event.preventDefault();
-        const form=this;
-        $.post("{% url 'ajax_operacion_planta_documentacion_despacho_terramar_completar' citacion.id %}", $(form).serialize())
-            .done(function(){ window.location.reload(); })
-            .fail(function(xhr){ const r=xhr.responseJSON||{}; Swal.fire('No fue posible finalizar Documentación', r.error || 'Revise Encarpe y la guía.', 'warning'); });
-    });    $(document).on('change', '.check-autorizar-salida-despacho-terramar', function(){
+    function guardarRevisionDocumentacionTerramar(form, accion) {
+        const data = form.serializeArray();
+        data.push({name: '_empresa_id', value: OPERACION_PLANTA_EMPRESA_ID});
+        if (accion) data.push({name: 'accion', value: accion});
+        form.find('button,input[type="radio"]').prop('disabled', true);
+        $.post("{% url 'ajax_operacion_planta_documentacion_despacho_terramar_completar' citacion.id %}", $.param(data))
+            .done(function(response){ Swal.fire({icon:'success', title:'Revisión registrada', text:response.mensaje}).then(() => window.location.reload()); })
+            .fail(function(xhr){
+                form.find('button,input[type="radio"]').prop('disabled', false);
+                form.find('input[type="radio"]').prop('checked', false);
+                const r=xhr.responseJSON||{};
+                Swal.fire('No fue posible guardar la revisión', r.error || 'Revise los requisitos de Documentación.', 'warning');
+            });
+    }
+    $(document).on('submit', '.form-conformidad-documentacion-terramar', function(event){ event.preventDefault(); });
+    $(document).on('click', '.btn-observacion-documentacion-terramar', function(){
+        guardarRevisionDocumentacionTerramar($(this).closest('form'), 'guardar_observacion');
+    });
+    $(document).on('change', '.documentacion-terramar-conforme-input', function(){
+        const input=$(this), form=input.closest('form');
+        form.find('.op-auth-option').removeClass('active');
+        input.closest('label').addClass('active');
+        if (input.val() === 'SI') {
+            const guia = $.trim(form.find('input[name="guia"]').val() || '');
+            if (!guia) {
+                input.prop('checked', false).closest('label').removeClass('active');
+                Swal.fire('Guía requerida', 'Debe ingresar el número de Guía antes de finalizar Documentación.', 'warning');
+                return;
+            }
+            Swal.fire({icon:'question', title:'¿Confirmar {% if citacion.CI_CTIPO == 'DESPACHO' %}despacho{% else %}recepción{% endif %} conforme?', text:'Se finalizará Documentación y la tarea pasará a Guardia Portería.', showCancelButton:true, confirmButtonText:'Sí, finalizar Documentación', cancelButtonText:'Cancelar'})
+                .then(result => { if(result.isConfirmed) guardarRevisionDocumentacionTerramar(form); else input.prop('checked', false); });
+        } else guardarRevisionDocumentacionTerramar(form);
+    });
+    $(document).on('change', '.check-autorizar-salida-despacho-terramar', function(){
         $(this).closest('.form-autorizar-salida-despacho-terramar').find('button[type="submit"]').prop('disabled', !this.checked);
     });
     $(document).on('submit', '.form-autorizar-salida-despacho-terramar', function(event){

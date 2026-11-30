@@ -22,7 +22,7 @@ class CamionPatioRegistroDespachoSimplificadoTests(SimpleTestCase):
             'transportista': 'Transportes de prueba',
             'conductor': 'Conductor de prueba',
             'patente': 'UZ7482',
-            'rut_conductor': '11111111-1',
+            'rut_conductor': '19455116-9',
             'telefono_codigo_pais': '+56',
             'telefono_conductor': '912345678',
         }
@@ -44,6 +44,10 @@ class CamionPatioRegistroDespachoSimplificadoTests(SimpleTestCase):
                 return_value=MagicMock(first=MagicMock(return_value=empresa)),
             ),
             patch.object(views, '_validar_carga_planificada_patio', return_value=(None, None)),
+            patch.object(
+                views, 'exigir_modalidad_transporte',
+                return_value=SimpleNamespace(modalidad='TERRAMAR'),
+            ),
             patch.object(
                 views,
                 'normalize_international_phone',

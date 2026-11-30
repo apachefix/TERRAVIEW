@@ -254,7 +254,7 @@ class IniciarLoteProformaTests(IniciarProformaFixtureMixin, TransactionTestCase)
         proforma = PROFORMA.objects.get()
         self.assertRedirects(
             respuesta,
-            reverse('proforma_listone', args=[proforma.pk]),
+            reverse('proforma_terramar_detalle', args=[proforma.pk]),
             fetch_redirect_response=False,
         )
         self.citacion.refresh_from_db()

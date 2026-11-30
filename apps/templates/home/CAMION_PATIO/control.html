@@ -299,6 +299,65 @@
         --truck-main-dark: #991b1b;
         --truck-glow: rgba(248, 113, 113, .52);
     }
+    .control-truck.estado-llamado-planta:not(.estado-alerta) {
+        --truck-main: #f59e0b;
+        --truck-main-dark: #92400e;
+        --truck-glow: rgba(245, 158, 11, .55);
+    }
+    .control-truck.estado-salida-autorizada:not(.estado-alerta) {
+        --truck-main: #22c55e;
+        --truck-main-dark: #166534;
+        --truck-glow: rgba(34, 197, 94, .55);
+    }
+    .control-truck-status {
+        position: absolute;
+        left: 50%; top: 100%;
+        transform: translateX(-50%);
+        padding: 2px 4px;
+        border-radius: 4px;
+        background: #92400e;
+        color: #fff;
+        font-size: 8px;
+        font-weight: 800;
+        white-space: nowrap;
+        z-index: 2;
+    }
+    .control-truck-status.salida-autorizada { background: #166534; }
+    .control-truck-status.traslado-bodegas {
+        background: #1d4ed8;
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .control-salidas-layer {
+        position: absolute;
+        right: 12px; bottom: 12px;
+        z-index: 4;
+        width: min(260px, 30%);
+        max-height: 190px;
+        overflow-y: auto;
+        border: 1px solid #22c55e;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, .94);
+        padding: 8px;
+        color: #dcfce7;
+    }
+    .control-salidas-layer[hidden] { display: none; }
+    .control-salidas-layer strong { display: block; font-size: 11px; margin-bottom: 5px; }
+    .control-salida-card {
+        display: block;
+        width: 100%;
+        text-align: left;
+        border: 1px solid #22c55e;
+        border-radius: 5px;
+        background: #14532d;
+        color: #fff;
+        padding: 4px 6px;
+        margin-top: 4px;
+        font-size: 11px;
+        font-weight: 700;
+    }
+    .control-salida-card span { display: block; font-size: 9px; }
     .truck-shadow {
         position: absolute;
         left: 12px;
@@ -597,7 +656,7 @@
         <div class="control-header">
             <div>
                 <h4 class="control-title">Patio operativo de camiones</h4>
-                <div class="control-subtitle">Camiones vigentes en patio. Salen del plano al registrar ingreso a planta.</div>
+                <div class="control-subtitle">Camiones vigentes en patio. Los ingresos a planta dejan de ocupar cupos; las salidas autorizadas se muestran aparte hasta el cierre f&iacute;sico.</div>
             </div>
             <div class="control-stats">
                 <div class="control-stat"><strong id="controlStatTotal">{{ total_camiones_control }}</strong><span>Total patio</span></div>
@@ -612,6 +671,8 @@
             <span class="control-legend-item"><span class="control-dot" style="background:#2563eb"></span> Asociado a citaci&oacute;n</span>
             <span class="control-legend-item"><span class="control-dot" style="background:#eab308"></span> En revisi&oacute;n</span>
             <span class="control-legend-item"><span class="control-dot" style="background:#ef4444"></span> M&aacute;s de 6 horas</span>
+            <span class="control-legend-item"><span class="control-dot" style="background:#f59e0b"></span> Llamado a planta</span>
+            <span class="control-legend-item"><span class="control-dot" style="background:#22c55e"></span> Salida autorizada</span>
             <span class="ml-auto text-muted" id="controlActualizado"></span>
         </div>
 
@@ -627,6 +688,7 @@
             {% endif %}
             <div class="control-zone-layer" id="controlZoneLayer"></div>
             <div class="control-truck-layer" id="controlTruckLayer"></div>
+            <div class="control-salidas-layer" id="controlSalidasLayer" hidden></div>
             <div class="control-tooltip" id="controlTooltip"></div>
             <div class="control-empty" id="controlEmpty" style="display:none;">
                 <strong>No hay camiones en patio</strong>
@@ -658,6 +720,7 @@
 </div>
 
 {{ camiones_control|json_script:"control-camiones-json" }}
+{{ salidas_autorizadas_control|json_script:"control-salidas-json" }}
 {{ zonas_control|json_script:"control-zonas-json" }}
 {% endblock content %}
 
@@ -665,9 +728,11 @@
 <script>
     (function () {
         var camiones = JSON.parse(document.getElementById('control-camiones-json').textContent || '[]');
+        var salidasAutorizadas = JSON.parse(document.getElementById('control-salidas-json').textContent || '[]');
         var zonas = JSON.parse(document.getElementById('control-zonas-json').textContent || '[]');
         var zoneLayer = document.getElementById('controlZoneLayer');
         var truckLayer = document.getElementById('controlTruckLayer');
+        var salidasLayer = document.getElementById('controlSalidasLayer');
         var yard = document.getElementById('controlYard');
         var tooltip = document.getElementById('controlTooltip');
         var empty = document.getElementById('controlEmpty');
@@ -715,12 +780,16 @@
                 '<div class="control-tooltip-row"><span>Insumo</span><div>' + escapeHtml(camion.insumo_declarado_guia) + '</div></div>',
                 '<div class="control-tooltip-row"><span>SAP</span><div>' + escapeHtml(camion.insumo_sap_planificado) + '</div></div>',
                 '<div class="control-tooltip-row"><span>Zona</span><div>' + escapeHtml(camion.zona_visible) + '</div></div>',
+                '<div class="control-tooltip-row"><span>Planificaci&oacute;n</span><div>' + escapeHtml(camion.planificacion_visible) + '</div></div>',
                 '<div class="control-tooltip-row"><span>Llegada</span><div>' + escapeHtml(camion.hora_llegada) + '</div></div>',
                 '<div class="control-tooltip-row"><span>Tiempo</span><div>' + escapeHtml(camion.tiempo_patio) + '</div></div>',
                 '<div class="control-tooltip-row"><span>Transporte</span><div>' + escapeHtml(camion.transportista) + '</div></div>',
                 '<div class="control-tooltip-row"><span>Conductor</span><div>' + escapeHtml(camion.conductor) + '</div></div>',
                 camion.numero_citacion ? '<div class="control-tooltip-row"><span>Citación</span><div>' + escapeHtml(camion.numero_citacion) + '</div></div>' : '',
-                '<div class="control-tooltip-row"><span>Estado</span><div>' + escapeHtml(camion.estado_visible) + '</div></div>'
+                '<div class="control-tooltip-row"><span>Estado</span><div>' + escapeHtml(camion.estado_visible) + '</div></div>',
+                camion.estado_operacional ? '<div class="control-tooltip-row"><span>Estado operacional</span><div>' + escapeHtml(camion.estado_operacional_visible) + '</div></div>' : '',
+                camion.estado_operacional_fecha ? '<div class="control-tooltip-row"><span>Fecha/hora acci&oacute;n</span><div>' + escapeHtml(camion.estado_operacional_fecha) + '</div></div>' : '',
+                camion.estado_operacional_usuario ? '<div class="control-tooltip-row"><span>Usuario acci&oacute;n</span><div>' + escapeHtml(camion.estado_operacional_usuario) + '</div></div>' : ''
             ].join('');
         }
 
@@ -827,14 +896,20 @@
             camiones.forEach(function (camion, index) {
                 var node = document.createElement('button');
                 var orientacion = (parseInt(camion.rotacion || 0, 10) === 90) ? 'vertical' : 'horizontal';
+                var esTrasladoBodegas = String(camion.estado_operacional || '').indexOf('traslado_') === 0;
                 node.type = 'button';
-                node.className = 'control-truck estado-' + escapeHtml(camion.estado_visual) + ' zona-' + escapeHtml(camion.zona) + ' orient-' + orientacion;
+                node.className = 'control-truck estado-' + escapeHtml(camion.estado_visual) + ' zona-' + escapeHtml(camion.zona) + ' orient-' + orientacion
+                    + (camion.estado_operacional === 'llamado_planta' ? ' estado-llamado-planta' : '')
+                    + (camion.estado_operacional === 'salida_autorizada' ? ' estado-salida-autorizada' : '');
                 node.dataset.camionId = camion.id;
                 node.style.left = camion.x + '%';
                 node.style.top = camion.y + '%';
                 node.style.setProperty('--truck-rotation', orientacion === 'vertical' ? '0deg' : (camion.rotacion || 0) + 'deg');
                 node.style.animationDelay = ((index % 7) * 0.25) + 's';
-                node.innerHTML = orientacion === 'vertical' ? renderCamionVertical(camion, index) : renderCamionHorizontal(camion, index);
+                node.innerHTML = (orientacion === 'vertical' ? renderCamionVertical(camion, index) : renderCamionHorizontal(camion, index))
+                    + (camion.estado_operacional === 'llamado_planta' ? '<span class="control-truck-status">LLAMADO A PLANTA</span>' : '')
+                    + (camion.estado_operacional === 'salida_autorizada' ? '<span class="control-truck-status salida-autorizada">SALIDA AUTORIZADA</span>' : '')
+                    + (esTrasladoBodegas ? '<span class="control-truck-status traslado-bodegas">' + escapeHtml(camion.estado_operacional_visible) + '</span>' : '');
                 node.addEventListener('mouseenter', function (event) {
                     tooltip.innerHTML = tooltipHtml(camion);
                     tooltip.style.display = 'block';
@@ -852,6 +927,36 @@
             });
             updateStats();
             renderZoneLabels();
+            renderSalidasAutorizadas();
+        }
+
+        function renderSalidasAutorizadas() {
+            salidasLayer.hidden = !salidasAutorizadas.length;
+            salidasLayer.innerHTML = salidasAutorizadas.length ? '<strong>En planta · salida autorizada</strong>' : '';
+            salidasAutorizadas.forEach(function (camion) {
+                var node = document.createElement('button');
+                node.type = 'button';
+                node.className = 'control-salida-card';
+                node.innerHTML = escapeHtml(camion.patente) + '<span>SALIDA AUTORIZADA · Citaci&oacute;n #' + escapeHtml(camion.citacion_id) + '</span>';
+                node.title = 'Estado operacional: Salida autorizada. ' + (camion.estado_operacional_fecha || '') + ' · ' + (camion.estado_operacional_usuario || '');
+                node.addEventListener('click', function () { openSalidaModal(camion); });
+                salidasLayer.appendChild(node);
+            });
+        }
+
+        function openSalidaModal(camion) {
+            document.getElementById('controlModalTitle').textContent = 'Camion ' + camion.patente;
+            document.getElementById('controlModalSubtitle').textContent = camion.estado_operacional_visible;
+            document.getElementById('controlModalContent').innerHTML = [
+                detailItem('Patente', camion.patente),
+                detailItem('Citacion', camion.citacion_id),
+                detailItem('Estado operacional', camion.estado_operacional_visible),
+                detailItem('Fecha/hora accion', camion.estado_operacional_fecha),
+                detailItem('Usuario accion', camion.estado_operacional_usuario)
+            ].join('');
+            var retirar = document.getElementById('btnRetirarControlCamion');
+            if (retirar) retirar.style.display = 'none';
+            $('#controlCamionModal').modal('show');
         }
 
         function detailItem(label, value) {
@@ -866,6 +971,7 @@
                 detailItem('Insumo declarado en guia', camion.insumo_declarado_guia),
                 detailItem('Insumo SAP planificado', camion.insumo_sap_planificado),
                 detailItem('Zona patio', camion.zona_visible),
+                detailItem('Planificacion', camion.planificacion_visible),
                 detailItem('Guia', camion.guia),
                 detailItem('BL', camion.bl),
                 detailItem('Lote/contenedor', camion.lote_contenedor),
@@ -875,11 +981,14 @@
                 detailItem('Hora llegada', camion.hora_llegada),
                 detailItem('Tiempo en patio', camion.tiempo_patio),
                 detailItem('Estado', camion.estado_visible),
+                camion.estado_operacional ? detailItem('Estado operacional', camion.estado_operacional_visible) : '',
+                camion.estado_operacional_fecha ? detailItem('Fecha/hora accion', camion.estado_operacional_fecha) : '',
+                camion.estado_operacional_usuario ? detailItem('Usuario accion', camion.estado_operacional_usuario) : '',
                 camion.numero_citacion ? detailItem('Citación', camion.numero_citacion) : ''
             ].join('');
             $('#controlCamionModal').modal('show');
             var retirar = document.getElementById('btnRetirarControlCamion');
-            if (retirar) { retirar.onclick = function () { retirarControlCamion(camion); }; }
+            if (retirar) { retirar.style.display = ''; retirar.onclick = function () { retirarControlCamion(camion); }; }
         }
 
         function retirarControlCamion(camion) {
@@ -930,6 +1039,7 @@
                         return;
                     }
                     camiones = data.camiones || [];
+                    salidasAutorizadas = data.salidas_autorizadas || [];
                     zonas = data.zonas || [];
                     updatedLabel.textContent = 'Actualizado ' + (data.actualizado || '');
                     renderCamiones();

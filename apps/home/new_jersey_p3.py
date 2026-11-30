@@ -15,6 +15,11 @@ from apps.home.models import (
     OPERACION_PLANTA_LOG, PLANIFICACION, SECUENCIA, SOCIONEGOCIO, SYSLOGGER,
 )
 from apps.home.sap_recepcion_new_jersey import obtener_lote_sap_new_jersey_p1
+from apps.home.services.camion_patio_modalidad import (
+    exigir_camion_patio_valido,
+    exigir_modalidad_transporte,
+)
+from . import new_jersey_p2 as nj_p2
 
 EMPRESA_NJ = 2
 SECUENCIA_P3 = 'RECEPCION_NEW_JERSEY_P3_RETIRO_VACIO'
@@ -117,6 +122,7 @@ def asegurar_citacion_item_p3(citacion, proceso_p1=None):
     citacion = CITACION.objects.select_for_update().get(
         pk=citacion_id,
         EP_NID_id=EMPRESA_NJ,
+        CI_BARCHIVADO=False,
     )
     existentes = list(CITACION_ITEM.objects.select_related('IT_NID').filter(
         CI_NID=citacion,
@@ -177,11 +183,7 @@ def _copiar_detalle(origen, destino, usuario, operacion):
         'CDO_CPEDIDO_SAP': operacion.ONJ_CPURCHASE_ORDER or valores.get('CDO_CPEDIDO_SAP'),
         'CDO_CSAP_OPOR_ID': operacion.ONJ_CBASE_ENTRY or valores.get('CDO_CSAP_OPOR_ID'),
         'CDO_CDOCENTRY': operacion.ONJ_CBASE_ENTRY or valores.get('CDO_CDOCENTRY'),
-        'CDO_CESTANQUE_DESTINO': (
-            getattr(detalle_origen, 'CDO_CESTANQUE_DESTINO', '')
-            or operacion.ONJ_CTK_DESTINO
-            or ''
-        ),
+        'CDO_CESTANQUE_DESTINO': nj_p2.destino_vigente_p2(origen),
     })
     return CITACION_DETALLE_OPERACIONAL.objects.create(
         CI_NID=destino,
@@ -349,6 +351,11 @@ def iniciar_p3(operacion_id, usuario, transportista_id, patente, ahora=None):
         'EP_NID', 'PRO_NID'
     ).get(pk=operacion_id, EP_NID_id=EMPRESA_NJ, ONJ_BHABILITADO=True)
     p1_rel, p2_rel, existente = _relaciones_operacion(operacion)
+    if any(
+        relacion and relacion.CI_NID.CI_BARCHIVADO
+        for relacion in (p1_rel, p2_rel, existente)
+    ):
+        raise ValueError('Una citación vinculada está archivada; New Jersey no puede continuar.')
     if existente:
         asegurar_citacion_item_p3(existente.CI_NID, p1_rel)
         return {
@@ -361,7 +368,6 @@ def iniciar_p3(operacion_id, usuario, transportista_id, patente, ahora=None):
         operacion.ONJ_CESTADO != operacion.Estado.PENDIENTE_PROCESO_3
         or not p2_rel
         or p2_rel.ONJP_CESTADO != p2_rel.Estado.COMPLETADO
-        or p2_rel.CI_NID.CI_CESTADO != 'TERMINADO'
     ):
         raise ValueError('P2 debe estar completado antes de iniciar P3.')
     transportista_id = str(transportista_id or '').strip()
@@ -437,7 +443,7 @@ def iniciar_p3(operacion_id, usuario, transportista_id, patente, ahora=None):
         'purchase_order': operacion.ONJ_CPURCHASE_ORDER or detalle.CDO_CPEDIDO_SAP or '',
         'base_entry': operacion.ONJ_CBASE_ENTRY or detalle.CDO_CDOCENTRY or '',
         'base_line': operacion.ONJ_CBASE_LINE or '',
-        'tk_destino': detalle.CDO_CESTANQUE_DESTINO or operacion.ONJ_CTK_DESTINO or '',
+        'tk_destino': nj_p2.destino_vigente_p2(p2),
         'lote_sap': lote.get('batch_number') or '',
         'usuario': getattr(usuario, 'username', ''),
         'usuario_id': getattr(usuario, 'pk', None),
@@ -483,6 +489,11 @@ def _camion_patio_bloquea_ingreso_p3(camion):
         return False
     if not camion.CI_NID_id:
         return True
+    if camion.CPA_CESTADO == CAMION_PATIO.ESTADO_ASOCIADO_CITACION:
+        # Reutiliza la normalización canónica: solo un Confirmar Salida
+        # completado puede cerrar un patio legado que quedó asociado.
+        from .views import _camion_patio_es_ciclo_activo
+        return _camion_patio_es_ciclo_activo(camion)
     citacion = camion.CI_NID
     if not citacion.CI_BHABILITADO:
         return False
@@ -529,7 +540,7 @@ def datos_proceso_p3(proceso):
         'docentry': operacion.ONJ_CBASE_ENTRY or getattr(detalle, 'CDO_CDOCENTRY', '') or '',
         'base_line': operacion.ONJ_CBASE_LINE or snapshot.get('base_line') or '',
         'lote_sap': snapshot.get('lote_sap') or '',
-        'tk_destino': getattr(detalle, 'CDO_CESTANQUE_DESTINO', '') or operacion.ONJ_CTK_DESTINO or '',
+        'tk_destino': nj_p2.destino_vigente_p2(p2_rel.CI_NID) if p2_rel else '',
         'modalidad': operacion.ONJ_CMODALIDAD,
         'estado': proceso.ONJP_CESTADO,
         'camion_id': CAMION_PATIO.objects.filter(CI_NID=citacion).values_list('id', flat=True).first(),
@@ -599,7 +610,7 @@ def confirmar_camion_p3(
     patente = normalizar_patente(patente)
     citacion = CITACION.objects.select_for_update(of=('self',)).select_related(
         'EP_NID', 'PL_NID', 'SC_NID', 'SN_NID', 'detalle_operacional'
-    ).get(pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True)
+    ).get(pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False)
     proceso = OPERACION_NEW_JERSEY_PROCESO.objects.select_for_update(of=('self',)).select_related(
         'ONJ_NID__PRO_NID'
     ).get(
@@ -628,6 +639,9 @@ def confirmar_camion_p3(
         camion = existentes[0]
         if normalizar_patente(camion.CPA_CPATENTE) != esperada:
             raise ValueError('El CAMION_PATIO existente no coincide con la patente planificada para P3.')
+        exigir_camion_patio_valido(
+            camion, citacion=citacion, validar_coherencia=True,
+        )
         activar_pesaje_tara_p3(citacion, usuario)
         return camion, False
     otros = [
@@ -641,11 +655,27 @@ def confirmar_camion_p3(
         )
     ]
     if otros:
-        raise ValueError('La patente ya tiene otro proceso activo en patio.')
+        anterior = otros[0]
+        referencia = (
+            f'la citación #{anterior.CI_NID_id}'
+            if anterior.CI_NID_id else f'el camión en patio #{anterior.id}'
+        )
+        raise ValueError(
+            f'No se puede confirmar el ingreso P3 porque la patente {esperada} '
+            f'mantiene un movimiento activo asociado a {referencia}.'
+        )
     detalle = citacion.detalle_operacional
+    modalidad = exigir_modalidad_transporte(
+        modalidad='TERRAMAR',
+        transportista_declarado=empresa_esperada,
+        empresa_id=EMPRESA_NJ,
+        citacion=citacion,
+        validar_coherencia=True,
+    ).modalidad
     camion = CAMION_PATIO.objects.create(
         EP_NID=citacion.EP_NID,
         CI_NID=citacion,
+        transporte_a_cargo=modalidad,
         CPA_CPATENTE=esperada,
         CPA_CNOMBRE_CONDUCTOR=str(nombre_conductor or '').strip(),
         CPA_CRUT_CONDUCTOR=str(rut_conductor or '').strip(),
@@ -717,7 +747,7 @@ def reparar_transicion_guardia_p3(citacion_id):
     """Convierte la transición legacy P3 a la aprobación canónica hacia Guardia."""
     citacion = CITACION.objects.select_for_update().select_related(
         'EP_NID', 'SC_NID', 'PL_NID'
-    ).get(pk=citacion_id)
+    ).get(pk=citacion_id, CI_BARCHIVADO=False)
 
     if citacion.EP_NID_id != EMPRESA_NJ or not citacion.SC_NID or citacion.SC_NID.SE_CCODIGO != SECUENCIA_P3:
         raise ValueError('La citación indicada no corresponde a New Jersey P3 de Empresa 2.')

@@ -1,5 +1,63 @@
 
 
+	<style>
+        .operacion-planta-global {
+            align-items: center;
+            background: rgba(255, 255, 255, .12);
+            border: 1px solid rgba(255, 255, 255, .28);
+            border-radius: 18px;
+            color: #fff;
+            display: inline-flex;
+            font-size: 12px;
+            font-weight: 600;
+            gap: 8px;
+            line-height: 1.2;
+            max-width: 260px;
+            min-height: 34px;
+            padding: 6px 11px;
+            transition: background-color .2s ease, border-color .2s ease;
+            white-space: normal;
+        }
+        .operacion-planta-global:hover,
+        .operacion-planta-global:focus {
+            background: rgba(255, 255, 255, .2);
+            border-color: rgba(255, 255, 255, .48);
+            color: #fff;
+            text-decoration: none;
+        }
+        .operacion-planta-global__led {
+            background: #35e36f;
+            border: 1px solid rgba(255, 255, 255, .8);
+            border-radius: 50%;
+            box-shadow: 0 0 4px #35e36f, 0 0 9px rgba(53, 227, 111, .75);
+            flex: 0 0 11px;
+            height: 11px;
+            width: 11px;
+        }
+        .operacion-planta-global.is-pending .operacion-planta-global__led {
+            background: #ff3535;
+            box-shadow: 0 0 4px #ff3535, 0 0 10px rgba(255, 53, 53, .85);
+        }
+        @media (max-width: 1199.98px) {
+            .operacion-planta-global {
+                max-width: 190px;
+                font-size: 11px;
+            }
+        }
+        @media (max-width: 767.98px) {
+            .operacion-planta-global {
+                border-radius: 50%;
+                height: 34px;
+                justify-content: center;
+                min-width: 34px;
+                padding: 0;
+                width: 34px;
+            }
+            .operacion-planta-global__text {
+                display: none;
+            }
+        }
+    </style>
 	<!-- [ Header ] start -->
 	<header class="navbar pcoded-header navbar-expand-lg navbar-light headerpos-fixed header-orchidgreen"
         style="height:70px; min-height:70px; max-height:70px;">
@@ -73,6 +131,25 @@
 
                 {% endif %}
 
+            </li>
+            {% endif %}
+
+            {% if operacion_planta_indicador_disponible and operacion_planta_indicador_visible and empresa_activa %}
+            <li class="nav-item"
+                style="display:flex; align-items:center; height:70px; margin-right:16px;">
+                <a class="operacion-planta-global{% if operacion_planta_tiene_pendiente %} is-pending{% endif %}"
+                   href="{% url 'cit_listall_recepciones' %}?contexto=operacion_planta&amp;tipo=RECEPCION&amp;empresa_id={{ empresa_activa.id }}&amp;_empresa_id={{ empresa_activa.id }}"
+                   title="{% if operacion_planta_tiene_pendiente %}Acci&oacute;n pendiente en Operaci&oacute;n Planta{% else %}Sin acci&oacute;n pendiente en Operaci&oacute;n Planta{% endif %}"
+                   aria-label="{% if operacion_planta_tiene_pendiente %}Acci&oacute;n pendiente en Operaci&oacute;n Planta{% else %}Sin acci&oacute;n pendiente en Operaci&oacute;n Planta{% endif %}">
+                    <span class="operacion-planta-global__led" aria-hidden="true"></span>
+                    <span class="operacion-planta-global__text">
+                        {% if operacion_planta_tiene_pendiente %}
+                            Acci&oacute;n pendiente en Operaci&oacute;n Planta
+                        {% else %}
+                            Sin acci&oacute;n pendiente en Operaci&oacute;n Planta
+                        {% endif %}
+                    </span>
+                </a>
             </li>
             {% endif %}
 
@@ -179,13 +256,15 @@
             }
 
             window.cambiarEmpresaVentana = function (empresaId) {
-                if (!empresaId) {
+                const empresaIdNormalizada = String(empresaId || '');
+                if (!empresasAutorizadas.includes(empresaIdNormalizada)) {
+                    sessionStorage.removeItem('empresa_ventana_id');
                     return;
                 }
 
-                sessionStorage.setItem('empresa_ventana_id', empresaId);
+                sessionStorage.setItem('empresa_ventana_id', empresaIdNormalizada);
                 const url = new URL(window.location.href);
-                url.searchParams.set(EMPRESA_PARAM, empresaId);
+                url.searchParams.set(EMPRESA_PARAM, empresaIdNormalizada);
                 window.location.href = url.toString();
             };
 
@@ -203,11 +282,38 @@
                         return urlOriginal;
                     }
 
-                    url.searchParams.set(EMPRESA_PARAM, empresaId);
+                    if (!url.searchParams.has(EMPRESA_PARAM)) {
+                        url.searchParams.set(EMPRESA_PARAM, empresaId);
+                    }
                     return url.pathname + url.search + url.hash;
                 } catch (e) {
                     return urlOriginal;
                 }
+            }
+
+            function ajaxTieneEmpresaExplicita(options) {
+                try {
+                    const url = new URL(options.url || '', window.location.origin);
+                    if (url.searchParams.has(EMPRESA_PARAM)) {
+                        return true;
+                    }
+                } catch (e) {
+                    // Si jQuery acepta la URL, se conserva el comportamiento previo.
+                }
+
+                if (window.FormData && options.data instanceof FormData) {
+                    return options.data.has(EMPRESA_PARAM);
+                }
+
+                if (typeof options.data === 'string') {
+                    return new URLSearchParams(options.data).has(EMPRESA_PARAM);
+                }
+
+                return !!(
+                    options.data
+                    && typeof options.data === 'object'
+                    && Object.prototype.hasOwnProperty.call(options.data, EMPRESA_PARAM)
+                );
             }
 
             document.addEventListener('click', function (event) {
@@ -249,7 +355,7 @@
                 $.ajaxPrefilter(function (options) {
                     const empresaId = sessionStorage.getItem('empresa_ventana_id');
 
-                    if (!empresaId) {
+                    if (!empresaId || ajaxTieneEmpresaExplicita(options)) {
                         return;
                     }
 
@@ -343,12 +449,15 @@
 
         function registrarIngresoDespachoSbh(datos) {
             var candidatos = datos.candidatos || [];
-            var citacionId = candidatos.length === 1 ? candidatos[0].citacion_id : '';
+            var payload = {patente: datos.patente};
+            if (candidatos.length === 1) {
+                payload.citacion_id = candidatos[0].citacion_id;
+            }
             $.ajax({
                 url: datos.registro_url,
                 type: 'POST',
                 headers: {'X-CSRFToken': csrfEstadoCamion()},
-                data: {patente: datos.patente, citacion_id: citacionId},
+                data: payload,
                 success: function(response) {
                     Swal.fire({icon: 'success', title: 'Ingreso registrado', text: response.message}).then(function() {
                         buscarPatente();
@@ -399,14 +508,14 @@
         }
 
         function mostrarModalEstadoCamion(datos) {
-            if (datos.tipo_resultado === 'RECEPCION_SERVICIO_PLANIFICADA') {
+            if (datos.tipo_resultado === 'RECEPCION_SERVICIO_PLANIFICADA' || datos.tipo_resultado === 'DESPACHO_SERVICIO_PLANIFICADO') {
                 var contenidoRecepcionServicio = '<div class="text-left"><div class="alert alert-info">' +
                     escapeHtmlEstadoCamion(datos.mensaje || '') + '</div>';
                 (datos.candidatos || []).forEach(function (candidato) {
                     contenidoRecepcionServicio += '<div class="card mb-3"><div class="card-body">' +
                         '<h6 class="mb-2">Citación #' + escapeHtmlEstadoCamion(candidato.citacion_id) + '</h6>' +
                         '<div><strong>Servicio:</strong> ' + escapeHtmlEstadoCamion(candidato.tipo_servicio) + '</div>' +
-                        '<div><strong>Proveedor:</strong> ' + escapeHtmlEstadoCamion(candidato.proveedor) + '</div>' +
+                        '<div><strong>' + (datos.tipo_resultado === 'DESPACHO_SERVICIO_PLANIFICADO' ? 'Cliente' : 'Proveedor') + ':</strong> ' + escapeHtmlEstadoCamion(candidato.socio || candidato.proveedor) + '</div>' +
                         '<div><strong>Patente:</strong> ' + escapeHtmlEstadoCamion(candidato.patente) + '</div>' +
                         '<div><strong>Chofer:</strong> ' + escapeHtmlEstadoCamion(candidato.nombre_chofer) + '</div>' +
                         '<div><strong>Fecha:</strong> ' + escapeHtmlEstadoCamion(candidato.fecha_citacion) + '</div>' +
@@ -534,10 +643,29 @@
                 });
                 return;
             }
+            if (datos.tipo_resultado === 'PENDIENTE_AUTORIZACION_OPERACION_PLANTA') {
+                var camposPendientes = [
+                    ['Patente', datos.patente],
+                    ['Citación', '#' + datos.citacion],
+                    ['Flujo', datos.flujo],
+                    ['Responsable actual', datos.responsable_actual],
+                    ['Acción pendiente', datos.proxima_accion]
+                ];
+                var contenidoPendiente = '<div class="text-left"><div class="alert alert-warning">'
+                    + escapeHtmlEstadoCamion(datos.mensaje) + '</div><table class="table table-bordered mb-0">';
+                camposPendientes.forEach(function (campo) {
+                    contenidoPendiente += '<tr><th>' + escapeHtmlEstadoCamion(campo[0])
+                        + '</th><td>' + escapeHtmlEstadoCamion(campo[1]) + '</td></tr>';
+                });
+                contenidoPendiente += '</table></div>';
+                Swal.fire({title: 'Estado camión', html: contenidoPendiente, width: '70%', confirmButtonText: 'Cerrar'});
+                return;
+            }
             if (datos.tipo_resultado === 'PLANIFICACION_ENCONTRADA' || datos.tipo_resultado === 'MULTIPLE_MATCHES') {
                 var candidatos = datos.candidatos || [];
+                var candidatosVisibles = datos.tipo_resultado === 'MULTIPLE_MATCHES' ? candidatos.slice(0, 1) : candidatos;
                 var contenidoPlan = '<div class=text-left><div class=alert>' + escapeHtmlEstadoCamion(datos.mensaje) + '</div>';
-                candidatos.forEach(function(candidato) {
+                candidatosVisibles.forEach(function(candidato) {
                     contenidoPlan += '<div class=border><strong>Citacion #' + escapeHtmlEstadoCamion(candidato.citacion_id) + ' / Planificacion #' + escapeHtmlEstadoCamion(candidato.planificacion_id) + '</strong>';
                     contenidoPlan += '<div>Proceso activo en planta: NO | Estado tarea: Pendiente de nuevo ingreso a planta</div>';
                     contenidoPlan += '<div>Patente: ' + escapeHtmlEstadoCamion(candidato.patente || datos.patente) + ' | Tipo: ' + escapeHtmlEstadoCamion(candidato.tipo) + '</div>';
@@ -564,7 +692,11 @@
                 ];
                 var contenidoVigente = '<div class="text-left"><div class="alert alert-info mb-3">' + escapeHtmlEstadoCamion(datos.mensaje) + '</div><div class="table-responsive"><table class="table table-bordered table-striped mb-0">';
                 camposVigentes.forEach(function(campo) { contenidoVigente += '<tr><th style="width: 34%;">' + escapeHtmlEstadoCamion(campo[0]) + '</th><td>' + escapeHtmlEstadoCamion(campo[1]) + '</td></tr>'; });
-                contenidoVigente += '</table></div></div>';
+                contenidoVigente += '</table></div>';
+                if (datos.registro_url) {
+                    contenidoVigente += '<a class="btn btn-primary mt-3" href="' + escapeHtmlEstadoCamion(datos.registro_url) + '">Registrar llegada P3</a>';
+                }
+                contenidoVigente += '</div>';
                 Swal.fire({title: 'Estado camión', html: contenidoVigente, width: '80%', confirmButtonText: 'Cerrar'});
                 return;
             }
