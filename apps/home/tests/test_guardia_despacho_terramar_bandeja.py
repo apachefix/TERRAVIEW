@@ -34,7 +34,8 @@ class GuardiaDespachoTerramarBandejaTests(SimpleTestCase):
         fila[33] = enviado
         fila[34] = 'Guardia' if enviado else ''
         fila[35] = datetime(2026, 11, 9, 18, 0, tzinfo=timezone.utc) if enviado else None
-        fila[40] = 'Guardia'  # El dato que antes activaba la rama equivocada.
+        fila[39] = True  # Pendiente real del ingreso inicial, anterior al envio a Bodega.
+        fila[40] = 'Guardia'
         fila[53] = {
             'es_guardia_bodega_externa': especial,
             'accion_guardia_bodega_externa': (

@@ -4,21 +4,27 @@ Copyright (c) 2019 - present AppSeed.us
 """
 
 import os
-import sys
-
-# Agregar la carpeta gtk/bin al PATH para que WeasyPrint encuentre las DLLs de GTK3
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GTK_BIN_PATH = os.path.join(BASE_DIR, 'gtk', 'bin')
-
-if os.path.exists(GTK_BIN_PATH):
-    # Agregar al PATH del sistema
-    os.environ['PATH'] = GTK_BIN_PATH + os.pathsep + os.environ.get('PATH', '')
-    # También agregar al sys.path para que Python pueda encontrar las DLLs
-    if GTK_BIN_PATH not in sys.path:
-        sys.path.insert(0, GTK_BIN_PATH)
-
-from django.core.wsgi import get_wsgi_application
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
+
+# WeasyPrint / GTK en Windows
+_WEASYPRINT_DLL_DIR = None
+
+if os.name == 'nt':
+    GTK_BIN_PATH = r'C:\msys64\ucrt64\bin'
+
+    if os.path.isdir(GTK_BIN_PATH):
+        _WEASYPRINT_DLL_DIR = os.add_dll_directory(GTK_BIN_PATH)
+
+        os.environ.setdefault(
+            'WEASYPRINT_DLL_DIRECTORIES',
+            GTK_BIN_PATH
+        )
+
+        # Importar WeasyPrint antes de inicializar Django.
+        # Esto evita el crash nativo 0xC0000005 detectado con Python 3.12.
+        from weasyprint import HTML, CSS
+
+from django.core.wsgi import get_wsgi_application
 
 application = get_wsgi_application()

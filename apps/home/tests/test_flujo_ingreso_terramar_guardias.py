@@ -109,7 +109,7 @@ class FlujoIngresoTerramarGuardiasTests(TestCase):
                  patch('apps.home.views.render') as render_mock:
                 vista(request)
             contexto = render_mock.call_args.args[2]
-            self.assertFalse(contexto['camiones'].filter(pk=self.camion_patio.id).exists())
+            self.assertNotIn(self.camion_patio.id, [camion.pk for camion in contexto['camiones']])
 
         nombre_flujo, pasos = obtener_pasos_operacion_citacion(self.citacion)
         self.assertEqual(nombre_flujo, 'RECEPCION_TERRAMAR')
@@ -158,10 +158,11 @@ class FlujoIngresoTerramarGuardiasTests(TestCase):
         self.assertEqual(nombre_flujo, 'RECEPCION_TERRAMAR_BODEGA_EXTERNA')
         self.assertEqual(pasos, [
             ('Pesaje Entrada', ['OPERADOR ROMANA']),
+            ('Salida a Bodega Externa', ['GUARDIA PORTERIA']),
             ('Ciclo Descarga', ['ASISTENTE CD', 'ASISTENTE BODEGA']),
+            ('Retorno a Planta', ['GUARDIA PORTERIA']),
             ('Pesaje Salida', ['OPERADOR ROMANA']),
-            ('Documentación', ['ASISTENTE RECEPCION']),
-            ('Autorizar Salida', ['ASISTENTE RECEPCION']),
+            ('Documentaci\u00f3n', ['ASISTENTE RECEPCION']),
             ('Confirmar Salida', ['GUARDIA PORTERIA']),
         ])
         self.assertIs(views.FLUJOS_OPERACION_PLANTA['RECEPCION ESTANQUE SBH'], views.PASOS_RECEPCION_CON_CALIDAD)

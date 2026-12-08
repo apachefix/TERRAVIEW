@@ -423,67 +423,53 @@ class TicketMopDespachoTerramarEndpointTests(SimpleTestCase):
         )
 
     def test_pesaje_entrada_recepcion_y_despacho_terramar_solo_buscan_com_ent(self):
-        casos = (
-            self._citacion(1, 'RECEPCION', 'RECEPCION_TERRAMAR'),
-            self._citacion(1, 'DESPACHO', 'DESPACHO_TERRAMAR', citacion_id=2),
-        )
-        for citacion in casos:
-            with self.subTest(tipo=citacion.CI_CTIPO):
-                request = self.factory.get('/ajax/operacion-planta/ticket/', {
-                    'citacion_id': citacion.id,
-                    'paso_nombre': 'Pesaje Entrada',
-                })
+        for tipo in ('RECEPCION', 'DESPACHO'):
+            with self.subTest(tipo=tipo):
+                citacion = self._citacion(1, tipo, tipo + '_TERRAMAR')
+                request = self.factory.get('/ticket/', {'citacion_id': citacion.id, 'paso_nombre': 'Pesaje Entrada'})
                 request.user = self.usuario
-                with patch.object(views, '_validar_operacion_planta_ticket_request', return_value=(citacion, 'ENT', None)), patch.object(
-                    views, 'obtener_valores_ingreso_camion', return_value={'patente': 'VV7002'}
-                ), patch.object(
-                    views, 'obtener_patente_operacional_vigente', return_value='VV7002'
-                ), patch.object(views, '_dato_ticket_pesaje', return_value=None), patch.object(
-                    views, '_payload_ticket_pesaje_guardado', return_value=None
-                ), patch.object(views, '_buscar_ticket_pesaje_mas_reciente', return_value=None) as buscar_com, patch.object(
-                    views, '_resolver_ticket_mop_despacho_terramar'
-                ) as resolver_mop:
+                from apps.home.services.ticket_pesaje import ResultadoSeleccion
+                with patch.object(views, '_validar_operacion_planta_ticket_request', return_value=(citacion, 'ENT', None)), \
+                     patch.object(views, 'obtener_valores_ingreso_camion', return_value={}), \
+                     patch.object(views, 'obtener_patente_operacional_vigente', return_value='DRHZ32'), \
+                     patch.object(views, '_dato_ticket_pesaje', return_value=None), \
+                     patch.object(views, '_payload_ticket_pesaje_guardado', return_value=None), \
+                     patch.object(views, '_nombres_ticket_reemplazados', return_value=[]), \
+                     patch.object(views, '_seleccionar_ticket_operacional', return_value=ResultadoSeleccion(None, (), None)) as buscar, \
+                     patch.object(views, '_resolver_ticket_mop_despacho_terramar') as resolver_mop:
                     response = views.ajax_operacion_planta_obtener_ticket_pesaje(request)
-
-                self.assertEqual(response.status_code, 404, response.content.decode('utf-8'))
-                buscar_com.assert_called_once_with('VV7002', 'ENT')
+                self.assertEqual(response.status_code, 404, response.content)
+                self.assertEqual(buscar.call_args.args, (citacion, 'ENT', 'DRHZ32'))
                 resolver_mop.assert_not_called()
-                self.assertNotIn('MOP', response.content.decode('utf-8'))
+                self.assertNotIn('mop_requerido', json.loads(response.content))
 
-    def test_boton_salida_busca_y_persiste_solo_com_sal(self):
+    def test_boton_salida_previsualiza_solo_com_sal_sin_persistir(self):
+        from apps.home.services.ticket_pesaje import ResultadoSeleccion, TicketCandidato
         citacion = self._citacion(1, 'DESPACHO', 'DESPACHO_TERRAMAR', citacion_id=38646)
-        request = self.factory.get('/ajax/operacion-planta/ticket/', {
-            'citacion_id': citacion.id,
-            'paso_nombre': 'Pesaje Salida',
-        })
+        request = self.factory.get('/ticket/', {'citacion_id': citacion.id, 'paso_nombre': 'Pesaje Salida'})
         request.user = self.usuario
-        dato = SimpleNamespace(id=10)
-        metadata = {'nombre_archivo_pdf': 'COM_SAL_DRHZ32_26_07_30_16_34.pdf'}
-        with patch.object(views, '_validar_operacion_planta_ticket_request', return_value=(citacion, 'SAL', None)), patch.object(
-            views, 'obtener_valores_ingreso_camion', return_value={'patente': 'DRHZ32'}
-        ), patch.object(
-            views, 'obtener_patente_operacional_vigente', return_value='DRHZ32'
-        ), patch.object(views, '_dato_ticket_pesaje', return_value=None), patch.object(
-            views, '_payload_ticket_pesaje_guardado', return_value={'download_url': '/ticket-salida/'}
-        ), patch.object(
-            views, '_buscar_ticket_pesaje_mas_reciente', return_value='C:\\tmp\\COM_SAL_DRHZ32_26_07_30_16_34.pdf'
-        ) as buscar_com, patch.object(
-            views, '_extraer_datos_ticket_pesaje', return_value={'peso_neto': 1000, 'folio': '77', 'observacion': ''}
-        ), patch.object(
-            views, '_copiar_ticket_local_si_necesario', return_value='C:\\tmp\\COM_SAL_DRHZ32_26_07_30_16_34.pdf'
-        ), patch.object(views, '_ruta_ticket_permitida', return_value=True), patch.object(
-            views, '_obtener_campo_ticket_pesaje', return_value=object()
-        ), patch.object(views, '_metadata_ticket_pesaje', return_value=metadata), patch.object(
-            views.DATO_OPERACION.objects, 'update_or_create', return_value=(dato, True)
-        ), patch.object(views, 'registrar_log_camion_no_planificado'), patch.object(
-            views, '_resolver_ticket_mop_despacho_terramar'
-        ) as resolver_mop:
+        candidato = TicketCandidato('NO_SE_ABRE.pdf', 'COM_SAL_DRHZ32_26_07_30_16_34.pdf',
+            'SAL', 'DRHZ32', datetime(2026, 7, 30, 16, 34), datetime(2026, 7, 30, 16, 34), 'PDF', 1)
+        with patch.object(views, '_validar_operacion_planta_ticket_request', return_value=(citacion, 'SAL', None)), \
+             patch.object(views, 'obtener_valores_ingreso_camion', return_value={}), \
+             patch.object(views, 'obtener_patente_operacional_vigente', return_value='DRHZ32'), \
+             patch.object(views, '_dato_ticket_pesaje', return_value=None), \
+             patch.object(views, '_payload_ticket_pesaje_guardado', return_value=None), \
+             patch.object(views, '_nombres_ticket_reemplazados', return_value=[]), \
+             patch.object(views, '_seleccionar_ticket_operacional', return_value=ResultadoSeleccion(candidato, (), candidato)) as buscar, \
+             patch.object(views, '_extraer_datos_ticket_pesaje', return_value={'peso_neto': 1000, 'folio': '77'}), \
+             patch.object(views, 'resolver_numero_guia_operacion', return_value=''), \
+             patch.object(views, '_congelar_ticket_pesaje_citacion') as congelar, \
+             patch.object(views.DATO_OPERACION.objects, 'update_or_create') as guardar, \
+             patch.object(views, '_resolver_ticket_mop_despacho_terramar') as resolver_mop:
             response = views.ajax_operacion_planta_obtener_ticket_pesaje(request)
-
-        self.assertEqual(response.status_code, 200)
-        buscar_com.assert_called_once_with('DRHZ32', 'SAL')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(buscar.call_args.args, (citacion, 'SAL', 'DRHZ32'))
+        self.assertFalse(json.loads(response.content)['guardado'])
+        self.assertTrue(json.loads(response.content)['requiere_confirmacion'])
         resolver_mop.assert_not_called()
-        self.assertNotIn('mop_requerido', json.loads(response.content))
+        congelar.assert_not_called()
+        guardar.assert_not_called()
 
     def test_endpoint_mop_bloquea_si_no_existe_com_sal(self):
         citacion = self._citacion(1, 'DESPACHO', 'DESPACHO_TERRAMAR', citacion_id=38646)

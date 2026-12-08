@@ -1228,6 +1228,15 @@
         box-shadow: inset 6px 0 0 #f5a623, 0 0 0 2px rgba(245, 166, 35, .25);
     }
 
+    .citacion-sugerida-activa > td,
+    table.dataTable tbody tr.citacion-sugerida-activa > td {
+        background: #fff7db !important;
+    }
+
+    .citacion-sugerida-activa > td:first-child {
+        box-shadow: inset 6px 0 0 #f5a623;
+    }
+
     .citacion-sugerida-pulse {
         animation: pulseCitacionSugerida 1.2s ease-in-out 3;
     }
@@ -1611,9 +1620,9 @@
                                             </thead>
                                             <tbody>
                                                 {% for object in despachos %}
-                                                    <tr id="citacion-row-{{ object.0 }}" data-citacion-id="{{ object.0 }}" class="{% if object.43 %}fila-devuelta-guardia{% elif object.40 %}fila-pendiente-envio{% elif object.37 %}citacion-enviada-siguiente{% elif object.34 %}citacion-enviada-siguiente{% elif object.30 %}citacion-enviada-siguiente{% elif object.27 and not object.53.ocultar_indicadores_estanque %}citacion-estanque-asignado{% elif object.24 %}citacion-aprobada-asistente{% elif object.21 %}citacion-enviada-asistente{% endif %}{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-activa citacion-sugerida-pulse{% endif %}">
+                                                    <tr id="citacion-row-{{ object.0 }}" data-citacion-id="{{ object.0 }}" class="{% if object.42 %}fila-devuelta-guardia{% elif object.39 %}fila-pendiente-envio{% elif object.36 %}citacion-enviada-siguiente{% elif object.33 %}citacion-enviada-siguiente{% elif object.30 %}citacion-enviada-siguiente{% elif object.27 and not object.53.ocultar_indicadores_estanque %}citacion-estanque-asignado{% elif object.24 %}citacion-aprobada-asistente{% elif object.21 %}citacion-enviada-asistente{% endif %}{% if object.53.mostrar_alerta_sugerida %} citacion-sugerida-activa citacion-sugerida-pulse{% endif %}">
                                                         <td class="citacion-actions-column">
-                                                            <div class="pulse-button-container{% if planificacion.EP_NID.id == 2 %} citacion-actions{% if object.47 %} citacion-actions--camion-asociado{% endif %}{% endif %} {% if request.user|es_guardia and object.43 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.40 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.34 %}acciones-enviada{% elif request.user|es_guardia and object.21 %}acciones-enviada{% elif request.user.is_superuser and object.24 %}acciones-enviada{% elif request.user.is_superuser and object.21 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.30 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id %}acciones-enviada{% endif %}">
+                                                            <div class="pulse-button-container{% if planificacion.EP_NID.id == 2 %} citacion-actions{% if object.47 %} citacion-actions--camion-asociado{% endif %}{% endif %} {% if request.user|es_guardia and object.42 %}acciones-enviada acciones-devolucion-guardia{% elif request.user|es_guardia and object.39 %}acciones-enviada acciones-pendiente-envio{% elif request.user|es_guardia and object.33 %}acciones-enviada{% elif request.user|es_guardia and object.21 %}acciones-enviada{% elif request.user.is_superuser and object.24 %}acciones-enviada{% elif request.user.is_superuser and object.21 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.30 %}acciones-enviada{% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id %}acciones-enviada{% endif %}">
                                                                 {% if object.53.mostrar_alerta_sugerida %}
                                                                     <span class="badge badge-warning citacion-sugerida-row-badge">Citacion sugerida seleccionada</span>
                                                                     <div class="small text-muted">Seleccione esta citacion para asociar el camion.</div>
@@ -1621,31 +1630,41 @@
                                                                         <span class="badge badge-light border datos-camion-patio-badge" title="Datos obtenidos desde el camion seleccionado para asociacion">Datos camion en patio</span>
                                                                     {% endif %}
                                                                 {% endif %}
-                                                                {% if request.user|es_guardia_porteria and object.37 %}
+                                                                {% if request.user|es_guardia_porteria and object.36 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Ver autorizacion ingreso a planta">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
                                                                         <span class="badge badge-success">Ingreso a planta autorizado</span>
-                                                                        <div>Fecha: {% if object.39 %}{{ object.39|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
-                                                                        <div>Usuario: {{ object.38|default:'No registrado' }}</div>
+                                                                        <div>Fecha: {% if object.38 %}{{ object.38|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.37|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.3 }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia_porteria and object.34 %}
+                                                                {% elif request.user|es_guardia_porteria and object.33 %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Autorizar ingreso a planta">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
                                                                         <span class="badge badge-warning">Pendiente autorizacion ingreso a planta</span>
-                                                                        <div>Patente: {{ object.16|default:'No registrada' }}</div>
-                                                                        <div>Fecha: {% if object.36 %}{{ object.36|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Patente: {{ object.6|default:'No registrada' }}</div>
+                                                                        <div>Fecha: {% if object.35 %}{{ object.35|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia and object.43 %}
+                                                                {% elif request.user|es_guardia and object.42 %}
                                                                     <div class="estado-envio-asistente estado-devolucion-guardia">
                                                                         <span class="badge badge-danger">Requiere su atención</span>
                                                                         <div>Devuelto por Asistente_Recepción</div>
-                                                                        <div><strong>Motivo:</strong> {{ object.44|default:'Sin motivo registrado' }}</div>
-                                                                        <div>Fecha: {% if object.46 %}{{ object.46|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div><strong>Motivo:</strong> {{ object.43|default:'Sin motivo registrado' }}</div>
+                                                                        <div>Fecha: {% if object.45 %}{{ object.45|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                    </div>
+                                                                {% elif request.user|es_guardia and object.53.envio_guardia_pendiente_porteria %}
+                                                                    <button type="button" class="btn btn-outline-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Ver envio a Guardia pendiente de derivacion a Porteria">
+                                                                        <i class="fas fa-eye"></i>
+                                                                    </button>
+                                                                    <div class="estado-envio-asistente estado-pendiente-envio">
+                                                                        <span class="badge badge-warning">Enviado a Guardia · Pendiente de derivación a Portería</span>
+                                                                        <div>Fecha: {% if object.53.envio_guardia_pendiente_porteria.fecha %}{{ object.53.envio_guardia_pendiente_porteria.fecha|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.53.envio_guardia_pendiente_porteria.usuario|default:'No registrado' }}</div>
+                                                                        <div>Etapa: {{ object.3 }}</div>
                                                                     </div>
                                                                 {% elif request.user|es_guardia and object.53.es_guardia_bodega_externa and object.33 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Ver revisión de camión">
@@ -1664,23 +1683,23 @@
                                                                         <span class="badge badge-warning">Pendiente de envío a {{ object.53.accion_guardia_bodega_externa.destino }}</span>
                                                                         <div>Estado: {{ object.53.accion_guardia_bodega_externa.estado }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia and object.40 %}
+                                                                {% elif request.user|es_guardia and object.39 %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver ingreso guardado">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente estado-pendiente-envio">
                                                                         <span class="badge badge-warning">Enviar a Asistente Recepción</span>
-                                                                        <div>Ingreso: {% if object.42 %}{{ object.42|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
-                                                                        <div>Usuario: {{ object.41|default:'Guardia' }}</div>
+                                                                        <div>Ingreso: {% if object.41 %}{{ object.41|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.40|default:'Guardia' }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia and object.34 %}
+                                                                {% elif request.user|es_guardia and object.33 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openCitationSummaryModal({{ object.0 }})" title="Ver resumen enviado a Guardia_Porteria">
                                                                         <i class="fas fa-eye"></i>
                                                                     </button>
                                                                     <div class="estado-envio-asistente">
                                                                         <span class="badge badge-primary">Enviado a Guardia_Porteria</span>
-                                                                        <div>Fecha: {% if object.36 %}{{ object.36|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
-                                                                        <div>Usuario: {{ object.35|default:'No registrado' }}</div>
+                                                                        <div>Fecha: {% if object.35 %}{{ object.35|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
+                                                                        <div>Usuario: {{ object.34|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.3 }}</div>
                                                                     </div>
                                                                 {% elif request.user|es_guardia and object.21 %}
@@ -3540,24 +3559,77 @@
         return String(value ?? '').replace(/[^a-zA-Z0-9_-]/g, '_');
     }
 
-    function destacarCitacionSugeridaDesdeQuery() {
-        if (!CITACION_SUGERIDA_ID || !MOSTRAR_ALERTA_CITACION_SUGERIDA) {
+    let citacionSugeridaNavegacionPendiente = true;
+    let citacionSugeridaRedibujando = false;
+
+    function destacarCitacionSugeridaDesdeQuery(tabla, forzarNavegacion) {
+        if (!CITACION_SUGERIDA_ID || !MOSTRAR_ALERTA_CITACION_SUGERIDA
+                || citacionSugeridaRedibujando || !$.fn.dataTable.isDataTable(tabla)) {
             return;
         }
-        const fila = $('[data-citacion-id="' + normalizarIdHtml(CITACION_SUGERIDA_ID) + '"]');
-        if (!fila.length) {
-            $('#alertaCitacionSugerida').addClass('alert-warning').show();
+        const api = $(tabla).DataTable();
+        const nodos = api.rows().nodes().toArray();
+        const objetivo = nodos.find(function (fila) {
+            return fila.getAttribute('data-citacion-id') === String(CITACION_SUGERIDA_ID);
+        });
+        if (!objetivo) {
             return;
         }
-        fila.addClass('citacion-sugerida-activa citacion-sugerida-pulse');
-        fila.find('button[onclick*="openAsociarCamionPatioModal"]').addClass('citacion-sugerida-action');
-        const elemento = fila.get(0);
-        if (elemento && typeof elemento.scrollIntoView === 'function') {
-            elemento.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+        function avisoFiltro(mensaje, ofrecerMostrar) {
+            let aviso = $('#estadoCitacionSugerida');
+            if (!aviso.length) {
+                aviso = $('<div id="estadoCitacionSugerida" class="small mt-2" role="status"></div>')
+                    .appendTo('#alertaCitacionSugerida');
+            }
+            aviso.empty().text(mensaje);
+            if (ofrecerMostrar) {
+                $('<button type="button" class="btn btn-sm btn-outline-dark ml-2">Mostrar citación</button>')
+                    .appendTo(aviso).on('click', function () {
+                        destacarCitacionSugeridaDesdeQuery(tabla, true);
+                    });
+            }
         }
-        setTimeout(function () {
-            fila.removeClass('citacion-sugerida-pulse');
-        }, 4200);
+
+        const navegar = forzarNavegacion || citacionSugeridaNavegacionPendiente;
+        citacionSugeridaNavegacionPendiente = false;
+        citacionSugeridaRedibujando = true;
+        try {
+            $(nodos).not(objetivo).removeClass('citacion-sugerida-activa citacion-sugerida-pulse')
+                .find('.citacion-sugerida-action').removeClass('citacion-sugerida-action');
+            const fila = $(objetivo).addClass('citacion-sugerida-activa');
+            fila.find('button[onclick*="openAsociarCamionPatioModal"]').addClass('citacion-sugerida-action');
+            const indice = api.row(objetivo).index();
+            let indices = api.rows({ order: 'applied', search: 'applied' }).indexes().toArray();
+            if (navegar && indices.indexOf(indice) === -1) {
+                api.search('');
+                api.columns().search('');
+                api.draw(false);
+                indices = api.rows({ order: 'applied', search: 'applied' }).indexes().toArray();
+                avisoFiltro('Se retiraron los filtros para mostrar la citación #' + CITACION_SUGERIDA_ID + '.', false);
+            }
+            const posicion = indices.indexOf(indice);
+            if (posicion === -1) {
+                avisoFiltro('La citación #' + CITACION_SUGERIDA_ID + ' está oculta por los filtros.', true);
+                return;
+            }
+            if (navegar) {
+                const pagina = api.page.info();
+                const destino = pagina.length > 0 ? Math.floor(posicion / pagina.length) : 0;
+                if (destino !== pagina.page) {
+                    api.page(destino).draw('page');
+                }
+                fila.addClass('citacion-sugerida-pulse');
+                if (typeof objetivo.scrollIntoView === 'function') {
+                    objetivo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                setTimeout(function () { fila.removeClass('citacion-sugerida-pulse'); }, 4200);
+            } else {
+                $('#estadoCitacionSugerida').empty();
+            }
+        } finally {
+            citacionSugeridaRedibujando = false;
+        }
     }
 
     function normalizeChilePhone(rawPhone) {
@@ -3604,6 +3676,9 @@
     let patioAsociarCamiones = [];
     let patioAsociarSeleccionado = null;
     let patioAsociarTimer = null;
+    let patioAsociarSolicitud = null;
+    let patioAsociarVersion = 0;
+    let patioAsociando = false;
     const patioAsociarCamionPreseleccionadoId = '{{ camion_patio_id|default:""|escapejs }}';
 
     function normalizarComparacionPatio(value) {
@@ -3668,7 +3743,7 @@
             '<dt class="col-5">Proveedor declarado</dt><dd class="col-7">' + escapeHtml(cam.proveedor || '-') + '</dd>' +
             '</dl></div>'
         );
-        $('#btn_confirmar_asociar_patio').prop('disabled', false).data('difiere-insumo', difiere ? '1' : '0');
+        $('#btn_confirmar_asociar_patio').prop('disabled', patioAsociando).data('difiere-insumo', difiere ? '1' : '0');
     }
 
     function renderAsociarPatioCamiones() {
@@ -3697,12 +3772,25 @@
     }
 
     function cargarCamionesPatioParaCitacion(q) {
+        const version = ++patioAsociarVersion;
+        const citacionId = String(patioAsociarCitacionId);
+        const empresaId = String(empresaIdActiva());
+        if (patioAsociarSolicitud) patioAsociarSolicitud.abort();
+        patioAsociarSeleccionado = null;
+        renderAsociarPatioResumen();
         $('#asociar_patio_alert').hide().text('');
         $('#asociar_patio_camiones').html('<div class="text-center p-3">Cargando camiones...</div>');
-        $.get('/camiones-patio/pendientes-citacion/' + patioAsociarCitacionId + '/', {
-            _empresa_id: empresaIdActiva(),
+        patioAsociarSolicitud = $.get('/camiones-patio/pendientes-citacion/' + citacionId + '/', {
+            _empresa_id: empresaId,
             q: q || ''
         }).done(function (response) {
+            if (version !== patioAsociarVersion || citacionId !== String(patioAsociarCitacionId)
+                    || empresaId !== String(empresaIdActiva())) return;
+            if (String((response.citacion_resumen || {}).id) !== citacionId) {
+                $('#asociar_patio_camiones').empty();
+                $('#asociar_patio_alert').show().text('La respuesta no corresponde a la citación seleccionada. Abra nuevamente la asociación.');
+                return;
+            }
             patioAsociarCitacion = response.citacion_resumen || {};
             patioAsociarCamiones = response.camiones || [];
             patioAsociarSeleccionado = patioAsociarCamiones.find(function (cam) {
@@ -3714,7 +3802,10 @@
                 $('.asociar-patio-option[data-camion-id="' + patioAsociarSeleccionado.id + '"]').addClass('border-primary');
             }
             renderAsociarPatioResumen();
-        }).fail(function (xhr) {
+        }).fail(function (xhr, estado) {
+            if (estado === 'abort' || version !== patioAsociarVersion
+                    || citacionId !== String(patioAsociarCitacionId)
+                    || empresaId !== String(empresaIdActiva())) return;
             const response = xhr.responseJSON || {};
             $('#asociar_patio_camiones').empty();
             $('#asociar_patio_alert').show().text(response.message || 'No fue posible cargar camiones pendientes.');
@@ -3722,6 +3813,7 @@
     }
 
     function openAsociarCamionPatioModal(citacionId) {
+        clearTimeout(patioAsociarTimer);
         patioAsociarCitacionId = citacionId;
         patioAsociarCitacion = null;
         patioAsociarCamiones = [];
@@ -3730,6 +3822,14 @@
         $('#ModalAsociarCamionPatio').modal('show');
         cargarCamionesPatioParaCitacion('');
     }
+
+    $('#ModalAsociarCamionPatio').on('hidden.bs.modal', function () {
+        ++patioAsociarVersion;
+        clearTimeout(patioAsociarTimer);
+        if (patioAsociarSolicitud) patioAsociarSolicitud.abort();
+        patioAsociarSeleccionado = null;
+        patioAsociarCitacionId = null;
+    });
 
     $(document).on('input', '#asociar_patio_buscar', function () {
         clearTimeout(patioAsociarTimer);
@@ -3750,25 +3850,41 @@
     });
 
     $('#btn_confirmar_asociar_patio').on('click', function () {
-        if (!patioAsociarSeleccionado || !patioAsociarCitacionId) return;
+        if (!patioAsociarSeleccionado || !patioAsociarCitacionId || patioAsociando) return;
+        const seleccion = {
+            camionId: String(patioAsociarSeleccionado.id),
+            citacionId: String(patioAsociarCitacionId),
+            empresaId: String(empresaIdActiva()),
+            patente: String(patioAsociarSeleccionado.patente || '')
+        };
         const difiere = $(this).data('difiere-insumo') === '1';
-        const texto = difiere
+        const detalle = difiere
             ? 'El insumo declarado por guia es distinto al insumo planificado. Confirme conscientemente si corresponde asociar este camion.'
             : 'Se copiaran los datos reales del camion a la citacion seleccionada.';
         Swal.fire({
             icon: difiere ? 'warning' : 'question',
             title: 'Confirmar asociacion',
-            text: texto,
+            text: 'Camión ' + seleccion.patente + ' (patio #' + seleccion.camionId
+                + ') a citación #' + seleccion.citacionId + '. ' + detalle,
             showCancelButton: true,
             confirmButtonText: 'Asociar',
             cancelButtonText: 'Cancelar'
         }).then(function (result) {
             if (!result.isConfirmed) return;
+            if (patioAsociando || !patioAsociarSeleccionado
+                    || seleccion.camionId !== String(patioAsociarSeleccionado.id)
+                    || seleccion.citacionId !== String(patioAsociarCitacionId)
+                    || seleccion.empresaId !== String(empresaIdActiva())) {
+                Swal.fire('Revise la asociación', 'La selección cambió. Abra y confirme nuevamente la asociación.', 'warning');
+                return;
+            }
+            patioAsociando = true;
+            $('#btn_confirmar_asociar_patio').prop('disabled', true);
             $.ajax({
-                url: '/camiones-patio/' + patioAsociarSeleccionado.id + '/asociar/',
+                url: '/camiones-patio/' + seleccion.camionId + '/asociar/',
                 type: 'POST',
                 headers: {'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value},
-                data: {citacion_id: patioAsociarCitacionId, _empresa_id: empresaIdActiva()}
+                data: {citacion_id: seleccion.citacionId, _empresa_id: seleccion.empresaId}
             }).done(function (response) {
                 $('#ModalAsociarCamionPatio').modal('hide');
                 Swal.fire('Asociado', response.message || 'Camion asociado.', 'success').then(function () {
@@ -3777,6 +3893,9 @@
             }).fail(function (xhr) {
                 const response = xhr.responseJSON || {};
                 Swal.fire('No asociado', response.message || 'No fue posible asociar.', 'warning');
+            }).always(function () {
+                patioAsociando = false;
+                renderAsociarPatioResumen();
             });
         });
     });
@@ -10650,12 +10769,13 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         restaurarFilaPendienteEnvio();
 
         if (CITACION_SUGERIDA_ID && MOSTRAR_ALERTA_CITACION_SUGERIDA) {
-            window.setTimeout(function () {
-                destacarCitacionSugeridaDesdeQuery();
-            }, 350);
-            window.setTimeout(function () {
-                destacarCitacionSugeridaDesdeQuery();
-            }, 1000);
+            $(document).on('init.dt.citacionSugerida draw.dt.citacionSugerida', 'table', function (evento, configuracion) {
+                if (evento.type === 'draw' && !configuracion._bInitComplete) return;
+                destacarCitacionSugeridaDesdeQuery(this, false);
+            });
+            $('#basic-btn, #basic-btn1').each(function () {
+                if ($.fn.dataTable.isDataTable(this)) destacarCitacionSugeridaDesdeQuery(this, false);
+            });
         }
     });
 </script>

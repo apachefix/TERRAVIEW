@@ -11758,10 +11758,9 @@ def PLANIFICACION_CITACION_RESUMEN(request, pk):
         return JsonResponse({'success': False, 'message': str(e)}, status=500)
 
 
-def obtener_datos_operacion_citacion(citacion):
+def _leer_datos_operacion_citacion(citacion):
+    """Lee datos crudos sin resolver documentos, patentes ni validar tickets."""
     datos = {}
-    documentos = []
-
     registros = DATO_OPERACION.objects.filter(
         CI_NID=citacion,
         SC_NID=citacion.SC_NID
@@ -11772,6 +11771,16 @@ def obtener_datos_operacion_citacion(citacion):
         codigo = campo.CA_CCODIGO or f'CAMPO_{campo.id}'
         if codigo not in datos or dato.id > datos[codigo].id:
             datos[codigo] = dato
+    return datos, registros
+
+
+def obtener_datos_operacion_citacion(citacion):
+    datos, registros = _leer_datos_operacion_citacion(citacion)
+    documentos = []
+
+    for dato in registros:
+        campo = dato.CAMP_NID
+        codigo = campo.CA_CCODIGO or f'CAMPO_{campo.id}'
 
         if campo.CA_CTIPO.lower() == 'archivo':
             valor_archivo = dato.DO_CVALOR or ''
@@ -12421,7 +12430,7 @@ def citacion_recepcion_terramar_es_editable(citacion):
     return True, '', {}
 
 def obtener_valores_ingreso_camion(citacion):
-    datos_operacion, _ = obtener_datos_operacion_citacion(citacion)
+    datos_operacion, _ = _leer_datos_operacion_citacion(citacion)
 
     def valor(codigo):
         dato = datos_operacion.get(codigo)
@@ -19532,16 +19541,7 @@ def _peso_entero(valor):
 
 
 def _extraer_folio_ticket_pesaje(lineas):
-    for indice, linea in enumerate(lineas):
-        if re.search(r'Folio\s+Nro', linea, re.IGNORECASE):
-            bloque = lineas[indice + 1:indice + 10]
-            for candidata in bloque:
-                texto = candidata.strip()
-                if re.fullmatch(r'\d{3,}', texto):
-                    return texto
-    texto_completo = '\n'.join(lineas)
-    folio_match = re.search(r'Folio\s*Nro\.?\s*:?\s*(\d{3,})', texto_completo, re.IGNORECASE)
-    return folio_match.group(1).strip() if folio_match else ''
+    return ticket_pesaje_service.extraer_folio(lineas)
 
 
 def _filas_fecha_pesaje_ticket(lineas):
@@ -19766,12 +19766,24 @@ def _ticket_entrada_historico_bloqueado(citacion, metadata):
         return False
     if not _es_pesaje_entrada_objetivo(citacion) or not metadata:
         return False
-    fecha = _timestamp_metadata_ticket(metadata)
-    referencia = _referencia_operacional_ticket_entrada(citacion)
-    return bool(
-        not fecha
-        or not referencia
-        or abs(fecha - referencia) > ticket_pesaje_service.VENTANA_OPERACIONAL
+    return bool(ticket_pesaje_service.motivo_invalidez(
+        _candidato_ticket_metadata(metadata), 'ENT', timezone.now(),
+        referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
+    ))
+
+
+def _candidato_ticket_metadata(metadata):
+    nombre = str(metadata.get('nombre_archivo_pdf') or '')
+    fecha_emision = parse_datetime(str(metadata.get('fecha_emision') or ''))
+    return ticket_pesaje_service.TicketCandidato(
+        ruta=str(metadata.get('ruta_real_pdf') or ''), nombre=nombre,
+        tipo=metadata.get('tipo_ticket'), patente=metadata.get('patente'),
+        timestamp=_timestamp_metadata_ticket(metadata),
+        timestamp_nombre=ticket_pesaje_service.timestamp_desde_nombre(nombre),
+        timestamp_origen=metadata.get('timestamp_origen') or 'METADATA',
+        mtime=0, folio=metadata.get('folio') or '',
+        patente_pdf=metadata.get('patente_pdf') or '',
+        fecha_emision=fecha_emision,
     )
 
 
@@ -19961,13 +19973,20 @@ def _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata):
     ])
 
 
-def _ticket_pesaje_obligatorio_guardado(citacion, paso):
+def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=False):
     tipo_ticket = _tipo_ticket_pesaje(paso)
     if not tipo_ticket:
         return True
     dato = _dato_ticket_pesaje(citacion, paso)
     metadata = _leer_metadata_ticket_dato(dato)
     if not metadata:
+        return False
+    patente = _normalizar_patente(obtener_patente_operacional_vigente(citacion))
+    if (
+        not patente
+        or _normalizar_patente(metadata.get('patente')) != patente
+        or str(metadata.get('citacion_id') or '') != str(citacion.id)
+    ):
         return False
     if _es_pesaje_entrada_objetivo(citacion, paso):
         archivo_valido = _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
@@ -19988,26 +20007,66 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso):
         ])
     if not archivo_valido:
         return False
-    timestamp_ticket = _timestamp_metadata_ticket(metadata)
-    if not timestamp_ticket:
-        return False
     if _qa_pesaje_habilitado():
-        return True
-    if tipo_ticket == 'ENT':
-        referencia = _referencia_operacional_ticket_entrada(citacion)
-        return abs(timestamp_ticket - referencia) <= ticket_pesaje_service.VENTANA_OPERACIONAL
-    timestamp_entrada = _timestamp_ticket_entrada_citacion(citacion)
-    return bool(
-        timestamp_entrada
-        and timestamp_ticket > timestamp_entrada
-        and timestamp_ticket - timestamp_entrada <= ticket_pesaje_service.VENTANA_OPERACIONAL
+        return _timestamp_metadata_ticket(metadata) is not None
+    ahora_validacion = timezone.now()
+    if validar_en_cierre:
+        # Un paso posterior consulta evidencia ya completada; no vuelve a
+        # obtener un candidato. Su antigüedad se comprueba al cierre registrado.
+        cierre = OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, OPL_CPASO=paso,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).order_by('-OPL_FFECHAREGISTRO', '-id').first()
+        instante_cierre = ticket_pesaje_service.instante_ticket(
+            getattr(cierre, 'OPL_FFECHAREGISTRO', None),
+        )
+        instante_actual = ticket_pesaje_service.instante_ticket(ahora_validacion)
+        if not instante_cierre or not instante_actual or instante_cierre > instante_actual:
+            return False
+        ahora_validacion = instante_cierre
+    entrada = _metadata_ticket_entrada_asociada(citacion, patente) if tipo_ticket == 'SAL' else {}
+    candidato = _candidato_ticket_metadata(metadata)
+    resultado = ticket_pesaje_service.seleccionar_candidato(
+        [candidato], tipo_ticket, ahora=ahora_validacion, patente=patente,
+        referencia_entrada=_referencia_operacional_ticket_entrada(citacion) if tipo_ticket == 'ENT' else None,
+        timestamp_entrada=_timestamp_metadata_ticket(entrada),
+        folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
+        buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
     )
+    return resultado.candidato is not None
 
 
 def _fecha_ticket_salida_servicio_permitida(fecha_ticket):
-    # La validez ya no depende del cambio de día ni de QA_PESAJE. La regla
-    # común compara el timestamp completo SAL > ENT y exige un máximo de 8 h.
+    # La regla común exige SAL > ENT y antigüedad SAL <= 8 h respecto de ahora.
     return bool(fecha_ticket)
+
+
+def _mensaje_ticket_pesaje_no_valido(citacion, paso):
+    """Explica un ENT rechazado sin confundir validación con falta de PDF."""
+    if _tipo_ticket_pesaje(paso) != 'ENT':
+        return TICKET_PESAJE_REQUIRED_MESSAGE
+    metadata = _leer_metadata_ticket_dato(_dato_ticket_pesaje(citacion, paso)) or {}
+    if not metadata:
+        return TICKET_PESAJE_REQUIRED_MESSAGE
+    ruta = metadata.get('ruta_real_pdf')
+    if not ruta or not os.path.isfile(ruta):
+        return 'El PDF del ticket COM_ENT asociado no existe o no está disponible.'
+    patente = _normalizar_patente(obtener_patente_operacional_vigente(citacion))
+    if (
+        metadata.get('tipo_ticket') == 'ENT'
+        and metadata.get('paso_operacion') == paso
+        and str(metadata.get('citacion_id') or '') == str(citacion.id)
+        and patente and _normalizar_patente(metadata.get('patente')) == patente
+    ):
+        resultado = ticket_pesaje_service.seleccionar_candidato(
+            [_candidato_ticket_metadata(metadata)], 'ENT', ahora=timezone.now(),
+            referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
+            patente=patente,
+            buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
+        )
+        if resultado.descartes:
+            return _mensaje_sin_ticket_operacional(resultado, 'ENT', citacion)
+    return 'El PDF COM_ENT existe, pero el ticket guardado no cumple las validaciones de esta operación. Revise su asociación antes de continuar.'
 
 
 def ticket_salida_valido_para_finalizar(citacion):
@@ -20025,7 +20084,7 @@ def ticket_salida_valido_para_finalizar(citacion):
         ruta = str(metadata.get('ruta_real_pdf') or '').strip()
         if not ruta or not os.path.isfile(ruta):
             return False, 'El PDF del ticket COM_SAL no existe o no está disponible.'
-        return False, 'El ticket COM_SAL no cumple la relación SAL > ENT o la ventana operacional máxima de 8 horas.'
+        return False, 'El ticket COM_SAL no cumple la asociación al ciclo ENT, SAL > ENT o la antigüedad máxima de 8 horas respecto de la hora actual.'
     try:
         fecha_ticket = datetime.fromisoformat(str(metadata.get('fecha_hora_ticket') or '')).date()
     except (TypeError, ValueError):
@@ -20069,6 +20128,7 @@ def _payload_ticket_pesaje_guardado(citacion, paso, request=None):
         'nombre_archivo_pdf': metadata.get('nombre_archivo_pdf') or '',
         'tipo_ticket': metadata.get('tipo_ticket') or '',
         'historico_bloqueado': historico_bloqueado,
+        'rechazo_validacion': _mensaje_ticket_pesaje_no_valido(citacion, paso) if historico_bloqueado else '',
     }
 
 
@@ -29273,6 +29333,32 @@ def _trazabilidad_aprobacion_bodega_terramar(citacion):
     }
 
 
+def _envio_guardia_pendiente_porteria_despacho_terramar(
+    citacion, etapa, log_envio_guardia, enviado_porteria, planta_autorizada,
+):
+    """Presenta el envio vigente a Guardia; no ejecuta transiciones."""
+    if (
+        not es_citacion_despacho_terramar_principal(citacion)
+        or citacion.CI_CESTADO != CIT_EN_PROCESO
+        or not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO
+        or not etapa or etapa.ET_CCODIGO != 'ENVIAR_A_ROMANA_INICIO_CICLO'
+        or not log_envio_guardia or enviado_porteria or planta_autorizada
+        or log_envio_guardia.EP_NID_id != citacion.EP_NID_id
+    ):
+        return None
+    abierta = ETAPA_LOG.objects.select_related('US_INICIO_ID').filter(
+        CI_NID=citacion, EP_NID_id=citacion.EP_NID_id,
+        SC_NID_id=citacion.SC_NID_id, ET_NID=etapa,
+        EL_FFECHAFIN__isnull=True, EL_CACCION='ENVIA_BODEGA_GUARDIA',
+    ).order_by('-EL_FFECHAINICIO', '-pk').first()
+    if not abierta:
+        return None
+    return {
+        'usuario': abierta.US_INICIO_ID.username if abierta.US_INICIO_ID else '',
+        'fecha': abierta.EL_FFECHAINICIO,
+    }
+
+
 def _accion_pendiente_guardia_bodega_externa(citacion):
     """Indica la acción de Guardia solo mientras espera enviar a Portería."""
     if citacion.SC_NID_id != 77 or not es_citacion_despacho_terramar_bodega_externa(citacion):
@@ -29836,6 +29922,12 @@ def PLANIFICACION_LISTONE(request, pk):
                 'trazabilidad_bodega': trazabilidad_bodega,
                 'es_guardia_bodega_externa': es_guardia_bodega_externa,
                 'accion_guardia_bodega_externa': accion_guardia_bodega_externa,
+                'envio_guardia_pendiente_porteria': (
+                    _envio_guardia_pendiente_porteria_despacho_terramar(
+                        row, etapa, log_envio_estanque,
+                        guardia_porteria_enviado, planta_autorizada,
+                    )
+                ),
                 'es_new_jersey_p3': es_recepcion_new_jersey_p3(row),
                 'responsable_preoperacional_display': responsable_preoperacional_display,
                 **presentacion_envio_revision,
@@ -32940,7 +33032,7 @@ def _validar_dependencias_autorizacion_despacho_terramar(citacion):
     faltantes = pasos - completos
     if faltantes:
         return 'Faltan pasos previos completados: ' + ', '.join(sorted(faltantes)) + '.'
-    if not _ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Entrada'):
+    if not _ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Entrada', validar_en_cierre=True):
         return 'No es posible autorizar la salida. Falta el Ticket de Pesaje Entrada válido.'
     fases_carga = [None]
     if es_despacho_terramar_bodega_externa_con_relleno(citacion):
@@ -33979,7 +34071,11 @@ def OPERACION_PLANTA_CITACION(request, pk):
                     'observacion': metadata_entrada.get('observacion'),
                     'nombre_archivo_pdf': metadata_entrada.get('nombre_archivo_pdf'),
                     'download_url': '',
-                    'archivo_no_disponible': True,
+                    'archivo_no_disponible': not bool(
+                        metadata_entrada.get('ruta_real_pdf')
+                        and os.path.isfile(metadata_entrada['ruta_real_pdf'])
+                    ),
+                    'rechazo_validacion': _mensaje_ticket_pesaje_no_valido(citacion, nombre_paso),
                     'historico_bloqueado': _ticket_entrada_historico_bloqueado(citacion, metadata_entrada),
                 }
         if nombre_paso == 'Pesaje Salida' and not ticket_pesaje:
@@ -34355,6 +34451,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
             paso_ctx['activo']
             and paso_ctx['puede_editar']
             and paso_ctx['requiere_ticket_pesaje']
+            and paso_ctx['ticket_pesaje']
+            and not paso_ctx['bloqueo_finalizar_ticket_pesaje']
         ):
             paso_pesaje_activo_alt = paso_ctx
 
@@ -35640,7 +35738,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
             _, motivo_ticket = ticket_salida_valido_para_finalizar(citacion)
             return respuesta_error(motivo_ticket, status=400, citacion_obj=citacion)
     elif paso in PASOS_OPERACION_PLANTA_TICKET and not _ticket_pesaje_obligatorio_guardado(citacion, paso):
-        return respuesta_error(TICKET_PESAJE_REQUIRED_MESSAGE, status=400, citacion_obj=citacion)
+        return respuesta_error(_mensaje_ticket_pesaje_no_valido(citacion, paso), status=400, citacion_obj=citacion)
 
     if (
         es_pesaje_salida_mop_despacho_terramar(citacion, paso, _tipo_ticket_pesaje(paso))
@@ -35781,7 +35879,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
 
     if paso in PASOS_OPERACION_PLANTA_TICKET:
         if not _ticket_pesaje_obligatorio_guardado(citacion, paso):
-            return respuesta_error(TICKET_PESAJE_REQUIRED_MESSAGE, status=400, citacion_obj=citacion)
+            return respuesta_error(_mensaje_ticket_pesaje_no_valido(citacion, paso), status=400, citacion_obj=citacion)
         observacion_guardada = _observacion_etapa_visible(citacion, paso)
         observacion = observacion_guardada or observacion
         if observacion and not observacion_guardada:
@@ -39218,52 +39316,58 @@ TICKET_PESAJE_TOKEN_SALT = 'operacion-planta-ticket-pesaje-v2'
 TICKET_PESAJE_TOKEN_MAX_AGE = 15 * 60
 
 
-def _fecha_ticket_comparable(fecha):
-    if not fecha:
-        return None
-    if timezone.is_aware(fecha):
-        return timezone.make_naive(timezone.localtime(fecha), timezone.get_current_timezone())
-    return fecha
-
-
 def _timestamp_metadata_ticket(metadata):
-    fecha = parse_datetime(str((metadata or {}).get('fecha_hora_ticket') or ''))
-    if not fecha:
-        fecha = _fecha_ticket_desde_nombre((metadata or {}).get('nombre_archivo_pdf'))
-    return _fecha_ticket_comparable(fecha)
+    valor = (metadata or {}).get('fecha_hora_ticket')
+    if valor:
+        try:
+            return parse_datetime(str(valor))
+        except (TypeError, ValueError):
+            return None
+    return _fecha_ticket_desde_nombre((metadata or {}).get('nombre_archivo_pdf'))
 
 
-def _referencia_operacional_ticket_entrada(citacion):
+def _hito_ingreso_ticket_entrada(citacion):
     log_ingreso = SYSLOGGER.objects.filter(
         EP_NID_id=citacion.EP_NID_id,
         LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
         LOG_CADD1=str(citacion.id),
     ).order_by('-LOG_FFECHAREGISTRO', '-id').first()
     camion = _camion_patio_asociado_citacion(citacion)
-    referencia = next((fecha for fecha in (
-        getattr(log_ingreso, 'LOG_FFECHAREGISTRO', None),
-        getattr(camion, 'CPA_FFECHALLEGADA', None),
-        getattr(citacion, 'CI_FFECHAINICIO', None),
-    ) if fecha), None)
-    # Hay flujos antiguos que no registran el hito de ingreso. En ellos la
-    # búsqueda se ancla al instante real de operación, no a la hora planificada.
-    return _fecha_ticket_comparable(referencia or timezone.now())
+    return next(((fecha, origen) for fecha, origen in (
+        (getattr(log_ingreso, 'LOG_FFECHAREGISTRO', None), 'SYSLOGGER.AUTORIZA_INGRESO_PLANTA'),
+        (getattr(camion, 'CPA_FFECHALLEGADA', None), 'CAMION_PATIO.CPA_FFECHALLEGADA'),
+        (getattr(citacion, 'CI_FFECHAINICIO', None), 'CITACION.CI_FFECHAINICIO'),
+    ) if fecha), (None, ''))
 
 
-def _timestamp_ticket_entrada_citacion(citacion):
-    metadata = _leer_metadata_ticket_dato(_dato_ticket_pesaje(citacion, 'Pesaje Entrada'))
-    return _timestamp_metadata_ticket(metadata)
+def _referencia_operacional_ticket_entrada(citacion):
+    # Sin un hito real no se puede atribuir un ENT a la operación actual.
+    return _hito_ingreso_ticket_entrada(citacion)[0]
+
+
+def _metadata_ticket_entrada_asociada(citacion, patente):
+    metadata = _leer_metadata_ticket_dato(_dato_ticket_pesaje(citacion, 'Pesaje Entrada')) or {}
+    if (
+        metadata.get('tipo_ticket') != 'ENT'
+        or metadata.get('paso_operacion') != 'Pesaje Entrada'
+        or str(metadata.get('citacion_id') or '') != str(citacion.id)
+        or _normalizar_patente(metadata.get('patente')) != _normalizar_patente(patente)
+    ):
+        return {}
+    # ENT puede tener más de 8 h: aquí solo identifica el ciclo asociado.
+    return metadata
 
 
 def _citacion_que_ya_usa_ticket(citacion, candidato):
+    coincidencia = Q(DO_CVALOR__icontains=candidato.nombre)
+    if candidato.folio:
+        coincidencia |= Q(DO_CVALOR__icontains=str(candidato.folio))
     posibles = DATO_OPERACION.objects.filter(
-        EP_NID_id=citacion.EP_NID_id,
         CAMP_NID__CA_CCODIGO__in=(
             _codigo_campo_ticket_pesaje('ENT'),
             _codigo_campo_ticket_pesaje('SAL'),
         ),
-        DO_CVALOR__icontains=candidato.nombre,
-    ).exclude(CI_NID_id=citacion.id).select_related('CI_NID').order_by('CI_NID_id', 'id')
+    ).filter(coincidencia).exclude(CI_NID_id=citacion.id).select_related('CI_NID').order_by('CI_NID_id', 'id')
     for dato in posibles:
         metadata = _leer_metadata_ticket_dato(dato) or {}
         nombres = {
@@ -39271,7 +39375,12 @@ def _citacion_que_ya_usa_ticket(citacion, candidato):
             os.path.basename(str(metadata.get('ruta_real_pdf') or '')).casefold(),
             os.path.basename(str(metadata.get('archivo_origen') or '')).casefold(),
         }
-        if candidato.nombre.casefold() in nombres:
+        mismo_ciclo = bool(
+            candidato.folio
+            and str(metadata.get('folio') or '').strip() == str(candidato.folio).strip()
+            and _normalizar_patente(metadata.get('patente')) == _normalizar_patente(candidato.patente)
+        )
+        if candidato.nombre.casefold() in nombres or mismo_ciclo:
             return dato.CI_NID_id
     return None
 
@@ -39280,7 +39389,7 @@ def _nombres_ticket_reemplazados(citacion, tipo_ticket):
     operaciones = (
         ('REEMPLAZA_TICKET_ENT', 'ELIMINA_TICKET_ENT')
         if tipo_ticket == 'ENT'
-        else ('REEMPLAZO_TICKET_QA', 'REEMPLAZA_TICKET_SAL', 'ELIMINA_TICKET_SAL')
+        else ('REEMPLAZO_TICKET_QA', 'REEMPLAZA_TICKET_SAL')
     )
     valores = SYSLOGGER.objects.filter(
         EP_NID_id=citacion.EP_NID_id,
@@ -39318,6 +39427,8 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             ),
         )
 
+    ahora = timezone.now()
+    entrada = _metadata_ticket_entrada_asociada(citacion, patente) if tipo_ticket == 'SAL' else {}
     resultado = ticket_pesaje_service.seleccionar_candidato(
         candidatos,
         tipo_ticket,
@@ -39325,13 +39436,14 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             _referencia_operacional_ticket_entrada(citacion) if tipo_ticket == 'ENT' else None
         ),
         timestamp_entrada=(
-            _timestamp_ticket_entrada_citacion(citacion) if tipo_ticket == 'SAL' else None
+            _timestamp_metadata_ticket(entrada) if tipo_ticket == 'SAL' else None
         ),
         buscar_uso=lambda candidato: _citacion_que_ya_usa_ticket(citacion, candidato),
         permitir_historicos=qa,
         validar_pdf=validar_pdf if qa else None,
+        ahora=ahora, patente=patente,
+        folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
     )
-    ahora = _fecha_ticket_comparable(timezone.now())
     for candidato in candidatos:
         edad = ticket_pesaje_service.antiguedad(candidato.timestamp, ahora)
         logger.info(
@@ -39352,7 +39464,7 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
     )
 
 
-def _mensaje_sin_ticket_operacional(resultado, tipo_ticket):
+def _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion=None):
     if _qa_pesaje_habilitado():
         diagnostico = resultado.diagnostico or {}
         if any(d.motivo == 'YA_ASOCIADO_OTRA_CITACION' for d in resultado.descartes):
@@ -39375,6 +39487,28 @@ def _mensaje_sin_ticket_operacional(resultado, tipo_ticket):
     descarte_ultimo = next((
         item for item in resultado.descartes if item.candidato.nombre == ultimo.nombre
     ), None)
+    if (
+        tipo_ticket == 'ENT' and citacion is not None and descarte_ultimo
+        and descarte_ultimo.motivo == 'ANTERIOR_A_OPERACION'
+    ):
+        referencia, origen = _hito_ingreso_ticket_entrada(citacion)
+        zona = timezone.get_default_timezone()
+        pesaje = ticket_pesaje_service.instante_ticket(ultimo.timestamp)
+        ingreso = ticket_pesaje_service.instante_ticket(referencia)
+        origen_legible = {
+            'SYSLOGGER.AUTORIZA_INGRESO_PLANTA': 'autorización de ingreso a planta',
+            'CAMION_PATIO.CPA_FFECHALLEGADA': 'llegada del camión a patio',
+            'CITACION.CI_FFECHAINICIO': 'inicio registrado de la citación',
+        }.get(origen, origen)
+        if pesaje is not None and ingreso is not None:
+            return (
+                f'PDF encontrado: {ultimo.nombre}. Rechazado por fecha: el ticket ENT '
+                f'({pesaje.astimezone(zona).isoformat(sep=" ")}, '
+                f'fuente: {ultimo.timestamp_origen}) es anterior al ingreso registrado '
+                f'({ingreso.astimezone(zona).isoformat(sep=" ")}, {origen_legible}). '
+                'No se pudo acreditar que pertenece a esta operación. '
+                'Revise la trazabilidad del ingreso antes de continuar.'
+            )
     if descarte_ultimo and descarte_ultimo.motivo == 'YA_ASOCIADO_OTRA_CITACION':
         return f'Este ticket ya se encuentra asociado a la citación #{descarte_ultimo.citacion_asociada}. Utilice "Buscar nuevamente".'
     if descarte_ultimo and descarte_ultimo.motivo == 'ANTERIOR_AL_ENT':
@@ -39383,24 +39517,44 @@ def _mensaje_sin_ticket_operacional(resultado, tipo_ticket):
             f'{ultimo_legible}. Es anterior al ENT de la operación actual. Espere el nuevo ticket '
             'y utilice "Buscar nuevamente".'
         )
+    motivos = {
+        'FECHA_FUTURA': 'La fecha y hora del ticket están en el futuro.',
+        'FECHA_INVALIDA': 'La fecha, hora o zona horaria del ticket no identifica un instante válido.',
+        'FOLIO_NO_COINCIDE': 'El folio SAL no coincide con el folio ENT del ciclo actual.',
+        'SIN_FOLIO_CICLO': 'No fue posible verificar el folio del ciclo ENT/SAL.',
+        'PATENTE_NO_COINCIDE': 'La patente del ticket no coincide con la operación actual.',
+        'SIN_TICKET_ENTRADA': 'No existe un ticket ENT asociado y válido como referencia del ciclo actual.',
+        'SIN_REFERENCIA_OPERACIONAL': 'No existe un hito de ingreso para asociar el ticket ENT a esta operación.',
+        'ANTERIOR_A_OPERACION': 'El ticket ENT es anterior al ingreso de la operación actual.',
+        'FUERA_REFERENCIA_OPERACIONAL': 'El ticket ENT no corresponde a la ventana del ingreso de esta operación.',
+    }
+    if descarte_ultimo and descarte_ultimo.motivo in motivos:
+        return f'{motivos[descarte_ultimo.motivo]} Último ticket: {ultimo_legible}. Utilice "Buscar nuevamente".'
     return (
         'No existe un ticket reciente válido para esta operación. '
         f'Último ticket disponible: {ultimo_legible}. Este ticket está fuera de la '
-        'ventana operacional máxima de 8 horas. Espere la llegada del nuevo ticket '
+        'antigüedad máxima de 8 horas respecto de la hora actual. Espere la llegada del nuevo ticket '
         'y utilice "Buscar nuevamente".'
     )
 
 
 def _payload_previsualizacion_ticket(citacion, paso_nombre, patente, candidato, datos_ticket):
-    ahora = _fecha_ticket_comparable(timezone.now())
+    ahora = timezone.now()
     edad = ticket_pesaje_service.antiguedad(candidato.timestamp, ahora)
     guia_citacion = str(resolver_numero_guia_operacion(citacion) or '').strip()
     guia_ticket = str(datos_ticket.get('guia') or '').strip()
     advertencias = []
     if edad >= ticket_pesaje_service.ANTIGUEDAD_ADVERTENCIA:
-        advertencias.append(
-            f'El ticket seleccionado fue generado hace {ticket_pesaje_service.formatear_antiguedad(edad)}.'
-        )
+        if candidato.fecha_emision and candidato.fecha_emision > candidato.timestamp:
+            advertencias.append(
+                f'El pesaje ocurrió el {candidato.timestamp:%d/%m/%Y %H:%M}; '
+                f'el documento fue reemitido el {candidato.fecha_emision:%d/%m/%Y %H:%M}. '
+                'Confirme el folio, la patente y el contenido antes de continuar.'
+            )
+        else:
+            advertencias.append(
+                f'El ticket seleccionado fue generado hace {ticket_pesaje_service.formatear_antiguedad(edad)}.'
+            )
     if guia_ticket and guia_citacion and guia_ticket != guia_citacion:
         advertencias.append(
             f'ADVERTENCIA FUERTE: la guía del ticket ({guia_ticket}) no coincide con la '
@@ -39429,6 +39583,7 @@ def _payload_previsualizacion_ticket(citacion, paso_nombre, patente, candidato, 
         'guia_citacion': guia_citacion,
         'nombre_archivo_pdf': candidato.nombre,
         'fecha_hora_ticket': candidato.timestamp.isoformat(),
+        'fecha_emision': candidato.fecha_emision.isoformat() if candidato.fecha_emision else '',
         'fecha_ticket': candidato.timestamp.strftime('%d/%m/%Y'),
         'hora_ticket': candidato.timestamp.strftime('%H:%M:%S'),
         'edad_legible': ticket_pesaje_service.formatear_antiguedad(edad),
@@ -39441,15 +39596,16 @@ def _congelar_ticket_pesaje_citacion(ruta_pdf, citacion):
     return _congelar_ticket_entrada_citacion(ruta_pdf, citacion)
 
 
-def _bloquear_confirmacion_ticket_pesaje(nombre_archivo):
+def _bloquear_confirmacion_ticket_pesaje(nombre_archivo, folio='', patente=''):
     """Serializa confirmaciones del mismo PDF sin requerir una migración."""
     if connection.vendor != 'postgresql':
         return
+    claves = [str(nombre_archivo or '').casefold()]
+    if folio and patente:
+        claves.append(f'ciclo:{folio}:{_normalizar_patente(patente)}')
     with connection.cursor() as cursor:
-        cursor.execute(
-            'SELECT pg_advisory_xact_lock(hashtext(%s))',
-            [str(nombre_archivo or '').casefold()],
-        )
+        for clave in sorted(claves):
+            cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', [clave])
 
 
 def ajax_operacion_planta_obtener_ticket_pesaje(request):
@@ -39517,7 +39673,7 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             ultimo = resultado.ultimo_disponible
             return JsonResponse({
                 'valid': False,
-                'msg': _mensaje_sin_ticket_operacional(resultado, tipo_ticket),
+                'msg': _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion),
                 'puede_buscar_nuevamente': True,
                 'qa_pesaje': _qa_pesaje_habilitado(),
                 'diagnostico_ticket': resultado.diagnostico if _qa_pesaje_habilitado() else None,
@@ -39574,7 +39730,7 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             ))
 
         with transaction.atomic():
-            _bloquear_confirmacion_ticket_pesaje(candidato.nombre)
+            _bloquear_confirmacion_ticket_pesaje(candidato.nombre, candidato.folio, candidato.patente)
             if _citacion_que_ya_usa_ticket(citacion, candidato):
                 return JsonResponse({
                     'valid': False,
@@ -39590,6 +39746,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             )
             metadata['archivo_origen'] = candidato.nombre
             metadata['timestamp_origen'] = candidato.timestamp_origen
+            metadata['patente_pdf'] = candidato.patente_pdf
+            metadata['fecha_emision'] = candidato.fecha_emision.isoformat() if candidato.fecha_emision else ''
             dato, _ = DATO_OPERACION.objects.update_or_create(
                 CI_NID=citacion,
                 SC_NID=citacion.SC_NID,
@@ -48707,6 +48865,74 @@ def CHECK_NOTIFICATIONS(request):
 
 
 
+def _avisos_ingreso_guardia_pendientes(user, empresa_id, avisos):
+    """Identifica tareas de Guardia por su URL, evento y etapa abierta reales."""
+    if not usuario_es_guardia(user) or usuario_es_guardia_porteria(user):
+        return set()
+
+    referencias = {}
+    for aviso_id, url in avisos:
+        try:
+            partes = urlsplit(url or '')
+        except ValueError:
+            continue
+        parametros = parse_qs(partes.query)
+        citacion_ids = parametros.get('citacion', [])
+        planificacion_id = partes.path.removeprefix('/pla_listone/').strip('/')
+        if (
+            partes.scheme or partes.netloc
+            or partes.path.rstrip('/') != f'/pla_listone/{planificacion_id}'
+            or not planificacion_id.isdigit()
+            or len(citacion_ids) != 1 or not citacion_ids[0].isdigit()
+            or parametros.get('evento')
+            or ('_empresa_id' in parametros and parametros['_empresa_id'] != [str(empresa_id)])
+        ):
+            continue
+        referencias[aviso_id] = (int(citacion_ids[0]), int(planificacion_id))
+
+    if not referencias:
+        return set()
+
+    citaciones = list(CITACION.objects.select_related('SC_NID').filter(
+        pk__in={citacion_id for citacion_id, _ in referencias.values()},
+        EP_NID_id=empresa_id,
+        CI_BHABILITADO=True,
+        CI_BARCHIVADO=False,
+        CI_CESTADO=CIT_EN_PROCESO,
+        CI_FFECHATERMINO__isnull=True,
+    ))
+    acciones_envio = {
+        SYSLOGGER_OP_ENVIA_BODEGA_GUARDIA: 'ENVIA_BODEGA_GUARDIA',
+        'ENVIA_CD_NEXT': 'ENVIA_CD_NEXT',
+        'APRUEBA_AR': 'APRUEBA_ASISTENTE',
+    }
+    eventos = set(SYSLOGGER.objects.filter(
+        EP_NID_id=empresa_id,
+        LOG_CADD1__in=[str(citacion.pk) for citacion in citaciones],
+        LOG_COPERACION__in=[
+            *acciones_envio, 'ENVIA_GUARDIA_PORTERIA', 'AUTORIZA_INGRESO_PLANTA',
+        ],
+    ).values_list('LOG_CADD1', 'LOG_COPERACION'))
+    etapas_abiertas = set(ETAPA_LOG.objects.filter(
+        CI_NID__in=citaciones,
+        EP_NID_id=empresa_id,
+        SC_NID_id=models.F('CI_NID__SC_NID_id'),
+        EL_FFECHAFIN__isnull=True,
+    ).values_list('CI_NID_id', 'EL_CACCION'))
+    pendientes = set()
+    for citacion in citaciones:
+        referencia = str(citacion.pk)
+        operacion = operacion_envio_guardia_para_citacion(citacion)
+        if (
+            (referencia, operacion) in eventos
+            and (citacion.pk, acciones_envio.get(operacion)) in etapas_abiertas
+            and (referencia, 'ENVIA_GUARDIA_PORTERIA') not in eventos
+            and (referencia, 'AUTORIZA_INGRESO_PLANTA') not in eventos
+        ):
+            pendientes.add((citacion.pk, citacion.PL_NID_id))
+    return {aviso_id for aviso_id, referencia in referencias.items() if referencia in pendientes}
+
+
 def LIMPIAR_NOTIFICACIONES(request):
     try:
         if request.method != 'POST':
@@ -48729,8 +48955,14 @@ def LIMPIAR_NOTIFICACIONES(request):
             NOT_BREAD=False,
             NOT_BHABILITADO=True
         )
-        cantidad = notificaciones.count()
-        notificaciones.update(
+        # La instantanea evita limpiar avisos nuevos que lleguen durante la peticion.
+        avisos = list(notificaciones.values_list('id', 'NOT_CURL'))
+        pendientes_guardia = _avisos_ingreso_guardia_pendientes(
+            request.user, empresa_id, avisos,
+        )
+        cantidad = notificaciones.filter(
+            pk__in=[aviso_id for aviso_id, _ in avisos if aviso_id not in pendientes_guardia],
+        ).update(
             NOT_BREAD=True,
             NOT_FFECHALEIDO=timezone.now()
         )

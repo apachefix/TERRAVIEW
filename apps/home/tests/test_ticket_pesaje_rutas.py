@@ -1,8 +1,10 @@
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from types import SimpleNamespace
+from apps.home.services import ticket_pesaje as servicio
 
 from django.test import SimpleTestCase, override_settings
 from django.conf import settings
@@ -39,7 +41,7 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
                 views.os, 'listdir', side_effect=listar,
             ), patch.object(
                 views.timezone, 'localdate', return_value=self.fecha_actual,
-            ), self.assertLogs('apps.home.views', level='WARNING') as logs:
+            ), self.assertLogs('apps.home.services.ticket_pesaje', level='WARNING') as logs:
                 seleccionado = views._buscar_ticket_pesaje_mas_reciente('RBXG51', 'ENT')
 
         self.assertEqual(seleccionado, str(esperado))
@@ -73,19 +75,21 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
 
     @override_settings(QA_PESAJE=False)
     def test_com_sal_historico_en_la_nueva_unc_se_rechaza_sin_qa(self):
-        nombre = 'COM_SAL_RBXG51_26_10_19_14_37.pdf'
-
-        def listar(carpeta):
-            return [nombre] if str(carpeta) == self.ruta_compartida else []
-
-        with patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', 'fallback-local'), patch.object(
-            views.os, 'listdir', side_effect=listar,
-        ), patch.object(
-            views.timezone, 'localdate', return_value=self.fecha_actual,
-        ):
-            seleccionado = views._buscar_ticket_pesaje_mas_reciente('RBXG51', 'SAL')
-
-        self.assertIsNone(seleccionado)
+        fecha = datetime(2026, 10, 19, 14, 37)
+        candidato = servicio.TicketCandidato(
+            ruta='NO_SE_ABRE.pdf', nombre='COM_SAL_RBXG51_26_10_19_14_37.pdf',
+            tipo='SAL', patente='RBXG51', timestamp=fecha,
+            timestamp_nombre=fecha, timestamp_origen='PDF', mtime=1,
+            folio='77', patente_pdf='RBXG51',
+        )
+        entrada = {'fecha_hora_ticket': '2026-10-19T10:20:00', 'folio': '77'}
+        with patch.object(servicio, 'descubrir_candidatos', return_value=[candidato]), \
+             patch.object(views, '_metadata_ticket_entrada_asociada', return_value=entrada), \
+             patch.object(views.timezone, 'now', return_value=datetime(2026, 10, 21, 12)), \
+             patch.object(views, '_citacion_que_ya_usa_ticket', return_value=None):
+            resultado = views._seleccionar_ticket_operacional(SimpleNamespace(id=1), 'SAL', 'RBXG51')
+        self.assertIsNone(resultado.candidato)
+        self.assertEqual(resultado.descartes[0].motivo, 'FUERA_VENTANA_8H')
 
     @override_settings(QA_PESAJE=True)
     def test_com_sal_y_ejes_o_mop_se_resuelven_desde_la_misma_unc(self):

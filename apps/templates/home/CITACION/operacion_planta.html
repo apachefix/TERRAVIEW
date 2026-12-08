@@ -2703,7 +2703,7 @@
             </div>
         </div></div>
         {% endif %}
-        {% if paso_pesaje_activo_alt %}
+        {% if paso_pesaje_activo_alt.ticket_pesaje and not paso_pesaje_activo_alt.bloqueo_finalizar_ticket_pesaje %}
         <div class="op-alt-pesaje-close">
             <div>
                 <strong>{{ paso_pesaje_activo_alt.nombre }}</strong>
@@ -3021,7 +3021,9 @@
 
                                         <div class="operacion-ticket-actions">
                                             {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.historico_bloqueado %}
-                                            <div class="alert alert-warning mb-2 ticket-entrada-warning">Ticket conservado solo como antecedente: está fuera de la ventana operacional de 8 horas y debe reemplazarse antes de finalizar.</div>
+                                            <div class="alert alert-warning mb-2 ticket-entrada-warning">{{ paso.ticket_pesaje.rechazo_validacion|default:'Ticket conservado solo como antecedente: no cumple la validación temporal del ingreso y debe revisarse antes de finalizar.' }}</div>
+                                            {% elif paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.rechazo_validacion and not paso.ticket_pesaje.archivo_no_disponible %}
+                                            <div class="alert alert-warning mb-2 ticket-entrada-warning">{{ paso.ticket_pesaje.rechazo_validacion }}</div>
                                             {% endif %}
                                             {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.archivo_no_disponible %}
                                             <div class="alert alert-warning mb-2 ticket-entrada-warning">El PDF del ticket asociado no está disponible. Reemplácelo antes de finalizar.</div>

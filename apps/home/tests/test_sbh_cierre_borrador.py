@@ -145,6 +145,7 @@ class CierreBorradorTests(TransactionTestCase):
             SC_NID=self.citacion.SC_NID, CI_NID=self.citacion, ET_NID=self.citacion.ETAPA_ACTUAL,
             CAMP_NID=campo, DO_CVALOR=json.dumps({
                 'folio': '123', 'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida',
+                'citacion_id': self.citacion.pk, 'patente': self.truck.CPA_CPATENTE,
                 'peso_neto': 20000, 'nombre_archivo_pdf': nombre, 'ruta_real_pdf': nombre,
             }))
         with patch.object(s.apertura, 'requisito', return_value=True), \
