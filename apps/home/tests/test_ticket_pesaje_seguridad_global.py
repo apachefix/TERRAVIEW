@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
-from django.conf import settings
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -150,8 +149,8 @@ class SeleccionTicketPesajeGlobalTests(SimpleTestCase):
 
 
 class HistoricosTicketPesajeQATests(SimpleTestCase):
-    def test_ruta_se_carga_desde_settings_del_entorno(self):
-        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, settings.TICKET_PESAJE_SHARED_PATH)
+    def test_ruta_se_carga_desde_la_configuracion_compartida(self):
+        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, servicio.ruta_compartida_tickets())
 
     @override_settings(QA_PESAJE_SBH=True)
     def test_descubre_y_lee_pdf_historico_real_sin_confundir_ent_y_sal(self):

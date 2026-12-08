@@ -18959,7 +18959,7 @@ def construir_estado_pasos_operacion(nombres_pasos, paso_actual, pasos_completad
     return pasos
 
 
-TICKET_PESAJE_SHARED_PATH = settings.TICKET_PESAJE_SHARED_PATH
+TICKET_PESAJE_SHARED_PATH = ticket_pesaje_service.ruta_compartida_tickets()
 TICKET_PESAJE_LOCAL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'tickets')
 TICKET_PESAJE_REQUIRED_MESSAGE = 'Debe obtener y guardar el ticket de pesaje antes de continuar.'
 CAMPO_TICKET_MOP_SAL_DESP_TERRAMAR = 'OP_TICKET_MOP_SAL_DESP_TERRAMAR'

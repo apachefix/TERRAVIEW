@@ -53,7 +53,7 @@ def qa_peso_manual_habilitado():
     from django.conf import settings
     return (normalize_sap_environment() == 'QA'
             and settings.DATABASES['default']['NAME'] == 'TERRAVIEW_QA'
-            and settings.QA_PESAJE is True)
+            and getattr(settings, 'QA_PESAJE', False) is True)
 
 
 def _registro_cierre(citacion):

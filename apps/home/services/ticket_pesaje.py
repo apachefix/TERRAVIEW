@@ -11,11 +11,23 @@ import logging
 import os
 import re
 
+from django.conf import settings
 from django.utils import timezone
 from pypdf import PdfReader
 
 
 logger = logging.getLogger(__name__)
+
+RUTA_COMPARTIDA_PREDETERMINADA = r'\\10.98.100.26\tickets'
+
+
+def ruta_compartida_tickets():
+    # Usa la configuracion local si existe y mantiene la UNC productiva.
+    return (
+        str(getattr(settings, 'TICKET_PESAJE_SHARED_PATH', '') or '').strip()
+        or os.getenv('TICKET_PESAJE_SHARED_PATH', '').strip()
+        or RUTA_COMPARTIDA_PREDETERMINADA
+    )
 
 VENTANA_OPERACIONAL = timedelta(hours=8)
 ANTIGUEDAD_ADVERTENCIA = timedelta(hours=2)

@@ -13,11 +13,41 @@ from apps.home import views
 
 
 class TicketPesajeRutasCompartidasTests(SimpleTestCase):
-    ruta_compartida = settings.TICKET_PESAJE_SHARED_PATH
+    ruta_compartida = servicio.ruta_compartida_tickets()
     fecha_actual = date(2026, 10, 21)
 
     def test_existe_una_sola_fuente_de_verdad_para_la_unc(self):
-        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, settings.TICKET_PESAJE_SHARED_PATH)
+        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, self.ruta_compartida)
+
+    def test_sin_setting_ni_variable_conserva_la_unc_productiva(self):
+        with override_settings(TICKET_PESAJE_SHARED_PATH=None), patch.dict(os.environ):
+            del settings.TICKET_PESAJE_SHARED_PATH
+            os.environ.pop('TICKET_PESAJE_SHARED_PATH', None)
+            self.assertEqual(servicio.ruta_compartida_tickets(), r'\\10.98.100.26\tickets')
+
+    @override_settings(TICKET_PESAJE_SHARED_PATH='')
+    def test_variable_de_entorno_funciona_sin_settings_locales_actualizados(self):
+        with patch.dict(os.environ, {'TICKET_PESAJE_SHARED_PATH': r'\\romana\historico'}):
+            self.assertEqual(servicio.ruta_compartida_tickets(), r'\\romana\historico')
+
+    @override_settings(TICKET_PESAJE_SHARED_PATH=r'\\romana\configurada')
+    def test_setting_explicito_tiene_prioridad(self):
+        with patch.dict(os.environ, {'TICKET_PESAJE_SHARED_PATH': r'\\romana\historico'}):
+            self.assertEqual(servicio.ruta_compartida_tickets(), r'\\romana\configurada')
+
+    def test_ent_y_sal_deduplican_por_fuente_y_eligen_por_fecha(self):
+        with TemporaryDirectory() as base:
+            compartida, local = Path(base) / 'share', Path(base) / 'local'
+            compartida.mkdir()
+            local.mkdir()
+            for tipo in ('ENT', 'SAL'):
+                with self.subTest(tipo=tipo):
+                    duplicado = f'COM_{tipo}_RBXG51_26_10_19_10_20.pdf'
+                    mas_nuevo = f'COM_{tipo}_RBXG51_26_10_19_11_20.pdf'
+                    for carpeta, nombre in ((compartida, duplicado), (local, duplicado), (local, mas_nuevo)):
+                        (carpeta / nombre).write_bytes(b'%PDF-1.4')
+                    candidatos = servicio.descubrir_candidatos((compartida, local), 'RBXG51', tipo)
+                    self.assertEqual([Path(c.ruta) for c in candidatos], [local / mas_nuevo, compartida / duplicado])
 
     @override_settings(QA_PESAJE=True)
     def test_com_ent_intenta_unc_y_continua_al_fallback_local_si_falla(self):
@@ -119,6 +149,7 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
                 self.assertEqual(candidato['ruta'], str(shared / nombre_mop))
                 self.assertEqual(candidato['tipo'], tipo)
 
+    @override_settings(QA_PESAJE=False)
     def test_mop_registra_warning_y_usa_fallback_si_la_unc_no_se_puede_listar(self):
         with TemporaryDirectory() as base:
             local = Path(base) / 'tickets'
@@ -138,6 +169,8 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
 
             with patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', str(local)), patch.object(
                 views.os, 'listdir', side_effect=listar,
+            ), patch.object(
+                views.timezone, 'localtime', return_value=datetime(2026, 10, 19, 15),
             ), self.assertLogs('apps.home.views', level='WARNING') as logs:
                 candidato, estado, _ = views._buscar_ticket_mop_ejes_despacho_terramar(
                     'RBXG51', views._timestamp_base_ticket_salida(
