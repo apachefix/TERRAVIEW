@@ -16,7 +16,7 @@ from apps.home.services import apertura_lote_nomenclatura as nombres
 from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
-from apps.integrations.sap_b1.sap_config import normalize_sap_environment
+from apps.integrations.sap_b1.sap_config import (normalize_sap_environment, get_sap_company_db, sap_destination, validate_sap_destination)
 
 
 def aplica(citacion):
@@ -51,8 +51,7 @@ def _advertencias_fechas(registro):
 
 def qa_peso_manual_habilitado():
     from django.conf import settings
-    return (normalize_sap_environment() == 'QA'
-            and settings.DATABASES['default']['NAME'] == 'TERRAVIEW_QA'
+    return (normalize_sap_environment(empresa_id=2) == 'QA'
             and getattr(settings, 'QA_PESAJE', False) is True)
 
 
@@ -89,11 +88,11 @@ def _linea_confirmada(citacion, registro=None):
     if len(lineas) != 1:
         raise ValueError('El borrador confirmado debe tener una línea SAP.')
     base = lineas[0]
-    if sap.load_hana_config().get('CompanyDB') != 'SBO_TST_SBH_USD':
-        raise ValueError('La línea del pedido debe consultarse en SAP QA SBH.')
+    _validar_destino_registro(citacion, registro)
     filas = sap_di_api._rows(
         'SELECT "ItemCode", "OpenQty", "unitMsr" FROM "POR1" WHERE "DocEntry" = ? AND "LineNum" = ?',
         [base['BaseEntry'], base['BaseLine']],
+        empresa_id=2,
     )
     if len(filas) != 1 or filas[0]['ItemCode'] != base['ItemCode']:
         raise ValueError('La línea del pedido ya no coincide con el borrador confirmado.')
@@ -321,6 +320,7 @@ def _reservas_lotes_cierre(citacion, linea, reservas, *, final):
         'LEFT JOIN "DRF1" l ON l."DocEntry" = a."AbsEntry" AND l."LineNum" = a."LineNum" '
         'WHERE b."ItemCode" = ? ORDER BY a."SnBIndex"',
         [linea['ItemCode']],
+        empresa_id=2,
     )
     propios, ajenos = [], set()
     for fila in filas:
@@ -379,8 +379,7 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
         elif total != cantidad:
             raise ValueError(f'Lotes: {total} {unidad}; guía: {cantidad} {unidad}; diferencia: {total-cantidad} {unidad}. Revise las cantidades originales.')
         item = linea['ItemCode']
-        if sap.load_hana_config().get('CompanyDB') != 'SBO_TST_SBH_USD':
-            raise ValueError('El correlativo HANA debe consultarse en SBO_TST_SBH_USD.')
+        get_sap_company_db(citacion.EP_NID_id)
         reservas = codigos_hana(item)
         propios, ajenos = _reservas_lotes_cierre(citacion, linea, reservas['ODBN'], final=final)
         ocupados = reservas['OBTN'] | ajenos | codigos_terraview(item, citacion)
@@ -428,7 +427,7 @@ def fuentes(citacion):
     from apps.home.services import muestreo_patio as mp
     toma = mp.toma_actual(citacion)
     detalle = sap._latest_detail(citacion)
-    return huella({'detalle': model_to_dict(detalle) if detalle else {},
+    return huella({'destino_sap': sap_destination(citacion.EP_NID_id), 'detalle': model_to_dict(detalle) if detalle else {},
                   'guia': citacion.CI_CNUMERODOCUMENTO, 'tipo': citacion.CI_CTIPODOCUMENTO,
                   'peso_guia': obtener_peso_informado_guia(citacion),
                   'lotes': apertura.cargar(citacion), 'muestreo': toma.pk if toma else None,
@@ -440,7 +439,29 @@ def fuentes(citacion):
 
 def preview_habilitado():
     from apps.home.views import preview_recepcion_estanque_sbh_habilitado
-    return normalize_sap_environment() == 'QA' and preview_recepcion_estanque_sbh_habilitado()
+    return preview_recepcion_estanque_sbh_habilitado()
+
+
+def revision_habilitada(citacion):
+    if not aplica(citacion):
+        return False
+    get_sap_company_db(citacion.EP_NID_id)
+    return True
+
+
+def _validar_destino_registro(citacion, registro):
+    destino = registro.preparacion.get('destino_sap')
+    if not destino and (registro.docentry or registro.payload or registro.preparacion.get('borrador_docentry')):
+        raise ValueError('El documento histórico no tiene destino SAP registrado. TI debe conciliar su sociedad antes de continuar.')
+    validate_sap_destination(destino, citacion.EP_NID_id)
+
+
+def validar_destino_actual(citacion):
+    get_sap_company_db(citacion.EP_NID_id)
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    if registro:
+        _validar_destino_registro(citacion, registro)
+
 
 
 def confirmacion_documental_vigente(citacion, registro=None):
@@ -453,13 +474,16 @@ def confirmacion_documental_vigente(citacion, registro=None):
 def presentacion(citacion):
     if not aplica(citacion):
         return {}
+    validar_destino_actual(citacion)
     registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
     prep = registro.preparacion if registro else {}
     vigente = prep.get('fuentes') == fuentes(citacion)
     return {'aplica': True, 'confirmado_estanque': bool(vigente and prep.get('confirmado')),
+            'sap_environment': normalize_sap_environment(empresa_id=citacion.EP_NID_id),
             'borrador_tras_calidad': requiere_calidad_planta(citacion),
             'rut_transportista': CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION','-id').values_list('CPA_CRUT_TRANSPORTISTA',flat=True).first() or '',
             'requiere_apertura': apertura.requisito(citacion), 'preview_enabled': preview_habilitado(),
+            'revision_enabled': revision_habilitada(citacion),
             'candidatos': [],
             'preview_token': prep.get('token', '') if vigente else '',
             'preview_json': prep.get('payload') if vigente and prep.get('token') else None,
@@ -475,7 +499,9 @@ def confirmar(citacion, usuario):
     registro, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=citacion, defaults={'clave': uuid.uuid4()})
     if registro.estado not in ('NUEVO', 'ERROR'):
         raise ValueError('El ingreso ya fue enviado o requiere conciliación. No cambie su preparación.')
+    _validar_destino_registro(citacion, registro)
     registro.preparacion = {**{k:v for k,v in registro.preparacion.items() if k.startswith('borrador_')},
+                           'destino_sap': sap_destination(citacion.EP_NID_id),
                            'confirmado': True, 'fuentes': fuentes(citacion), 'usuario': usuario.pk}
     registro.save(update_fields=['preparacion', 'actualizado'])
     if requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion):
@@ -492,7 +518,7 @@ def validar_destino(citacion, payload):
     destino = payload['DocumentLines'][0].get('WarehouseCode')
     if destino != estanque:
         raise ValueError('El destino SAP no corresponde al estanque confirmado.')
-    client = SapServiceLayerClient(load_config(2))
+    client = SapServiceLayerClient(load_config(citacion.EP_NID_id))
     try:
         client.login()
         almacen = client.get_json("Warehouses('" + destino.replace("'", "''") + "')", 'Destino SAP del estanque SBH')
@@ -504,18 +530,19 @@ def validar_destino(citacion, payload):
 
 @transaction.atomic
 def preparar(citacion, accion):
-    if normalize_sap_environment() != 'QA' or (accion == 'preview' and not preview_habilitado()):
+    if accion == 'preview' and not preview_habilitado():
         raise ValueError('Previsualización SAP QA deshabilitada.')
-    if load_config(2).company_db != 'SBO_TST_SBH_USD':
-        raise ValueError('La preparación requiere la sociedad SBO_TST_SBH_USD.')
+    if not revision_habilitada(citacion):
+        raise ValueError('Se requiere Recepcion Estanque SBH.')
     CITACION.objects.select_for_update().get(pk=citacion.pk)
     registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
+    _validar_destino_registro(citacion, registro)
     prep = registro.preparacion
     if registro.estado not in ('NUEVO', 'ERROR'):
         raise ValueError('El ingreso ya fue enviado. Consulte su resultado o concilie el intento.')
     if not prep.get('confirmado') or prep.get('fuentes') != fuentes(citacion):
         raise ValueError('Confirme el estanque y los documentos antes de preparar el ingreso.')
-    if accion not in ('preview', 'calidad'):
+    if accion not in ('preview', 'revision', 'calidad'):
         raise ValueError('Solo puede previsualizar el borrador en esta etapa.')
     if accion == 'calidad' and not (requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion)):
         raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
@@ -577,6 +604,7 @@ def diferencias_elaboracion(documento, payload):
             'SELECT "ItemCode", "DistNumber", "MnfDate" FROM "OBTN" '
             f'WHERE "ItemCode" = ? AND "DistNumber" IN ({", ".join("?" for _ in codigos)})',
             [esperada['ItemCode'], *codigos],
+            empresa_id=2,
         )
     except Exception:
         return [dict(lote=lote['BatchNumber'],
@@ -650,8 +678,8 @@ def generar_borrador_por_calidad(citacion, usuario):
 def generar_borrador(citacion, usuario, token):
     if connection.in_atomic_block:
         raise ValueError('El borrador requiere persistir el intento antes de SAP.')
-    if normalize_sap_environment() != 'QA' or load_config(2).company_db != 'SBO_TST_SBH_USD':
-        raise ValueError('Acción habilitada únicamente en SAP QA SBH.')
+    if not revision_habilitada(citacion):
+        raise ValueError('Se requiere Recepcion Estanque SBH.')
     with transaction.atomic():
         citacion = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
         if requiere_calidad_planta(citacion) and not calidad_planta_aprobada(citacion):
@@ -659,6 +687,7 @@ def generar_borrador(citacion, usuario, token):
         r = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
         if r.docentry or r.payload:
             raise ValueError('Existe un ingreso histórico. Requiere conciliación; no cree otro borrador.')
+        _validar_destino_registro(citacion, r)
         p = r.preparacion
         if p.get('borrador_docentry') and p.get('borrador_estado') == 'CONFIRMADO':
             return presentacion(citacion)
@@ -678,7 +707,7 @@ def generar_borrador(citacion, usuario, token):
             p['borrador_payload'] = payload
             p['borrador_estado'] = 'ENVIANDO'
             r.save(update_fields=['preparacion','actualizado'])
-    client = SapServiceLayerClient(load_config(2, for_write=True))
+    client = SapServiceLayerClient(load_config(citacion.EP_NID_id, for_write=True))
     try:
         client.login()
         ref = p['borrador_payload']['Comments'].replace("'", "''")
@@ -720,13 +749,13 @@ def generar_borrador(citacion, usuario, token):
 def _verificar_vinculo_conversion(draft_id, docentry, referencia):
     from apps.home import sap_di_api
 
-    if sap_di_api._configured_hana_schema('SAP_HANA_COMPANY_DB') != 'SBO_TST_SBH_USD':
-        raise ValueError('La verificación del ingreso requiere SAP HANA QA SBH.')
+    get_sap_company_db(2)
     filas = sap_di_api._rows(
         'SELECT P."DocEntry", P."draftKey", P."CANCELED", P."Comments", D."DocStatus" '
         'FROM "OPDN" P LEFT JOIN "ODRF" D ON D."DocEntry" = P."draftKey" '
         'WHERE P."draftKey" = ? OR P."DocEntry" = ?',
         [int(draft_id), int(docentry)],
+        empresa_id=2,
     )
     if len(filas) != 1:
         raise ValueError('El ingreso vinculado al borrador no está disponible o es ambiguo.')
@@ -743,12 +772,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
         return {'success': False, 'message': 'El ingreso definitivo se registra únicamente al Autorizar salida con Pesaje Salida confirmado.'}
     if connection.in_atomic_block:
         raise ValueError('El ingreso SAP requiere persistir el intento fuera de la transición local.')
-    if normalize_sap_environment() != 'QA':
-        return {'success': False, 'message': 'Ingreso definitivo SBH habilitado únicamente en SAP QA.'}
-    config = load_config(2, for_write=True)
-    from django.conf import settings
-    if config.company_db != 'SBO_TST_SBH_USD' or settings.DATABASES['default']['NAME'] != 'TERRAVIEW_QA':
-        return {'success': False, 'message': 'Se requiere TerraView QA y sociedad SBO_TST_SBH_USD.'}
+    config = load_config(citacion.EP_NID_id, for_write=True)
     client = SapServiceLayerClient(config)
     envio_iniciado = False
     fase = 'validacion_local'
@@ -764,6 +788,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             if RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=c, RCO_CESTADO='RECHAZADO').exists():
                 raise ValueError('Calidad rechazó esta recepción.')
             intento, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=c, defaults={'clave': uuid.uuid4()})
+            _validar_destino_registro(c, intento)
+            intento.preparacion.setdefault('destino_sap', sap_destination(c.EP_NID_id))
             if intento.estado == 'CONFIRMADO':
                 return {'success': True, 'docentry': intento.docentry, 'reused': True,
                         'advertencias_fechas': _advertencias_fechas(intento)}

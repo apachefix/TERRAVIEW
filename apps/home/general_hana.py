@@ -4,8 +4,8 @@ from apps.integrations.sap_b1.service_layer_probe import load_config
 
 
 class SAPServiceLayer:
-    def __init__(self, ruta_credenciales=None):
-        service_layer_config = load_config()
+    def __init__(self, *, empresa_id):
+        service_layer_config = load_config(empresa_id)
         self.base_url = service_layer_config.base_url.rstrip("/")
         self.company_db = service_layer_config.company_db
         self.username = service_layer_config.username

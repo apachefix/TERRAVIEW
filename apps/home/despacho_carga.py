@@ -343,7 +343,7 @@ def preparar_payloads(citacion, configuracion):
     payloads = {}
     for acuerdo in configuracion['acuerdos']:
         comentario = f"Draft despacho TERRAVIEW citacion {citacion.pk} acuerdo {acuerdo['sap_abs_id']}"
-        payload = {'Series': _draft_series(), 'DocObjectCode': '15' if tipo == 'GD' else '13',
+        payload = {'Series': _draft_series(citacion.EP_NID_id), 'DocObjectCode': '15' if tipo == 'GD' else '13',
             'CardCode': acuerdo['cliente_codigo'], 'DocDate': timezone.localdate().isoformat(),
             'Comments': comentario, 'JournalMemo': comentario, 'DocumentLines': []}
         if tipo != 'GD':

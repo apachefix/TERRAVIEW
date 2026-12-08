@@ -193,9 +193,12 @@ class RecepcionSbhPreviewEndpointTests(SimpleTestCase):
         self.assertIn("const baseType = documentLine.BaseType", source)
 
     def test_flags_recepcion_y_despacho_permanecen_independientes(self):
-        source = getsource(views)
-        self.assertIn("getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)", source)
-        self.assertIn("getattr(settings, 'SAP_DESPACHO_PREVIEW_ENABLED', False)", source)
+        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True, SAP_DESPACHO_PREVIEW_ENABLED=False):
+            self.assertTrue(views.preview_recepcion_estanque_sbh_habilitado())
+            self.assertFalse(views.qa_feature_enabled(2, 'SAP_DESPACHO_PREVIEW_ENABLED'))
+        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False, SAP_DESPACHO_PREVIEW_ENABLED=True):
+            self.assertFalse(views.preview_recepcion_estanque_sbh_habilitado())
+            self.assertTrue(views.qa_feature_enabled(2, 'SAP_DESPACHO_PREVIEW_ENABLED'))
 
 
 class RecepcionSbhPreviewBuilderTests(SimpleTestCase):

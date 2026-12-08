@@ -18,7 +18,7 @@ def campos_sernapesca(client):
     if any(propiedades.get(nombre) != 'Edm.String' for nombre in nombres):
         raise ValidationError('SAP debe exponer U_ItemSerna y U_FolioSerna como texto en BatchNumber.')
     campos = sap_di_api._rows('SELECT "AliasID", "SizeID", "TypeID" FROM CUFD WHERE "TableID" = ? AND "AliasID" IN (?, ?, ?)',
-                             ['OBTN', 'ItemSerna', 'FolioSerna', 'SUI'])
+                             ['OBTN', 'ItemSerna', 'FolioSerna', 'SUI'], empresa_id=2)
     longitudes = {'U_' + campo['AliasID']: int(campo['SizeID']) for campo in campos if campo['TypeID'] == 'A'}
     if any(longitudes.get(nombre, 0) <= 0 for nombre in nombres):
         raise ValidationError('CUFD debe confirmar el tipo y largo de los campos Sernapesca del lote.')
@@ -42,7 +42,7 @@ def contexto_documento(documento):
 
 
 def correlativo(item_code):
-    rows = sap_di_api._rows('SELECT "CUENTA" FROM "Add conteo de entradas para lote" WHERE "ItemCode" = ?', [item_code])
+    rows = sap_di_api._rows('SELECT "CUENTA" FROM "Add conteo de entradas para lote" WHERE "ItemCode" = ?', [item_code], empresa_id=2)
     if len(rows) > 1:
         raise ValidationError('El contador SAP debe devolver una sola fila por artículo.')
     cuenta = Decimal(str(rows[0]['CUENTA'] or 0)) if rows else Decimal('0')

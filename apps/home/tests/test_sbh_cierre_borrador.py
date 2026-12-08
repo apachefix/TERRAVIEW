@@ -1,3 +1,4 @@
+from apps.integrations.sap_b1.sap_config import sap_destination
 import copy
 import json
 import uuid
@@ -37,7 +38,7 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_origen_historico_usa_post_de_creacion_del_mismo_borrador(self):
         registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700, 'borrador_respuesta': {'DocumentLines': [{'Quantity': 18}]}},
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700, 'borrador_respuesta': {'DocumentLines': [{'Quantity': 18}]}},
             payload={'DocumentLines': [{'Quantity': 18}]})
         original = copy.deepcopy(self.payload)
         original['DocumentLines'][0].update(Quantity=20, UoMCode='MT')
@@ -57,7 +58,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.get_json.assert_not_called()
 
     def test_presentacion_muestra_calculo_pendiente_aun_si_neto_supera_saldo(self):
-        INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
+        INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={'destino_sap': sap_destination(2),
             'borrador_docentry': 700,
             'borrador_payload': {'DocumentLines': [dict(ItemCode='QA', BaseEntry=100, BaseLine=0,
                                                        Quantity=20, UoMCode='MT')]},
@@ -83,7 +84,7 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_excedente_bloquea_preparacion_y_autorizacion_sin_escribir_sap(self):
         self.citacion.CI_CNUMERODOCUMENTO = '123'
-        registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
+        registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={'destino_sap': sap_destination(2),
             'borrador_docentry': 700,
             'borrador_payload': {'DocumentLines': [{'Quantity': 20, 'UoMCode': 'MT'}]},
         })
@@ -109,7 +110,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.post_json.assert_not_called()
 
     def test_cambio_en_registro_de_creacion_invalida_preparacion(self):
-        registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
+        registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={'destino_sap': sap_destination(2),
             'borrador_docentry': 700, 'borrador_payload': {'DocumentLines': [{'Quantity': 20}]},
         })
         with patch.object(views, '_dato_ticket_pesaje', return_value=SimpleNamespace(id=44)), \
@@ -126,7 +127,7 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_presentacion_sin_sal_no_exige_peso_ni_muestra_preparacion(self):
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'lotes_cierre': {'fuentes': 'preparacion-anterior'}})
+            preparacion={'destino_sap': sap_destination(2), 'lotes_cierre': {'fuentes': 'preparacion-anterior'}})
         with patch.object(s.apertura, 'requisito', return_value=True):
             datos = s.presentacion_cierre(self.citacion)
 
@@ -176,7 +177,7 @@ class CierreBorradorTests(TransactionTestCase):
         detalle=dict(numero_guia='123',unidad='KG',grupos=[dict(id=str(uuid.uuid4()),filas=filas)])
         original=copy.deepcopy(detalle)
         self.citacion.CI_CNUMERODOCUMENTO='123'
-        INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
+        INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={'destino_sap': sap_destination(2),
             'borrador_docentry': 700,
             'borrador_payload': {'DocumentLines': [{'Quantity': 20, 'UoMCode': 'MT'}]},
         })
@@ -234,7 +235,7 @@ class CierreBorradorTests(TransactionTestCase):
         codigos = ['QA-A', 'QA-B']
         filas_sap = [dict(cabecera, DistNumber=c, SnBIndex=i) for i, c in enumerate(codigos)]
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700, 'borrador_payload': copy.deepcopy(self.payload)})
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700, 'borrador_payload': copy.deepcopy(self.payload)})
         self.citacion.CI_CNUMERODOCUMENTO = '123'
         detalle = dict(numero_guia='123', unidad='MT', grupos=[dict(id=str(uuid.uuid4()), filas=[
             dict(id=str(uuid.uuid4()), sui_reporte='123456', sernapesca=serna, cantidad=str(i),
@@ -262,7 +263,7 @@ class CierreBorradorTests(TransactionTestCase):
         ticket = SimpleNamespace(id=44)
         registro = INGRESO_SAP_SBH.objects.create(
             CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700, 'borrador_payload': {'DocumentLines': [self.payload['DocumentLines'][0]]},
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700, 'borrador_payload': {'DocumentLines': [self.payload['DocumentLines'][0]]},
                          'lotes_cierre': {'fuentes': 'peso-anterior'}},
         )
         with patch.object(s, 'qa_peso_manual_habilitado', return_value=True), \
@@ -285,19 +286,19 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()
 
-    def test_peso_manual_exige_qa_pesaje_y_base_qa(self):
+    def test_peso_manual_exige_sap_qa_y_flag_aunque_django_este_en_prod(self):
         with patch.object(s, 'normalize_sap_environment', return_value='QA'):
             with override_settings(QA_PESAJE=False):
                 self.assertFalse(s.qa_peso_manual_habilitado())
             with override_settings(QA_PESAJE=True, DATABASES={
                 'default': {**s.connection.settings_dict, 'NAME': 'TERRAVIEW_PROD'}}):
-                self.assertFalse(s.qa_peso_manual_habilitado())
+                self.assertTrue(s.qa_peso_manual_habilitado())
         with patch.object(s, 'normalize_sap_environment', return_value='PROD'), override_settings(QA_PESAJE=True):
             self.assertFalse(s.qa_peso_manual_habilitado())
 
     def test_endpoint_qa_guarda_peso_y_fuera_qa_rechaza(self):
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700})
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700})
         self.client.force_login(self.cd)
         url = reverse('ingreso_sbh_preparar_cierre', args=[self.citacion.pk, 'peso'])
         with patch.object(views, 'Verificar_empresa', return_value=2), \
@@ -333,7 +334,7 @@ class CierreBorradorTests(TransactionTestCase):
         detalle = {'unidad': 'MT', 'grupos': [{'filas': filas}]}
         original = copy.deepcopy(detalle)
         registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700,
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700,
                          'borrador_payload': {'DocumentLines': [{'Quantity': 20, 'UoMCode': 'MT'}]}})
         payload = {'DocumentLines': [{'Quantity': 19, 'BatchNumbers': [
             {'BatchNumber': 'LOTE-A', 'Quantity': 10, 'U_SUI': '123456'},
@@ -360,7 +361,7 @@ class CierreBorradorTests(TransactionTestCase):
         payload['DocumentLines'][0]['Quantity'] = 18
         self.client_sap.get_json.side_effect = self._respuesta_sap_cierre
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700})
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700})
         with patch.object(s, 'construir', wraps=fixtures.CONSTRUIR), \
              patch.object(s, 'validar_cierre'), patch.object(s, 'validar_destino'), \
              patch.object(s, 'peso_efectivo_kg', return_value=Decimal('18000')), \
@@ -401,7 +402,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.payload['DocumentLines'][0]['Quantity'] = 18
         self.client_sap.get_json.side_effect = self._respuesta_sap_cierre
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700,
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700,
                          'borrador_payload': {'DocumentLines': [{'Quantity': 20, 'UoMCode': 'MT'}]}})
         with patch.object(s, 'construir', wraps=fixtures.CONSTRUIR), \
              patch.object(s, 'validar_cierre'), patch.object(s, 'validar_destino'), \
@@ -429,7 +430,7 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_detalle_cambiado_invalida_preparacion_antes_de_sap(self):
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700, 'lotes_cierre': {
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700, 'lotes_cierre': {
                 'fuentes': 'detalle-anterior',
                 'batch_numbers': [{'BatchNumber': 'LOTE-A', 'Quantity': 1}],
             }})
@@ -478,7 +479,7 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_borrador_distinto_del_asociado_bloquea_conversion(self):
         INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(),
-            preparacion={'borrador_docentry': 700})
+            preparacion={'destino_sap': sap_destination(2), 'borrador_docentry': 700})
         with patch.object(s, 'validar_cierre'), \
              patch.object(s.sap, 'get_goods_receipt_draft_guide_status', return_value={'docentry': 701}):
             resultado = s.registrar(self.citacion, self.cd, cierre=True)
@@ -729,7 +730,7 @@ class CierreBorradorTests(TransactionTestCase):
 
 class AjusteLotesCierreTests(SimpleTestCase):
     def setUp(self):
-        self.registro = SimpleNamespace(preparacion={
+        self.registro = SimpleNamespace(preparacion={'destino_sap': sap_destination(2),
             'borrador_payload': {'DocumentLines': [{'Quantity': 20, 'UoMCode': 'MT'}]},
             'borrador_respuesta': {'DocumentLines': [{'Quantity': 18}]},
         }, payload={'DocumentLines': [{'Quantity': 17}]})

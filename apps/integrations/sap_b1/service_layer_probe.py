@@ -18,7 +18,9 @@ from requests import Response
 from requests.exceptions import ConnectionError, HTTPError, SSLError, Timeout
 from urllib3.exceptions import InsecureRequestWarning
 
-from apps.integrations.sap_b1.sap_config import SapConfigError, get_sap_company_db
+from apps.integrations.sap_b1.sap_config import (
+    SapConfigError, get_sap_company_db, company_value, empresa_sap_id, sap_prefix,
+)
 
 try:
     from decouple import config as decouple_config
@@ -78,37 +80,28 @@ def parse_bool(value: str) -> bool:
 
 def load_config(empresa_id=None, *, for_write=False) -> SapServiceLayerConfig:
     LOGGER.info("Cargando configuracion SAP Service Layer desde variables de entorno.")
-    load_env_files()
 
-    base_url = get_config_value("SAP_SL_BASE_URL").rstrip("/")
     try:
-        company_db = (
-            get_sap_company_db(empresa_id, for_write=for_write)
-            if empresa_id is not None
-            else get_config_value("SAP_SL_COMPANY_DB")
-        )
-    except SapConfigError as exc:
+        empresa_id = empresa_sap_id(empresa_id)
+        company_db = get_sap_company_db(empresa_id, for_write=for_write)
+        def value(suffix, default=""):
+            return company_value(empresa_id, "SL_" + suffix, default=default,
+                                 legacy="SAP_SL_" + suffix)
+        base_url = value("BASE_URL").rstrip("/")
+        username = value("USERNAME")
+        password = value("PASSWORD")
+        verify_ssl = parse_bool(value("VERIFY_SSL", "true"))
+        timeout = int(value("TIMEOUT", "30"))
+    except (SapConfigError, ValueError) as exc:
         raise SapServiceLayerProbeError(str(exc)) from exc
-    username = get_config_value("SAP_SL_USERNAME")
-    password = get_config_value("SAP_SL_PASSWORD", "")
-    verify_ssl = parse_bool(get_config_value("SAP_SL_VERIFY_SSL", "false"))
-
-    try:
-        timeout = int(get_config_value("SAP_SL_TIMEOUT", "30"))
-    except ValueError as exc:
-        raise SapServiceLayerProbeError("SAP_SL_TIMEOUT debe ser un numero entero de segundos.") from exc
 
     missing = [
         name
         for name, value in {
-            "SAP_SL_BASE_URL": base_url,
-            (
-                "SAP_TERRAMAR_COMPANY_DB/SAP_SBH_COMPANY_DB"
-                if empresa_id is not None
-                else "SAP_SL_COMPANY_DB"
-            ): company_db,
-            "SAP_SL_USERNAME": username,
-            "SAP_SL_PASSWORD": password,
+            f"{sap_prefix(empresa_id)}_SL_BASE_URL": base_url,
+            f"{sap_prefix(empresa_id)}_COMPANY_DB": company_db,
+            f"{sap_prefix(empresa_id)}_SL_USERNAME": username,
+            f"{sap_prefix(empresa_id)}_SL_PASSWORD": password,
         }.items()
         if not value
     ]
@@ -315,12 +308,12 @@ class SapServiceLayerClient:
         return str(data)
 
 
-def run_probe() -> bool:
+def run_probe(empresa_id=None) -> bool:
     configure_logging()
     client: Optional[SapServiceLayerClient] = None
 
     try:
-        config = load_config()
+        config = load_config(empresa_id)
         client = SapServiceLayerClient(config)
         client.login()
         client.test_authenticated_request()
@@ -348,4 +341,7 @@ def run_probe() -> bool:
 
 
 if __name__ == "__main__":
-    sys.exit(0 if run_probe() else 1)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--empresa", type=int, choices=[1, 2], required=True)
+    sys.exit(0 if run_probe(parser.parse_args().empresa) else 1)

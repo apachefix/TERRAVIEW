@@ -19,6 +19,7 @@ from apps.home.services import apertura_lote_nomenclatura as nomenclatura
 from apps.home.services import trazabilidad_sernapesca as traza
 from apps.integrations.sap_b1 import sap_recepcion as technical
 from apps.integrations.sap_b1.sap_config import normalize_sap_environment
+from apps.integrations.sap_b1.features import qa_feature_enabled
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
 
 CAMPO = 'SBH_APERTURA_BORRADOR_QA'
@@ -31,14 +32,12 @@ def huella_payload(payload):
 
 
 def configuracion_qa():
-    environment = normalize_sap_environment()
-    if environment != 'QA':
-        raise ValidationError(f'El proceso del servidor conserva SAP_ENVIRONMENT={environment}. Debe cargar QA para preparar borradores.')
-    if settings.DATABASES['default']['NAME'] != 'TERRAVIEW_QA':
-        raise ValidationError('La preparación requiere la base TerraView TERRAVIEW_QA.')
+    environment = normalize_sap_environment(empresa_id=2)
+    if environment != 'QA' or not qa_feature_enabled(2, 'SAP_RECEPCION_PREVIEW_ENABLED'):
+        raise ValidationError(f'Esta herramienta requiere SAP QA efectivo de SBH y SAP_RECEPCION_PREVIEW_ENABLED=True; ambiente actual: {environment}.')
     config = load_config(2, for_write=True)
     qa = sap_di_api._configured_hana_schema('SAP_DRAFT_QA_COMPANY_DB')
-    hana = technical.load_hana_config().get('CompanyDB')
+    hana = technical.load_hana_config(empresa_id=2).get('CompanyDB')
     if not qa or config.company_db != qa or hana != qa:
         raise ValidationError('Service Layer y HANA deben seleccionar la misma sociedad SBH QA.')
     return config
@@ -118,7 +117,7 @@ def codigos_ocupados(client, item, docentry=None):
 def codigos_hana(item):
     """Reservas de borradores (ODBN) y lotes ya materializados (OBTN) en SBH QA."""
     return {tabla: {fila['DistNumber'] for fila in sap_di_api._rows(
-        f'SELECT "DistNumber" FROM "{tabla}" WHERE "ItemCode" = ?', [item])
+        f'SELECT "DistNumber" FROM "{tabla}" WHERE "ItemCode" = ?', [item], empresa_id=2)
         if fila.get('DistNumber')}
         for tabla in ('ODBN', 'OBTN')}
 
@@ -334,12 +333,12 @@ def construir_creacion_qa(citacion, detalle, pedido):
     if pedido.get('DocCurrency') and Decimal(str(pedido.get('DocRate') or 0)) > 0:
         payload['DocCurrency'] = pedido['DocCurrency']
         payload['DocRate'] = pedido['DocRate']
-    monedas = sap_di_api._rows('SELECT "MainCurncy", "SysCurrncy" FROM OADM')[0]
+    monedas = sap_di_api._rows('SELECT "MainCurncy", "SysCurrncy" FROM OADM', empresa_id=2)[0]
     fecha_documento = str(payload['DocDate'])[:10]
     tasas_documento = {}
     for moneda in {pedido.get('DocCurrency'), monedas['SysCurrncy']} - {monedas['MainCurncy'], None}:
         tasas = sap_di_api._rows('SELECT "Rate" FROM ORTT WHERE "Currency" = ? AND "RateDate" = ? AND "Rate" > 0',
-                                [moneda, fecha_documento])
+                                [moneda, fecha_documento], empresa_id=2)
         if not tasas:
             raise ValidationError(f'Falta tasa QA de {moneda} para {fecha_documento}. El borrador conserva esa fecha.')
         tasa = technical._json_safe(Decimal(str(tasas[0]['Rate'])))

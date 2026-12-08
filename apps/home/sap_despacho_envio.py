@@ -1,4 +1,6 @@
 """Envío idempotente de Drafts SAP para la carga multiacuerdo SBH."""
+from apps.integrations.sap_b1.sap_config import sap_destination
+from apps.integrations.sap_b1.document_destination import citation_destination
 
 import json
 import logging
@@ -334,6 +336,7 @@ def borradores_creados(citacion):
 
 
 
+@citation_destination
 def previsualizar_borradores_sap_despacho(citacion):
     """Construye, sin persistir ni enviar, los mismos Drafts del avance SBH."""
     carga = CITACION_DESPACHO_CARGA.objects.prefetch_related(
@@ -415,11 +418,12 @@ def _crear_borradores_sap_despacho(
                         acuerdo=draft.acuerdo.numero_acuerdo,
                         estado=draft.estado,
                     )
+                draft.respuesta = {**draft.respuesta, "_destino_sap": sap_destination(citacion.EP_NID_id)}
                 draft.estado = "ENVIANDO"
                 draft.payload = payload
                 draft.error = ""
                 draft.intentos += 1
-                draft.save(update_fields=["estado", "payload", "error", "intentos", "actualizado"])
+                draft.save(update_fields=["estado", "payload", "respuesta", "error", "intentos", "actualizado"])
                 try:
                     if client is None:
                         client = client_factory(load_config(citacion.EP_NID_id, for_write=True))
@@ -451,7 +455,7 @@ def _crear_borradores_sap_despacho(
                     draft.estado = "CREADO"
                     draft.docentry = docentry
                     draft.docnum = docnum
-                    draft.respuesta = data
+                    draft.respuesta = {**data, "_destino_sap": sap_destination(citacion.EP_NID_id)}
                     draft.error = ""
                     draft.save(update_fields=["estado", "docentry", "docnum", "respuesta", "error", "actualizado"])
                     resultados.append(
@@ -533,6 +537,7 @@ def _crear_borradores_bajo_bloqueo(
     return resultados, None
 
 
+@citation_destination
 def crear_borradores_sap_despacho(citacion, usuario, *, client_factory=SapServiceLayerClient):
     resultados, error = _crear_borradores_bajo_bloqueo(
         citacion,

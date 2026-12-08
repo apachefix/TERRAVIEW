@@ -1,4 +1,6 @@
+from apps.integrations.sap_b1.features import qa_feature_enabled
 """StockTransfer final de Empresa 2 Recepcion New Jersey Proceso 3."""
+from apps.integrations.sap_b1.document_destination import citation_destination
 import json
 import re
 from decimal import Decimal, InvalidOperation
@@ -154,7 +156,7 @@ def _ticket(citacion, tipo, etiqueta):
 
 
 def _override_qa(citacion, configuracion, ticket):
-    if not getattr(settings, 'QA_PESAJE', False):
+    if not qa_feature_enabled(citacion.EP_NID_id, 'QA_PESAJE'):
         return ticket
     dato = DATO_OPERACION.objects.filter(
         CI_NID=citacion, CAMP_NID__CA_CCODIGO=configuracion['codigo_qa'],
@@ -226,7 +228,7 @@ def _firma(pesajes):
 
 @transaction.atomic
 def guardar_overrides_qa_pesaje_new_jersey_p3(citacion, overrides, usuario):
-    if not getattr(settings, 'QA_PESAJE', False):
+    if not qa_feature_enabled(citacion.EP_NID_id, 'QA_PESAJE'):
         raise PermissionError('QA_PESAJE esta deshabilitado; no se permiten overrides manuales.')
     if estado_transferencia_new_jersey_p3(citacion).get('bloqueada'):
         raise ValueError('Los pesos QA no pueden modificarse despues de crear o iniciar la transferencia SAP.')
@@ -501,7 +503,7 @@ def consultar_ingreso_virtual_new_jersey_p1(schema, status):
         FROM "{schema}"."OPDN" H
         JOIN "{schema}"."PDN1" L ON L."DocEntry" = H."DocEntry"
         WHERE H."DocEntry" = ? AND L."LineNum" = 0 AND H."CANCELED" = 'N'
-    """, [status.get('docentry')])
+    """, [status.get('docentry')], empresa_id=2)
     if len(rows) != 1:
         raise ValueError('No se encontro el ingreso SAP real de P1 en OPDN/PDN1.')
     row, linea = rows[0], lineas[0]
@@ -522,10 +524,11 @@ def buscar_transferencia_sap_new_jersey_p3(schema, citacion_id):
         FROM "{schema}"."OWTR"
         WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
         ORDER BY "DocEntry" DESC
-    """, [REFERENCIA_TERRAVIEW, str(citacion_id)])
+    """, [REFERENCIA_TERRAVIEW, str(citacion_id)], empresa_id=2)
     return rows[0] if rows else None
 
 
+@citation_destination
 def build_stock_transfer_new_jersey_p3(citacion):
     result = {
         'document_type': 'StockTransfers', 'endpoint': ENDPOINT_TRANSFERENCIA,
@@ -633,7 +636,7 @@ def build_stock_transfer_new_jersey_p3(citacion):
         })
         if stock['available'] < cantidad:
             errors.append('Stock disponible del lote en bodega virtual insuficiente.')
-        source['fecha_sap'] = obtener_fecha_sistema_sap(schema)
+        source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
         existente = buscar_transferencia_sap_new_jersey_p3(schema, citacion.id)
         if existente:
             result['status'] = {
@@ -680,6 +683,7 @@ def _actualizar_intento(log, audit, estado, response=None, error='', status_code
     log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
 
 
+@citation_destination
 def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
     if not es_new_jersey_p3_sap(citacion):
         return {'success': False, 'message': 'Flujo SAP New Jersey P3 no aplicable.'}
@@ -798,8 +802,8 @@ def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
 def contexto_transferencia_new_jersey_p3(citacion):
     contexto = {
         'aplicable': es_new_jersey_p3_sap(citacion),
-        'qa_habilitado': bool(getattr(settings, 'QA_PESAJE', False)),
-        'preview_habilitado': bool(getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)),
+        'qa_habilitado': bool(qa_feature_enabled(citacion.EP_NID_id, 'QA_PESAJE')),
+        'preview_habilitado': bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')),
         'formula': FORMULA_PESO_REAL, 'disponible': False, 'resultado_valido': False,
         'pesajes': [], 'pesajes_por_clave': {},
     }

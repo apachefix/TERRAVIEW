@@ -1,9 +1,4 @@
-"""Conexion segura SAP Business One DI API para autorizacion de Proformas.
-
-SAP_ENVIRONMENT define exclusivamente el ambiente permitido para escrituras
-SAP controladas por este modulo. No selecciona ni redirige conexiones HANA de
-solo lectura, cuya CompanyDB se configura de forma independiente.
-"""
+"""Conexion DI API por empresa; comparte destino con HANA y Service Layer."""
 
 import logging
 from dataclasses import dataclass
@@ -129,7 +124,7 @@ def get_sap_di_config(empresa_id):
         raise SapDiApiError(f"Empresa SAP no valida: {empresa_id}.") from exc
 
     try:
-        environment = normalize_sap_environment()
+        environment = normalize_sap_environment(empresa_id=empresa_id)
         company_db = get_sap_company_db(empresa_id, for_write=True)
     except SapConfigError as exc:
         raise SapDiApiError(str(exc)) from exc

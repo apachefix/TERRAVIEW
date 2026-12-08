@@ -1,3 +1,4 @@
+from apps.integrations.sap_b1.features import qa_feature_enabled
 from collections import OrderedDict
 
 from django import template
@@ -577,14 +578,21 @@ def es_flujo_recepcion_estanque_sbh(citacion):
 
 
 def preview_recepcion_estanque_sbh_habilitado():
-    # settings.py es local/ignorado en este repositorio; conservar el flag de .env
-    # cuando el despliegue todavia no lo haya expuesto como setting Django.
-    valor = getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', None)
-    if valor is None:
-        valor = os.environ.get('SAP_RECEPCION_PREVIEW_ENABLED', 'False')
-    if isinstance(valor, str):
-        return valor.strip().lower() in {'1', 'true', 'yes', 'on'}
-    return bool(valor)
+    return qa_feature_enabled(2, 'SAP_RECEPCION_PREVIEW_ENABLED')
+
+
+def _empresa_sap_request(request):
+    """Documento autorizado prevalece; sin documento se exige empresa autorizada."""
+    pk = request.GET.get('citacion_id') or request.POST.get('citacion_id')
+    if pk:
+        if not str(pk).isdigit():
+            raise SapDiApiError('El identificador de citación SAP no es válido.')
+        empresa = CITACION.objects.filter(pk=pk, CI_BHABILITADO=True).values_list('EP_NID_id', flat=True).first()
+    else:
+        empresa = Verificar_empresa(request)
+    if empresa not in (1, 2) or not _usuario_tiene_acceso_empresa(request.user, empresa):
+        raise SapDiApiError('Se requiere un contexto de empresa SAP autorizado.')
+    return empresa
 
 
 def requiere_borrador_sap_recepcion_para_avanzar(citacion):
@@ -2577,6 +2585,7 @@ def CREAR_PLANIFICACION_CITACION(request):
             try:
                 linea_sap = consultar_saldo_linea_pedido_sap(
                     docentry_sap, codigo_sap, line_num_sap,
+                    empresa_id=Empresa,
                 )
                 saldo_sap = Decimal(str(linea_sap['OpenQty']))
             except ValueError as exc:
@@ -10985,13 +10994,13 @@ def observacion_planificacion_visible(valor):
     return ' | '.join(partes_visibles)
 
 
-def obtener_contrato_sap_visible_por_pedido(pedido):
+def obtener_contrato_sap_visible_por_pedido(pedido, *, empresa_id=None):
     pedido = str(pedido or '').strip()
     if not pedido:
         return ''
 
     try:
-        resultado = consultar_detalle_pedido_sap(pedido)
+        resultado = consultar_detalle_pedido_sap(pedido, empresa_id=empresa_id)
     except Exception:
         return ''
 
@@ -11005,9 +11014,9 @@ def obtener_contrato_sap_visible_por_pedido(pedido):
     return 'Sin contrato'
 
 
-def datos_operacionales_resumen_visible(detalle_operacional):
+def datos_operacionales_resumen_visible(detalle_operacional, *, empresa_id=None):
     resumen = {}
-    contrato_sap = obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'))
+    contrato_sap = obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'), empresa_id=empresa_id)
 
     for llave, valor in detalle_operacional.items():
         if llave == 'sap_opor_id':
@@ -11187,7 +11196,7 @@ def datos_operacionales_resumen_planificacion(citacion, detalle_operacional, dat
         ]
     contrato_sap = (
         valor_dato_operacion(datos_operacion, 'PLAN_CONTRATO_SAP')
-        or obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'))
+        or obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'), empresa_id=citacion.EP_NID_id)
     )
     proveedor_sap = (
         detalle_operacional.get('proveedor_sap')
@@ -15093,11 +15102,11 @@ def PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(request, pk):
 
 
 def preview_sap_prosesa_piso1_habilitado():
-    if hasattr(settings, 'SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED'):
-        return bool(settings.SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED)
-    if hasattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED'):
-        return bool(settings.SAP_RECEPCION_PREVIEW_ENABLED)
-    return str(os.environ.get('SAP_RECEPCION_PREVIEW_ENABLED') or '').strip().lower() in {'1', 'true', 'yes', 'on'}
+    flag = ('SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED'
+            if (hasattr(settings, 'SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED')
+                or 'SAP_RECEPCION_PREVIEW_PROSESA_PISO1_ENABLED' in os.environ)
+            else 'SAP_RECEPCION_PREVIEW_ENABLED')
+    return qa_feature_enabled(2, flag)
 
 
 def _resumen_calidad_patio(citacion):
@@ -15305,6 +15314,9 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             return JsonResponse({'success': True, 'message': 'DI opcional actualizada. Puede continuar con el Ingreso SAP.', 'di': di_nuevo})
 
         if request.method == 'POST' and str(request.POST.get('preview_sap') or '').lower() in {'1', 'true', 'yes'}:
+            if not (preview_sap_prosesa_piso1_habilitado() if es_recepcion_prosesa_piso_1_sap
+                    else qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')):
+                return JsonResponse({'success': False, 'message': 'Preview SAP deshabilitado.'}, status=404)
             if tsbh.es_nuevo(citacion):
                 return JsonResponse({'success': False, 'message': 'La solicitud SAP se genera después de aprobar Calidad.'}, status=409)
             if es_flujo_recepcion_transferencia_sbh(citacion):
@@ -15324,7 +15336,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 or not (
                     preview_sap_prosesa_piso1_habilitado()
                     if es_recepcion_prosesa_piso_1_sap
-                    else getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)
+                    else qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
                 )
             ):
                 return JsonResponse({
@@ -15409,7 +15421,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 }, status=400)
 
             if request.POST.get('preview_despacho_sap') == '1':
-                if not getattr(settings, 'SAP_DESPACHO_PREVIEW_ENABLED', False):
+                if not qa_feature_enabled(citacion.EP_NID_id, 'SAP_DESPACHO_PREVIEW_ENABLED'):
                     return JsonResponse({'success': False, 'message': 'Preview SAP de despacho no disponible.'}, status=404)
                 if not (es_despacho and despacho_carga.usa_carga_operacional(citacion)):
                     return JsonResponse({'success': False, 'message': 'El preview solo aplica a Despacho SBH con carga operacional.'}, status=404)
@@ -15944,11 +15956,12 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             ),
             'transferencia_sbh_v2': tsbh.es_nuevo(citacion),
             'sap_recepcion_preview_enabled': bool(
-                (es_flujo_recepcion_transferencia_sbh(citacion) and not tsbh.es_nuevo(citacion))
+                (es_flujo_recepcion_transferencia_sbh(citacion) and not tsbh.es_nuevo(citacion)
+                 and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED'))
                 or
                 (
                     (es_recepcion_prosesa_camion or es_recepcion_new_jersey_p1_sap)
-                    and getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)
+                    and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
                 )
                 or (
                     es_recepcion_prosesa_piso_1_sap
@@ -16070,7 +16083,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 if acuerdo.get('draft')
             }
             payload['carga_operacional'] = estado_operacional
-            payload['sap_despacho_preview_enabled'] = bool(getattr(settings, 'SAP_DESPACHO_PREVIEW_ENABLED', False))
+            payload['sap_despacho_preview_enabled'] = bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_DESPACHO_PREVIEW_ENABLED'))
             payload['datos_acd_guardados'] = estado_operacional['guardado']
             payload['sap_despacho_draft'] = {}
             payload['puede_editar'] = bool(
@@ -16453,8 +16466,7 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         'docnum': None,
     }
     if (
-        not preview_recepcion_estanque_sbh_habilitado()
-        or not es_flujo_recepcion_estanque_sbh(citacion)
+        not es_flujo_recepcion_estanque_sbh(citacion)
         or not calidad_aprobada_para_reintento_draft_sap(citacion)
     ):
         return contexto
@@ -17124,6 +17136,11 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
         bloqueo_muestreo = mp.motivo_bloqueo(citacion)
         if bloqueo_muestreo:
             return JsonResponse({'success': False, 'message': bloqueo_muestreo}, status=409)
+        if ingreso_sbh.aplica(citacion):
+            try:
+                ingreso_sbh.validar_destino_actual(citacion)
+            except (SapConfigError, ValueError) as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=409)
         es_despacho = es_citacion_despacho(citacion)
         tipo_citacion_actual = str(citacion.CI_CTIPO or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '') or '').upper()
         es_recepcion = tipo_citacion_actual == CIT_RECEPCION
@@ -19195,9 +19212,9 @@ def _normalizar_patente(valor):
     return re.sub(r'[^A-Z0-9]', '', texto.upper())
 
 
-def _qa_pesaje_habilitado():
+def _qa_pesaje_habilitado(empresa_id):
     """Interpretar incluso un override de settings en forma de string."""
-    valor = getattr(settings, 'QA_PESAJE', False)
+    valor = qa_feature_enabled(empresa_id, 'QA_PESAJE')
     return valor if isinstance(valor, bool) else str(valor).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
@@ -19395,7 +19412,7 @@ def _buscar_ticket_mop_ejes_despacho_terramar(patente, timestamp_ticket_salida):
     patente_normalizada = _normalizar_patente(patente)
     if not patente_normalizada:
         return None, 'MOP_NO_ENCONTRADO', []
-    permite_historico = _qa_pesaje_habilitado()
+    permite_historico = _qa_pesaje_habilitado(EMPRESA_TERRAMAR)
     ahora_local = timezone.localtime()
     if timezone.is_aware(ahora_local):
         ahora_local = timezone.make_naive(ahora_local, timezone.get_current_timezone())
@@ -20181,7 +20198,7 @@ def _resolver_ticket_mop_despacho_terramar(citacion, patente, ticket_salida_meta
         mensaje = (
             f'No se encontró un Ticket MOP / Pesaje por Ejes para la patente '
             f'{_normalizar_patente(patente)}.'
-            if _qa_pesaje_habilitado()
+            if _qa_pesaje_habilitado(citacion.EP_NID_id)
             else f'No se encontró un Ticket MOP / Pesaje por Ejes válido para la patente '
                  f'{_normalizar_patente(patente)} en las últimas 24 horas.'
         )
@@ -23730,7 +23747,7 @@ def _fechas_sap_sbh_informativas(ingreso):
     if settings.DATABASES['default']['NAME'] != 'TERRAVIEW_QA':
         return False
     try:
-        if ingreso_sbh.normalize_sap_environment() != 'QA':
+        if ingreso_sbh.normalize_sap_environment(empresa_id=2) != 'QA':
             return False
         # Una lectura fallida, un lote ausente o una fecha faltante siguen siendo advertencias.
         return all(
@@ -24904,6 +24921,12 @@ def PLANIFICACION_ADDONE(request):
 
 @require_GET
 def API_SAP_RECEPCION_TRANSFERENCIA_ESTANQUE(request):
+    try:
+        empresa_id = _empresa_sap_request(request)
+    except SapDiApiError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=403)
+    if empresa_id != 2:
+        return JsonResponse({'success': False, 'message': 'Se requiere contexto SBH.'}, status=403)
     estanque = str(request.GET.get('estanque') or '').strip()
     if estanque not in ESTANQUES_RECEPCION_TRANSFERENCIA_SBH:
         return JsonResponse({'success': False, 'message': 'Estanque origen inválido.'}, status=400)
@@ -24922,7 +24945,7 @@ def API_SAP_RECEPCION_TRANSFERENCIA_ESTANQUE(request):
 def API_SAP_PRODUCTO(request):
     try:
         codigo = request.GET.get('codigo', '').strip()
-        data = consultar_producto_sap(codigo)
+        data = consultar_producto_sap(codigo, empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -24934,7 +24957,7 @@ def API_SAP_PRODUCTO(request):
 
 def API_SAP_PRODUCTOS(request):
     try:
-        data = consultar_productos_sap(request.GET.get('q', ''))
+        data = consultar_productos_sap(request.GET.get('q', ''), empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -24967,7 +24990,7 @@ def API_SAP_CLIENTES(request):
 
 def API_SAP_PROVEEDORES(request):
     try:
-        data = consultar_proveedores_sap()
+        data = consultar_proveedores_sap(empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -24982,7 +25005,7 @@ def API_SAP_PEDIDO(request):
         pedido = request.GET.get('pedido', '').strip()
         codigo = request.GET.get('codigo', '').strip()
         proveedor = request.GET.get('proveedor', '').strip() or request.GET.get('proveedor_codigo', '').strip()
-        data = consultar_pedido_sap(pedido, codigo, proveedor)
+        data = consultar_pedido_sap(pedido, codigo, proveedor, empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -24995,7 +25018,7 @@ def API_SAP_PEDIDO(request):
 def API_SAP_PEDIDOS_POR_PRODUCTO(request):
     try:
         codigo = request.GET.get('codigo', '').strip()
-        data = consultar_pedidos_por_producto_sap(codigo)
+        data = consultar_pedidos_por_producto_sap(codigo, empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -25008,7 +25031,7 @@ def API_SAP_PEDIDOS_POR_PRODUCTO(request):
 def API_SAP_PEDIDO_DETALLE(request):
     try:
         pedido = request.GET.get('pedido', '').strip()
-        data = consultar_detalle_pedido_sap(pedido)
+        data = consultar_detalle_pedido_sap(pedido, empresa_id=_empresa_sap_request(request))
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -25094,7 +25117,7 @@ def API_SAP_DESPACHO_ESTANQUES(request):
         }, status=400)
 
     try:
-        return JsonResponse(consultar_estanques_oibt_despacho(item_code))
+        return JsonResponse(consultar_estanques_oibt_despacho(item_code, empresa_id=_empresa_sap_request(request)))
     except SapDiApiError as exc:
         logger.exception('API_SAP_DESPACHO_ESTANQUES error SAP HANA item_code=%s', item_code)
         return JsonResponse({
@@ -25135,7 +25158,7 @@ def API_SAP_DESPACHO_LOTES(request):
         }, status=400)
 
     try:
-        return JsonResponse(consultar_lotes_oibt_despacho(item_code, whs_code))
+        return JsonResponse(consultar_lotes_oibt_despacho(item_code, whs_code, empresa_id=_empresa_sap_request(request)))
     except SapDiApiError as exc:
         logger.exception('API_SAP_DESPACHO_LOTES error SAP HANA item_code=%s whs_code=%s', item_code, whs_code)
         return JsonResponse({
@@ -25155,7 +25178,7 @@ def API_SAP_DESPACHO_LOTES(request):
 def BUSCAR_OPOR_POR_CODIGO(request):
     try:
         codigo = request.GET.get('codigo', '').strip()
-        resultado = consultar_producto_sap(codigo)
+        resultado = consultar_producto_sap(codigo, empresa_id=_empresa_sap_request(request))
 
         if not resultado.get('ok'):
             return JsonResponse({
@@ -25194,7 +25217,7 @@ def BUSCAR_OPOR_POR_PEDIDO(request):
         codigo = request.GET.get('codigo', '').strip()
         pedido = request.GET.get('pedido', '').strip()
         proveedor = request.GET.get('proveedor', '').strip() or request.GET.get('proveedor_codigo', '').strip()
-        resultado = consultar_pedido_sap(pedido, codigo, proveedor)
+        resultado = consultar_pedido_sap(pedido, codigo, proveedor, empresa_id=_empresa_sap_request(request))
 
         if not resultado.get('ok'):
             return JsonResponse({
@@ -34436,7 +34459,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'lote_sap_recepcion': lote_sap_recepcion,
             'puede_operar_sap_recepcion': not modo_consulta_operacion and usuario_puede_actualizar_borrador_sap_recepcion(citacion, request.user),
             'puede_ver_detalle_tecnico_sap': usuario_puede_ver_detalle_tecnico_sap(request.user),
-            'sap_despacho_preview_enabled': bool(getattr(settings, 'SAP_DESPACHO_PREVIEW_ENABLED', False)),
+            'sap_despacho_preview_enabled': bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_DESPACHO_PREVIEW_ENABLED')),
             'requiere_autorizacion_salida_bodega_externa': bool(autorizacion_salida_bodega),
             'autorizacion_salida_bodega': autorizacion_salida_bodega,
             'requiere_ingreso_planta_bodega_externa': bool(ingreso_planta_bodega),
@@ -34544,7 +34567,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'transferencia_sap_new_jersey_p3': contexto_transferencia_new_jersey_p3(citacion),
         'operacion_solo_lectura': operacion_solo_lectura,
         'modo_consulta_operacion': modo_consulta_operacion,
-        'qa_habilitado': _qa_pesaje_habilitado(),
+        'qa_habilitado': _qa_pesaje_habilitado(citacion.EP_NID_id),
         'snapshot_recepcion_sbh': snapshot_recepcion_sbh or {},
         'sap_recepcion_preview_enabled': bool(
             not modo_consulta_operacion
@@ -34561,7 +34584,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             )
             or (
                 not modo_consulta_operacion
-                and getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)
+                and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
                 and es_recepcion_prosesa_descarga_camion(citacion)
             )
         ),
@@ -34571,7 +34594,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         ),
     }
     ctx['prosesa_transferencia_preview_enabled'] = bool(
-        getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)
+        qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
         and es_recepcion_prosesa_piso_2(citacion)
     )
     ctx['transferencia_sap_creada'] = bool(
@@ -34713,7 +34736,7 @@ def _resolver_ticket_bruto_prosesa(citacion, paso, etiqueta):
 
 
 def _override_qa_pesaje_prosesa(citacion, configuracion, ticket):
-    if not getattr(settings, 'QA_PESAJE', False):
+    if not qa_feature_enabled(2, 'QA_PESAJE'):
         return None
     dato = DATO_OPERACION.objects.filter(
         CI_NID=citacion,
@@ -34853,7 +34876,7 @@ def _obtener_campo_override_qa_prosesa(relacion, usuario, codigo, etiqueta):
 
 @transaction.atomic
 def guardar_overrides_qa_pesaje_prosesa(relacion, overrides, usuario):
-    if not getattr(settings, 'QA_PESAJE', False):
+    if not qa_feature_enabled(2, 'QA_PESAJE'):
         raise PermissionError('QA_PESAJE esta deshabilitado; no se permiten overrides manuales.')
     valores_recibidos = {
         clave: valor for clave, valor in (overrides or {}).items()
@@ -35096,7 +35119,7 @@ def obtener_peso_real_prosesa_para_sap(citacion_piso_2):
 def contexto_peso_real_prosesa(citacion_piso_2):
     contexto = {
         'aplicable': es_recepcion_prosesa_piso_2(citacion_piso_2),
-        'qa_habilitado': bool(getattr(settings, 'QA_PESAJE', False)),
+        'qa_habilitado': bool(qa_feature_enabled(2, 'QA_PESAJE')),
         'disponible': False,
         'resultado_valido': False,
         'formula': FORMULA_PESO_REAL_PROSESA,
@@ -37876,7 +37899,7 @@ def ajax_operacion_planta_calcular_peso_real_prosesa(request, pk):
         for clave in claves_override
         if clave in request.POST
     }
-    if overrides_enviados and not getattr(settings, 'QA_PESAJE', False):
+    if overrides_enviados and not qa_feature_enabled(2, 'QA_PESAJE'):
         return JsonResponse({
             'success': False,
             'message': 'QA_PESAJE esta deshabilitado; no se permiten overrides manuales.',
@@ -37923,7 +37946,7 @@ def ajax_operacion_planta_calcular_peso_real_prosesa(request, pk):
 
 @require_POST
 def ajax_operacion_planta_preview_transferencia_sap_prosesa(request, pk):
-    if not getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False):
+    if not qa_feature_enabled(2, 'SAP_RECEPCION_PREVIEW_ENABLED'):
         return JsonResponse({'success': False, 'message': 'Preview SAP deshabilitado.'}, status=404)
     if not usuario_es_operacion_planta(request.user):
         return JsonResponse({'success': False, 'message': 'Sin permisos de Operacion Planta.'}, status=403)
@@ -37973,7 +37996,7 @@ def ajax_operacion_planta_aplicar_pesos_qa_new_jersey_p3(request, pk):
         return JsonResponse({'success': False, 'message': 'Solo aplica a New Jersey P3.'}, status=404)
     if not (request.user.is_superuser or usuario_es_asistente_recepcion(request.user)):
         return JsonResponse({'success': False, 'message': 'Solo Asistente Recepcion puede aplicar pesos QA.'}, status=403)
-    if not getattr(settings, 'QA_PESAJE', False):
+    if not qa_feature_enabled(2, 'QA_PESAJE'):
         return JsonResponse({'success': False, 'message': 'QA_PESAJE esta deshabilitado.'}, status=403)
     if obtener_paso_activo_operacion(citacion)[0] != PASO_AUTORIZAR_SALIDA:
         return JsonResponse({'success': False, 'message': 'Debe completar Pesaje Salida antes de aplicar pesos QA.'}, status=409)
@@ -38058,7 +38081,7 @@ def ajax_operacion_planta_guardar_tk_final_new_jersey_p3(request, pk):
 
 @require_POST
 def ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3(request, pk):
-    if not getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False):
+    if not qa_feature_enabled(2, 'SAP_RECEPCION_PREVIEW_ENABLED'):
         return JsonResponse({'success': False, 'message': 'Preview SAP deshabilitado.'}, status=404)
     if not usuario_es_operacion_planta(request.user):
         return JsonResponse({'success': False, 'message': 'Sin permisos de Operacion Planta.'}, status=403)
@@ -38720,7 +38743,7 @@ def _registrar_log_preview_sap_despacho(preview):
 
 
 def ajax_operacion_planta_preview_sap_despacho(request, pk):
-    if not getattr(settings, 'SAP_DESPACHO_PREVIEW_ENABLED', False):
+    if not qa_feature_enabled(2, 'SAP_DESPACHO_PREVIEW_ENABLED'):
         return JsonResponse({'success': False, 'message': 'Preview SAP de despacho no disponible.'}, status=404)
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -38844,7 +38867,7 @@ def ajax_operacion_planta_actualizar_sap_despacho(request, pk):
 @require_POST
 def ajax_operacion_planta_preview_update_sap_recepcion(request, pk):
     if (
-        not getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False)
+        not qa_feature_enabled(2, 'SAP_RECEPCION_PREVIEW_ENABLED')
         and not preview_recepcion_estanque_sbh_habilitado()
     ):
         return JsonResponse({
@@ -38865,7 +38888,7 @@ def ajax_operacion_planta_preview_update_sap_recepcion(request, pk):
     preview_habilitado = (
         preview_recepcion_estanque_sbh_habilitado()
         if es_estanque_sbh
-        else bool(getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False))
+        else bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED'))
     )
     if not preview_habilitado:
         return JsonResponse({
@@ -39081,11 +39104,6 @@ def ajax_operacion_planta_borrador_sap_preview(request, pk):
 
 @require_POST
 def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
-    if not getattr(settings, 'SAP_RECEPCION_PREVIEW_ENABLED', False):
-        return JsonResponse({
-            'success': False,
-            'message': 'El reintento manual del Draft SAP de recepcion no esta habilitado.',
-        }, status=404)
     if not usuario_es_operacion_planta(request.user):
         return JsonResponse({
             'success': False,
@@ -41794,7 +41812,7 @@ def get_citation_data(request, pk):
                 **detalle_operacional,
                 'contrato_sap': (
                     valor_dato_operacion(datos_operacion, 'PLAN_CONTRATO_SAP')
-                    or obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'))
+                    or obtener_contrato_sap_visible_por_pedido(detalle_operacional.get('pedido'), empresa_id=citacion.EP_NID_id)
                 ),
                 'codigo_proveedor_sap': (
                     valor_dato_operacion(datos_operacion, 'PLAN_CODIGO_PROVEEDOR_SAP')
@@ -43839,7 +43857,7 @@ def _construir_archivo_eli_legacy(citacion, request=None, contexto=None, sincron
     )
     contrato_sap = (
         valor_dato_operacion(datos_por_codigo, 'PLAN_CONTRATO_SAP')
-        or obtener_contrato_sap_visible_por_pedido(detalle_dict.get('pedido'))
+        or obtener_contrato_sap_visible_por_pedido(detalle_dict.get('pedido'), empresa_id=citacion.EP_NID_id)
     )
 
     datos_planificacion = [
@@ -46015,7 +46033,7 @@ def PROFORMA_TERRAMAR_DETALLE(request, pk):
             sap_company_db = get_sap_company_db(
                 proforma.EP_NID_id, for_write=True
             )
-            sap_environment = normalize_sap_environment()
+            sap_environment = normalize_sap_environment(empresa_id=proforma.EP_NID_id)
         except Exception:
             pass
         puede_borrar_carpeta = (

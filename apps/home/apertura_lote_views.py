@@ -31,10 +31,7 @@ def sin_folio_sap(valor):
 def unidad_pedido(citacion, *, incluir_linea=False):
     """Lee la misma línea del pedido que usa New Jersey, sin convertir cantidades."""
     from apps.home import sap_di_api
-    qa = sap_di_api._configured_hana_schema('SAP_DRAFT_QA_COMPANY_DB')
-    config = load_config(2)
-    if not qa or config.company_db != qa:
-        raise ValueError('Se requiere la configuración efectiva de SAP QA.')
+    config = load_config(citacion.EP_NID_id)
     detalle = views.detalle_operacional_dict(citacion)
     docentry = technical._resolve_doc_entry(citacion, technical._latest_detail(citacion))
     codigo = str(detalle.get('codigo') or '').strip()

@@ -71,7 +71,7 @@ def sincronizar_transportes_empresa(empresa_id, *, dry_run=False):
     """
     empresa_id = int(empresa_id)
     company_db = get_sap_company_db(empresa_id)
-    filas = consultar_transportistas_sap(company_db)
+    filas = consultar_transportistas_sap(company_db, empresa_id=empresa_id)
     resumen = {
         'empresa_id': empresa_id,
         'encontrados': len(filas),

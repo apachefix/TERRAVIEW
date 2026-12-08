@@ -443,7 +443,7 @@ class TransferenciaV2Tests(TestCase):
             with self.assertRaises(PermissionError):
                 sap.guardar_peso_qa_final(self.citacion, self.ar, '20000')
 
-    def test_preview_final_no_crea_documento_y_flag_false_bloquea_controles(self):
+    def test_preview_final_no_crea_documento_y_flag_false_bloquea_solo_pruebas(self):
         self.solicitud()
         request = self.factory.post('/', {'_empresa_id': '2'})
         request.user = self.ar
@@ -456,17 +456,17 @@ class TransferenciaV2Tests(TestCase):
             self.assertFalse(sap.estado(self.citacion, 'final')['created'])
             client.assert_not_called()
             with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False):
-                for accion in ('preview', 'crear', 'peso-qa'):
+                for accion in ('preview', 'peso-qa'):
                     self.assertEqual(http.documento(request, self.citacion.pk, 'final', accion).status_code, 403)
 
-    def test_ui_flag_false_oculta_controles_finales(self):
+    def test_ui_flag_false_oculta_pruebas_y_conserva_accion_final(self):
         html = render_to_string('home/CITACION/_transferencia_sbh_final.html', {
             'transferencia_sbh_v2': True, 'citacion': self.citacion,
             'transferencia_sbh_puede_final': True, 'transferencia_sbh_preview_enabled': False,
             'transferencia_sbh_final': {'estado': 'NO_CREADO'},
         })
         self.assertNotIn('Previsualizar transferencia SAP', html)
-        self.assertNotIn('COMPLETAR TRANSFERENCIA SAP', html)
+        self.assertIn('COMPLETAR TRANSFERENCIA SAP', html)
         self.assertNotIn('Guardar peso QA', html)
 
     def test_solicitud_base_no_disponible_en_sap_bloquea(self):
@@ -1215,24 +1215,28 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.assertEqual(self.calidad.RCO_CESTADO, 'APROBADO')
         self.client_sap.post_inventory_transfer_request.assert_called_once()
 
-    def test_url_real_flag_false_bloquea_sin_sap_y_archivo_sigue_protegido(self):
+    def test_url_real_flag_false_bloquea_preview_conserva_reenvio_y_archivo_protegido(self):
         self.rechazo()
         self.client.force_login(self.qa)
         base = lambda accion: reverse('transferencia_sbh_documento', args=[self.citacion.pk, 'solicitud', accion])
+        self.client_sap.post_inventory_transfer_request.side_effect = None
+        self.client_sap.post_inventory_transfer_request.return_value = {'status_code': 201, 'data': {'DocEntry': 502, 'DocNum': 57}}
         with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False), patch.dict(connection.settings_dict, {'ATOMIC_REQUESTS': True}):
-            for accion in ('preview', 'reenviar', 'crear'):
-                response = self.client.post(base(accion), {'_empresa_id': '2'})
-                self.assertEqual(response.status_code, 403, response.content)
-                self.assertIn('intervenci', response.json()['message'])
-        self.client_sap.post_inventory_transfer_request.assert_called_once()
+            response = self.client.post(base('preview'), {'_empresa_id': '2'})
+            self.assertEqual(response.status_code, 403, response.content)
+            response = self.client.post(base('reenviar'), {'_empresa_id': '2'})
+            self.assertEqual(response.status_code, 200, response.content)
+            response = self.client.post(base('crear'), {'_empresa_id': '2'})
+            self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(self.client_sap.post_inventory_transfer_request.call_count, 2)
         self.citacion.CI_BARCHIVADO = True
         self.citacion.save(update_fields=['CI_BARCHIVADO'])
         with patch.dict(connection.settings_dict, {'ATOMIC_REQUESTS': True}):
             response = self.client.post(base('reenviar'), {'_empresa_id': '2'})
         self.assertEqual(response.status_code, 409, response.content)
-        self.client_sap.post_inventory_transfer_request.assert_called_once()
+        self.assertEqual(self.client_sap.post_inventory_transfer_request.call_count, 2)
 
-    def test_flag_false_bloquea_reenvio_y_preview_no_la_aprobacion_inicial(self):
+    def test_flag_false_bloquea_preview_y_permite_reenvio_operativo_sin_duplicados(self):
         with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False):
             self.assertEqual(self.reenviar(accion='preview').status_code, 403)
             self.assertEqual(self.decidir().status_code, 200)
@@ -1241,10 +1245,12 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.calidad.save()
         self.rechazo()
         antes = self.client_sap.post_inventory_transfer_request.call_count
+        self.client_sap.post_inventory_transfer_request.side_effect = None
+        self.client_sap.post_inventory_transfer_request.return_value = {'status_code': 201, 'data': {'DocEntry': 502, 'DocNum': 57}}
         with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False):
-            self.assertEqual(self.reenviar().status_code, 403)
-            self.assertEqual(self.reenviar(accion='crear').status_code, 403)
-        self.assertEqual(self.client_sap.post_inventory_transfer_request.call_count, antes)
+            self.assertEqual(self.reenviar().status_code, 200)
+            self.assertEqual(self.reenviar(accion='crear').status_code, 409)
+        self.assertEqual(self.client_sap.post_inventory_transfer_request.call_count, antes + 1)
 
     def test_visibilidad_exacta_del_boton_y_detalle_escapado(self):
         for flag in (False, True):
@@ -1257,7 +1263,7 @@ class TransferenciaSagaTests(TransactionTestCase):
                         'citacion': self.citacion, 'transferencia_sbh_v2': True,
                         'transferencia_sbh_puede_solicitud': True, 'transferencia_sbh_preview_enabled': flag,
                         'transferencia_sbh_solicitud': status})
-                    self.assertEqual('>Reenviar solicitud a SAP</button>' in html, flag and estado == 'RECHAZADO')
+                    self.assertEqual('>Reenviar solicitud a SAP</button>' in html, estado == 'RECHAZADO')
                     self.assertEqual('>Previsualizar solicitud SAP</button>' in html, flag and estado != 'CONFIRMADO')
                     self.assertNotIn('<script>malo</script>', html)
 

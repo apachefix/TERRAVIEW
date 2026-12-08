@@ -47,7 +47,7 @@ def documento(request, pk, tipo, accion):
     if (tipo == 'solicitud' and set(request.POST) - permitidos) or (tipo == 'final' and set(request.POST) - permitidos) or any(
             k in request.POST for k in ('tk_destino', 'warehouse', 'destino', 'item_code', 'quantity', 'batches')):
         return JsonResponse({'success': False, 'message': 'Los datos SAP se resuelven desde backend; no se aceptan modificaciones manuales.'}, status=409)
-    if tipo == 'final' and not sap.preview_habilitado():
+    if accion in {'preview', 'peso-qa'} and not sap.preview_habilitado():
         return JsonResponse({'success': False, 'message': sap.MENSAJE_QA_DESHABILITADO}, status=403)
     if accion == 'peso-qa':
         try:

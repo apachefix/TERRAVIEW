@@ -5,7 +5,7 @@ from decimal import Decimal
 from decouple import config
 from hdbcli import dbapi
 
-from apps.integrations.sap_b1.sap_config import SapConfigError, get_sap_company_db
+from apps.integrations.sap_b1.sap_config import SapConfigError, get_sap_company_db, company_value, empresa_sap_id
 
 
 HANA_IDENTIFIER_RE = re.compile(r'^[A-Za-z0-9_]+$')
@@ -24,22 +24,28 @@ def _configured_hana_schema(variable_name):
     return company_db
 
 
-def _load_config():
-    values = {
-        'ServerAddress': config('SAP_HANA_SERVER_ADDRESS', default='').strip(),
-        'ServerPort': config('SAP_HANA_SERVER_PORT', default='').strip(),
-        'CompanyDB': config('SAP_HANA_COMPANY_DB', default='').strip(),
-        'DbUserName': config('SAP_HANA_DB_USERNAME', default='').strip(),
-        'DbPassword': config('SAP_HANA_DB_PASSWORD', default=''),
-    }
+def _load_config(empresa_id=None):
+    try:
+        empresa_id = empresa_sap_id(empresa_id)
+        def value(suffix):
+            return company_value(empresa_id, 'HANA_' + suffix, legacy='SAP_HANA_' + suffix)
+        values = {
+            'ServerAddress': value('SERVER_ADDRESS'),
+            'ServerPort': value('SERVER_PORT'),
+            'CompanyDB': get_sap_company_db(empresa_id),
+            'DbUserName': value('DB_USERNAME'),
+            'DbPassword': value('DB_PASSWORD'),
+        }
+    except SapConfigError as exc:
+        raise SapDiApiError(str(exc)) from exc
     missing = [key for key, value in values.items() if not value]
     if missing:
-        raise SapDiApiError('Faltan variables SAP HANA en .env: ' + ', '.join(missing))
+        raise SapDiApiError(f'Falta configuracion SAP HANA empresa {empresa_id}: ' + ', '.join(missing))
     return values
 
 
-def _connect_hana():
-    config = _load_config()
+def _connect_hana(empresa_id=None):
+    config = _load_config(empresa_id)
 
     try:
         conn = dbapi.connect(
@@ -76,12 +82,12 @@ def _json_value(value):
     return value
 
 
-def _first_row(sql, params=None):
+def _first_row(sql, params=None, *, empresa_id=None):
     conn = None
     cursor = None
 
     try:
-        conn = _connect_hana()
+        conn = _connect_hana(empresa_id)
         cursor = conn.cursor()
         cursor.execute(sql, params or [])
         row = cursor.fetchone()
@@ -102,12 +108,12 @@ def _first_row(sql, params=None):
             conn.close()
 
 
-def _rows(sql, params=None):
+def _rows(sql, params=None, *, empresa_id=None):
     conn = None
     cursor = None
 
     try:
-        conn = _connect_hana()
+        conn = _connect_hana(empresa_id)
         cursor = conn.cursor()
         cursor.execute(sql, params or [])
         rows = cursor.fetchall()
@@ -140,17 +146,20 @@ def consultar_catalogo_sernapesca(codigos):
             f'SELECT "Code", "Name", "Canceled" FROM "{sociedad}"."@SPITM" '
             f'WHERE "Code" IN ({parametros})',
             codigos,
+            empresa_id=2,
         )
     except (SapConfigError, dbapi.Error, OSError) as exc:
         raise SapDiApiError('No se pudo consultar el catálogo Sernapesca.') from exc
 
 
-def consultar_transportistas_sap(company_db):
+def consultar_transportistas_sap(company_db, *, empresa_id=None):
     """Obtiene desde OCRD los proveedores activos clasificados como transporte.
 
     ``company_db`` proviene de la configuración central por empresa; se valida
     antes de interpolarlo porque los identificadores HANA no admiten parámetros.
     """
+    if company_db != get_sap_company_db(empresa_id):
+        raise SapDiApiError('La sociedad no corresponde a la empresa SAP validada.')
     company_db = str(company_db or '').strip()
     if not HANA_IDENTIFIER_RE.match(company_db):
         raise SapDiApiError('CompanyDB HANA tiene un formato no valido.')
@@ -178,7 +187,7 @@ def consultar_transportistas_sap(company_db):
             AND "validFor" = 'Y'
             AND "frozenFor" = 'N'
         ORDER BY "CardCode"
-    ''')
+    ''', empresa_id=empresa_id)
 
 
 def consultar_proveedores_maestro_sap(empresa_id, q=None, *, cardcode=None):
@@ -209,7 +218,7 @@ def consultar_proveedores_maestro_sap(empresa_id, q=None, *, cardcode=None):
     '''
     if codigo:
         sql += ' AND T0."CardCode" = ?'
-        return _rows(sql, [codigo])
+        return _rows(sql, [codigo], empresa_id=empresa_id)
 
     # Escapar comodines LIKE: el término del usuario es texto literal.
     patron = '%' + termino.upper().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
@@ -220,7 +229,7 @@ def consultar_proveedores_maestro_sap(empresa_id, q=None, *, cardcode=None):
         ORDER BY T0."CardName", T0."CardCode"
         LIMIT 30
     '''
-    return _rows(sql, [patron, patron, patron])
+    return _rows(sql, [patron, patron, patron], empresa_id=empresa_id)
 
 
 def consultar_clientes_maestro_sap(empresa_id, q=None, *, cardcode=None):
@@ -249,7 +258,7 @@ def consultar_clientes_maestro_sap(empresa_id, q=None, *, cardcode=None):
           AND TRIM(T0."LicTradNum") <> ''
     '''
     if codigo:
-        return _rows(sql + ' AND T0."CardCode" = ?', [codigo])
+        return _rows(sql + ' AND T0."CardCode" = ?', [codigo], empresa_id=empresa_id)
     patron = '%' + termino.upper().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
     sql += '''
           AND (UPPER(T0."CardCode") LIKE ? ESCAPE '\\'
@@ -258,10 +267,10 @@ def consultar_clientes_maestro_sap(empresa_id, q=None, *, cardcode=None):
         ORDER BY T0."CardName", T0."CardCode"
         LIMIT 30
     '''
-    return _rows(sql, [patron, patron, patron])
+    return _rows(sql, [patron, patron, patron], empresa_id=empresa_id)
 
 
-def consultar_proveedores_sap():
+def consultar_proveedores_sap(*, empresa_id=None):
     sql = '''
         SELECT DISTINCT
             T0."CardCode",
@@ -279,7 +288,7 @@ def consultar_proveedores_sap():
             'cardcode': row['CardCode'],
             'cardname': row['CardName']
         }
-        for row in _rows(sql)
+        for row in _rows(sql, empresa_id=empresa_id)
     ]
 
     return {
@@ -289,15 +298,12 @@ def consultar_proveedores_sap():
 
 
 def consultar_clientes_sap(*, empresa_id=None):
-    if empresa_id is None:
-        company_db = _configured_hana_schema("SAP_HANA_CLIENTES_COMPANY_DB")
-    else:
-        try:
-            company_db = get_sap_company_db(empresa_id)
-        except SapConfigError as exc:
-            raise SapDiApiError(str(exc)) from exc
-        if not HANA_IDENTIFIER_RE.fullmatch(company_db):
-            raise SapDiApiError('CompanyDB HANA tiene un formato no valido.')
+    try:
+        company_db = get_sap_company_db(empresa_id)
+    except SapConfigError as exc:
+        raise SapDiApiError(str(exc)) from exc
+    if not HANA_IDENTIFIER_RE.fullmatch(company_db):
+        raise SapDiApiError('CompanyDB HANA tiene un formato no valido.')
     sql = f'''
         SELECT
             T0."CardCode",
@@ -318,7 +324,7 @@ def consultar_clientes_sap(*, empresa_id=None):
             'cardtype': row['CardType'],
             'validfor': row['validFor']
         }
-        for row in _rows(sql)
+        for row in _rows(sql, empresa_id=empresa_id)
     ]
 
     return {
@@ -327,7 +333,7 @@ def consultar_clientes_sap(*, empresa_id=None):
     }
 
 
-def consultar_productos_sap(busqueda=None):
+def consultar_productos_sap(busqueda=None, *, empresa_id=None):
     busqueda = (busqueda or '').strip()
     filtros = ''
     params = []
@@ -359,7 +365,7 @@ def consultar_productos_sap(busqueda=None):
         ORDER BY T0."DocNum" DESC
     '''.format(filtros=filtros)
 
-    pedidos_abiertos = _rows(sql, params)
+    pedidos_abiertos = _rows(sql, params, empresa_id=empresa_id)
     productos = []
     itemcodes = set()
 
@@ -394,7 +400,7 @@ def consultar_productos_sap(busqueda=None):
     }
 
 
-def consultar_producto_sap(codigo):
+def consultar_producto_sap(codigo, *, empresa_id=None):
     codigo = (codigo or '').strip()
 
     if not codigo:
@@ -414,7 +420,7 @@ def consultar_producto_sap(codigo):
           AND T0."ItemCode" = ?
     '''
 
-    row = _first_row(sql, [codigo])
+    row = _first_row(sql, [codigo], empresa_id=empresa_id)
 
     if row is None:
         return {
@@ -436,7 +442,7 @@ def consultar_productos_recepcion_transferencia_sap(estanque):
     if not estanque:
         raise SapDiApiError('Debe seleccionar un estanque origen.')
 
-    company_db = (_load_config().get('CompanyDB') or '').strip()
+    company_db = (_load_config(2).get('CompanyDB') or '').strip()
     if not HANA_IDENTIFIER_RE.match(company_db):
         raise SapDiApiError('CompanyDB HANA tiene un formato no valido.')
 
@@ -472,14 +478,14 @@ def consultar_productos_recepcion_transferencia_sap(estanque):
                 'stock_disponible': row['StockDisponible'],
                 'unidad': row['UnidadInventario'],
             }
-            for row in _rows(sql, [estanque])
+            for row in _rows(sql, [estanque], empresa_id=2)
         ],
     }
 
 
 
 
-def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
+def consultar_pedido_sap(pedido, codigo, proveedor_codigo='', *, empresa_id=None):
     pedido = (pedido or '').strip()
     codigo = (codigo or '').strip()
     proveedor_codigo = (proveedor_codigo or '').strip()
@@ -549,7 +555,7 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
     if proveedor_codigo:
         params.append(proveedor_codigo)
 
-    row = _first_row(sql, params)
+    row = _first_row(sql, params, empresa_id=empresa_id)
 
     if row is not None:
         return {
@@ -592,7 +598,7 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
         WHERE T0."DocNum" = ?
     '''
 
-    estado = _first_row(estado_sql, [pedido_num])
+    estado = _first_row(estado_sql, [pedido_num], empresa_id=empresa_id)
 
     if estado is None:
         return {
@@ -619,7 +625,7 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
           AND T1."ItemCode" = ?
     '''
 
-    item = _first_row(item_sql, [pedido_num, codigo])
+    item = _first_row(item_sql, [pedido_num, codigo], empresa_id=empresa_id)
 
     if item is None:
         return {
@@ -646,10 +652,7 @@ def consultar_apertura_lote_resumen_sbh(docentry, itemcode, line_num=None, pedid
     itemcode = str(itemcode or '').strip()
     if not docentry.isdigit() or not itemcode:
         return None
-    qa = _configured_hana_schema('SAP_DRAFT_QA_COMPANY_DB')
-    if (_configured_hana_schema('SAP_HANA_COMPANY_DB') != qa
-            or get_sap_company_db(2) != qa):
-        raise SapDiApiError('El resumen requiere la configuración efectiva de SAP QA SBH.')
+    get_sap_company_db(2)  # Valida también el destino antes de consultas sin schema.
     sql = '''
         SELECT I."QryGroup10"
         FROM OPOR P
@@ -668,7 +671,7 @@ def consultar_apertura_lote_resumen_sbh(docentry, itemcode, line_num=None, pedid
             return None
         sql += ' AND L."LineNum" = ?'
         params.append(int(line_num))
-    rows = _rows(sql, params)
+    rows = _rows(sql, params, empresa_id=2)
     return _requiere_apertura_lote(rows[0]) if rows else None
 
 
@@ -709,7 +712,7 @@ def _pedido_row_to_dict(row):
     }
 
 
-def consultar_pedidos_por_producto_sap(codigo):
+def consultar_pedidos_por_producto_sap(codigo, *, empresa_id=None):
     codigo = (codigo or '').strip()
 
     if not codigo:
@@ -756,11 +759,11 @@ def consultar_pedidos_por_producto_sap(codigo):
 
     return {
         'ok': True,
-        'pedidos': [_pedido_row_to_dict(row) for row in _rows(sql, [codigo])]
+        'pedidos': [_pedido_row_to_dict(row) for row in _rows(sql, [codigo], empresa_id=empresa_id)]
     }
 
 
-def consultar_detalle_pedido_sap(pedido):
+def consultar_detalle_pedido_sap(pedido, *, empresa_id=None):
     pedido = (pedido or '').strip()
 
     if not pedido:
@@ -815,7 +818,7 @@ def consultar_detalle_pedido_sap(pedido):
     return {
         'ok': True,
         'pedido': int(pedido),
-        'lineas': [_pedido_row_to_dict(row) for row in _rows(sql, [int(pedido)])]
+        'lineas': [_pedido_row_to_dict(row) for row in _rows(sql, [int(pedido)], empresa_id=empresa_id)]
     }
 
 
@@ -830,6 +833,7 @@ def _expresion_incoterms_sbh(company_db):
           AND "COLUMN_NAME" IN ('U_Incoterms', 'U_U_Incoterms')
         ''',
         [company_db],
+        empresa_id=2,
     )
     disponibles = {str(fila.get('COLUMN_NAME') or '') for fila in columnas}
     if 'U_Incoterms' in disponibles:
@@ -849,7 +853,7 @@ def consultar_acuerdos_despacho_sap(termino, empresa_id=None):
         incoterms_sql = _expresion_incoterms_sbh(company_db)
     else:
         # Compatibilidad sin cambios para Terramar y consumidores legacy.
-        company_db = _configured_hana_schema("SAP_HANA_ACUERDOS_COMPANY_DB")
+        company_db = get_sap_company_db(empresa_id)
         incoterms_sql = 'L."U_U_Incoterms"'
     termino = (termino or '').strip()
 
@@ -920,7 +924,7 @@ def consultar_acuerdos_despacho_sap(termino, empresa_id=None):
         termino_like,
     ]
 
-    resultados = _rows(sql, params)
+    resultados = _rows(sql, params, empresa_id=empresa_id)
     if str(empresa_id or '') == '2':
         motivo_sin_oc = (
             'Este acuerdo no posee una OC asociada y no puede utilizarse para planificar.'
@@ -974,7 +978,7 @@ def consultar_direcciones_despacho_sap(cliente_codigo, empresa_id=None):
           AND C."CardType" = 'C'
         ORDER BY D."Address"
     '''
-    return _rows(sql, [cliente_codigo])
+    return _rows(sql, [cliente_codigo], empresa_id=empresa_id)
 
 
 def consultar_stock_fisico_despacho_sap(item_code, empresa_id=None):
@@ -1012,7 +1016,7 @@ def consultar_stock_fisico_despacho_sap(item_code, empresa_id=None):
           AND W."OnHand" > 0
         ORDER BY W."OnHand" DESC, W."WhsCode"
     '''
-    warehouses = _rows(sql, [item_code])
+    warehouses = _rows(sql, [item_code], empresa_id=empresa_id)
     stock_total = sum(float(row.get('on_hand') or 0) for row in warehouses)
     unidad = next((str(row.get('unit') or '').strip() for row in warehouses if row.get('unit')), '')
     return {
@@ -1025,7 +1029,7 @@ def consultar_stock_fisico_despacho_sap(item_code, empresa_id=None):
     }
 
 
-def consultar_saldo_linea_pedido_sap(docentry, itemcode, line_num=None):
+def consultar_saldo_linea_pedido_sap(docentry, itemcode, line_num=None, *, empresa_id=None):
     """Lee POR1.OpenQty de la línea seleccionada, incluso con saldo cero."""
     try:
         docentry = int(docentry)
@@ -1047,7 +1051,7 @@ def consultar_saldo_linea_pedido_sap(docentry, itemcode, line_num=None):
     if line_num is not None:
         sql += ' AND T1."LineNum" = ?'
         params.append(line_num)
-    rows = _rows(sql, params)
+    rows = _rows(sql, params, empresa_id=empresa_id)
     if len(rows) != 1:
         raise ValueError('No se pudo identificar una línea SAP única para planificar.')
     return rows[0]

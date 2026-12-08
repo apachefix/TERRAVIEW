@@ -4,6 +4,8 @@ El builder solo lee TerraView. No es una recepción contra PurchaseOrders.
 Contrato: SAP Service Layer, POST StockTransferDrafts, StockTransfer/67.
 https://help.sap.com/doc/056f69366b5345a386bb8149f1700c19/10.0/en-US/Service%20Layer%20API%20Reference.html
 """
+from apps.integrations.sap_b1.document_destination import citation_destination
+
 import json
 import logging
 import unicodedata
@@ -126,6 +128,7 @@ def estado_borrador_transferencia(citacion):
     }
 
 
+@citation_destination
 def build_stock_transfer_draft_preview(citacion):
     preview = {
         'endpoint': ENDPOINT, 'document_type': 'StockTransferDrafts',
@@ -234,6 +237,7 @@ def build_stock_transfer_draft_preview(citacion):
     return preview
 
 
+@citation_destination
 def send_stock_transfer_draft_to_sap(citacion, usuario):
     """Solo la acción explícita de crear envía; preview nunca llama a esta función."""
     if not es_transferencia_sbh(citacion):

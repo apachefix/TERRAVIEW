@@ -165,7 +165,7 @@ def run_citation_purchase_order_probe(citacion_id: int, expected_doc_entry: Opti
         else:
             LOGGER.info("DocEntry SAP encontrado para citacion %s: %s", citacion_id, doc_entry)
 
-        config = load_config()
+        config = load_config(citacion.EP_NID_id)
         client = SapServiceLayerClient(config)
         client.login()
         purchase_order = fetch_purchase_order(client, doc_entry)

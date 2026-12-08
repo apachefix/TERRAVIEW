@@ -1,4 +1,6 @@
 """Solicitud SAP de traslado para New Jersey P2; el movimiento de stock pertenece a P3."""
+from apps.integrations.sap_b1.document_destination import citation_destination
+
 
 import json
 import logging
@@ -102,7 +104,7 @@ def _articulo_y_bodegas(schema, item_code, origen, destino):
         JOIN "{schema}"."OWHS" O ON O."WhsCode" = ?
         JOIN "{schema}"."OWHS" D ON D."WhsCode" = ?
         WHERE I."ItemCode" = ?
-    ''', [origen, destino, item_code])
+    ''', [origen, destino, item_code], empresa_id=2)
     if len(rows) != 1:
         raise ValueError('ItemCode, bodega virtual o TK destino no existen en SAP.')
     row = rows[0]
@@ -126,10 +128,11 @@ def buscar_solicitud_sap_new_jersey_p2(schema, citacion_id):
         FROM "{schema}"."OWTQ"
         WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
         ORDER BY "DocEntry" DESC
-    ''', [REFERENCIA_TERRAVIEW, str(citacion_id)])
+    ''', [REFERENCIA_TERRAVIEW, str(citacion_id)], empresa_id=2)
     return rows[0] if rows else None
 
 
+@citation_destination
 def build_inventory_transfer_request_new_jersey_p2(citacion):
     """Builder único para preview y envío. No realiza POST/PATCH de negocio."""
     result = {
@@ -248,7 +251,7 @@ def build_inventory_transfer_request_new_jersey_p2(citacion):
         item = _articulo_y_bodegas(schema, item_code, origen, destino)
         source['unidad_sap_origen'] = item.get('unidad')
         source['articulo_por_lote'] = item.get('administra_lotes') == 'Y'
-        source['fecha_sap'] = obtener_fecha_sistema_sap(schema)
+        source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
     except Exception:
         logger.exception('No fue posible validar fuentes SAP para solicitud New Jersey P2, citacion_id=%s', citacion.pk)
         errors.append('No fue posible validar ItemCode, bodegas o fecha SAP. Contacte a TI.')
@@ -292,6 +295,7 @@ def _guardar_intento(log, audit, estado, response=None, error='', status_code=No
     log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
 
 
+@citation_destination
 def send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, user):
     """Reserva el intento antes del POST y bloquea reenvíos ante resultado incierto."""
     preview = build_inventory_transfer_request_new_jersey_p2(citacion)

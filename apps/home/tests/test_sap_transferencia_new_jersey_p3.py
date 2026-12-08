@@ -169,7 +169,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
         prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
         stack.enter_context(patch(prefix + 'nj_p2.estanques_validos_p2',
                                   return_value=('TK05', 'TK08')))
-        stack.enter_context(patch(prefix + '_schema_sap', return_value='SAP_TEST'))
+        stack.enter_context(patch(prefix + '_schema_sap', return_value='SBO_TST_SBH_USD'))
         stack.enter_context(patch(prefix + 'consultar_ingreso_virtual_new_jersey_p1',
                                   return_value={
                                       'docentry': 20355, 'docnum': 13186,
@@ -454,7 +454,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
         prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
         with self.sap_mocks(), patch(prefix + 'nj_p2.estanques_validos_p2',
             return_value=('TK08', 'TK09')), patch(prefix + 'load_config',
-            return_value=SimpleNamespace(company_db='SAP_TEST')), patch(
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
             prefix + 'SapServiceLayerClient') as client_type:
             client = client_type.return_value
             client.post_stock_transfer.return_value = {
@@ -489,7 +489,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
         self._calcular()
         prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
         with self.sap_mocks(), patch(prefix + 'load_config',
-            return_value=SimpleNamespace(company_db='SAP_TEST')), patch(
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
             prefix + 'SapServiceLayerClient') as client_type:
             client_type.return_value.post_stock_transfer.side_effect = TimeoutError('timeout')
             primero = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)

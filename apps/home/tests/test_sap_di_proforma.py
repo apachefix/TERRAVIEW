@@ -41,6 +41,8 @@ class SapDiProformaTestCase(SimpleTestCase):
     def _environment(self, environment="QA", terramar_db="TESTTERRACHILE"):
         return {
             "SAP_ENVIRONMENT": environment,
+            "SAP_TERRAMAR_ENVIRONMENT": environment,
+            "SAP_SBH_ENVIRONMENT": "QA",
             "SAP_TERRAMAR_SERVER": "NDB@qa.example.local:30013",
             "SAP_TERRAMAR_COMPANY_DB": terramar_db,
             "SAP_TERRAMAR_DB_SERVER_TYPE": "9",
@@ -121,7 +123,7 @@ class SapDiProformaTestCase(SimpleTestCase):
         with patch.dict(os.environ, self._environment(), clear=False), patch.object(
             sap_di_proforma.dynamic, "Dispatch"
         ) as dispatch:
-            with self.assertRaisesRegex(sap_di_proforma.SapDiApiError, "Empresa 99"):
+            with self.assertRaisesRegex(sap_di_proforma.SapDiApiError, "Empresa SAP no valida: 99"):
                 sap_di_proforma.sapConnect(99)
 
         dispatch.assert_not_called()

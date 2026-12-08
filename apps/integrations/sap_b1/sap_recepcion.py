@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from apps.integrations.sap_b1.document_destination import citation_destination
+
 import json
 import logging
 import os
@@ -25,7 +27,7 @@ from apps.home.models import (
 from apps.home.phone_utils import split_legacy_phone
 from apps.home import sap_recepcion_transferencia as transferencia_sbh
 from apps.home.sap_di_api import HANA_IDENTIFIER_RE, SapDiApiError, _first_row, _load_config as load_hana_config
-from apps.integrations.sap_b1.sap_config import SAP_ENV_QA, normalize_sap_environment
+from apps.integrations.sap_b1.sap_config import SAP_ENV_QA, normalize_sap_environment, company_value, get_sap_company_db
 from apps.integrations.sap_b1.service_layer_probe import (
     SapServiceLayerClient,
     SapServiceLayerProbeError,
@@ -168,9 +170,9 @@ def convertir_peso_guia_kg_a_unidad_linea_sap(
         return peso, Decimal("1")
     return None, None
 
-def obtener_fecha_sistema_sap(company_db_esperada: str = "") -> str:
+def obtener_fecha_sistema_sap(company_db_esperada: str = "", *, empresa_id=None) -> str:
     """Obtiene CURRENT_DATE de HANA y valida la CompanyDB configurada."""
-    hana_config = load_hana_config()
+    hana_config = load_hana_config(empresa_id=empresa_id)
     company_db = _clean_text(hana_config.get("CompanyDB"))
     company_db_esperada = _clean_text(company_db_esperada)
     if not company_db or not HANA_IDENTIFIER_RE.match(company_db):
@@ -186,7 +188,7 @@ def obtener_fecha_sistema_sap(company_db_esperada: str = "") -> str:
             "de Service Layer."
         )
 
-    row = _first_row("SELECT CURRENT_DATE FROM DUMMY")
+    row = _first_row("SELECT CURRENT_DATE FROM DUMMY", empresa_id=empresa_id)
     fecha_raw = (row or {}).get("CURRENT_DATE")
     if isinstance(fecha_raw, datetime):
         fecha_raw = fecha_raw.date()
@@ -632,7 +634,7 @@ def generar_lote_sap_recepcion_prosesa_piso_1(
         )
     numero_linea = int(numero_linea_decimal)
 
-    hana_config = load_hana_config()
+    hana_config = load_hana_config(empresa_id=2)
     company_db = _clean_text(hana_config.get("CompanyDB"))
     if not company_db or not HANA_IDENTIFIER_RE.match(company_db):
         raise GoodsReceiptDraftError(
@@ -645,7 +647,7 @@ def generar_lote_sap_recepcion_prosesa_piso_1(
         WHERE J0."ItemCode" = ?
     '''
     try:
-        row = _first_row(sql, [item_code])
+        row = _first_row(sql, [item_code], empresa_id=2)
     except Exception as exc:
         raise GoodsReceiptDraftError(
             f"No fue posible consultar el correlativo SAP para el ItemCode {item_code}: {exc}"
@@ -904,6 +906,7 @@ def find_matching_purchase_order_line(
     return None, "No se encontro linea SAP por contenedor ni ItemCode"
 
 
+@citation_destination
 def build_purchase_delivery_note_prosesa_contenedor_piso_1(
     citacion: CITACION,
 ) -> Dict[str, Any]:
@@ -996,7 +999,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
         "destino_sap_inicial": warehouse_code,
         "folio_prefix": folio_prefix,
         "folio_number": folio_number,
-        "series": _draft_series(),
+        "series": _draft_series(citacion.EP_NID_id),
         "endpoint": "/PurchaseDeliveryNotes",
         "datos_documentales": _json_safe(datos_documentales),
         "fechas_documentales_sap": fechas_documentales,
@@ -1066,7 +1069,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             config = load_config(citacion.EP_NID_id)
             source_data["company_db"] = config.company_db
             source_data["sap_username"] = config.username
-            fecha_sistema_sap = obtener_fecha_sistema_sap(config.company_db)
+            fecha_sistema_sap = obtener_fecha_sistema_sap(config.company_db, empresa_id=citacion.EP_NID_id)
             source_data["sap_system_date"] = fecha_sistema_sap
             source_data["posting_date_source"] = "HANA CURRENT_DATE"
             validations.append(
@@ -1259,7 +1262,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             ),
             "FolioPrefixString": folio_prefix,
             "FolioNumber": folio_number,
-            "Series": _draft_series(),
+            "Series": _draft_series(citacion.EP_NID_id),
             "TaxDate": fecha_accion,
             "DocumentLines": [document_line],
         }
@@ -1298,8 +1301,10 @@ def preparar_recepcion_prosesa_contenedor_piso_1_para_draft(
     return build_purchase_delivery_note_prosesa_contenedor_piso_1(citacion)
 
 
-def _draft_series() -> int:
-    return int(getattr(settings, "SAP_GOODS_RECEIPT_DRAFT_SERIES", DEFAULT_DRAFT_SERIES))
+def _draft_series(empresa_id=None) -> int:
+    default = getattr(settings, "SAP_GOODS_RECEIPT_DRAFT_SERIES", DEFAULT_DRAFT_SERIES)
+    value = company_value(empresa_id, 'GOODS_RECEIPT_DRAFT_SERIES', default=default) if empresa_id is not None else default
+    return int(value)
 
 
 def _draft_object_code() -> str:
@@ -1556,6 +1561,7 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
 
 
 
+@citation_destination
 def build_goods_receipt_draft_preview(
     citacion: CITACION,
     *,
@@ -1629,7 +1635,7 @@ def build_goods_receipt_draft_preview(
 
     if cantidad_apertura_qa is not None:
         from apps.integrations.sap_b1.sap_config import normalize_sap_environment
-        if not aplica_documentos_estanque_sbh or normalize_sap_environment() != 'QA':
+        if not aplica_documentos_estanque_sbh or normalize_sap_environment(empresa_id=citacion.EP_NID_id) != 'QA':
             raise GoodsReceiptDraftError('La cantidad de apertura solo prepara borradores de prueba SBH QA.')
         origen_cantidad = 'apertura_qa'
         normaliza_peso_guia_estanque_sbh = False
@@ -1715,7 +1721,7 @@ def build_goods_receipt_draft_preview(
         ),
         "folio_prefix": folio_prefix,
         "folio_number": folio_number,
-        "series": _draft_series(),
+        "series": _draft_series(citacion.EP_NID_id),
         "doc_object_code": 20,
         "recepcion_prosesa_descarga_camion": aplica_documentos_prosesa,
         "recepcion_estanque_sbh": aplica_documentos_estanque_sbh,
@@ -2156,7 +2162,7 @@ def build_goods_receipt_draft_preview(
                 "CardCode": card_code,
                 "FolioPrefixString": folio_prefix,
                 "FolioNumber": folio_number,
-                "Series": _draft_series(),
+                "Series": _draft_series(citacion.EP_NID_id),
                 "DocObjectCode": 20,
                 "TaxDate": fecha_accion,
                 "DocumentLines": [
@@ -2478,11 +2484,11 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     }
 
 
-def generar_lote_recepcion_sap(item_code: str) -> str:
+def generar_lote_recepcion_sap(item_code: str, *, empresa_id=None) -> str:
     item_code = _clean_text(item_code)
     if not item_code:
         raise GoodsReceiptDraftError("No se puede obtener lote SAP: falta codigo producto SAP.")
-    hana_config = load_hana_config()
+    hana_config = load_hana_config(empresa_id=empresa_id)
     company_db = _clean_text(hana_config.get("CompanyDB"))
     if not company_db or not HANA_IDENTIFIER_RE.match(company_db):
         raise SapDiApiError("CompanyDB HANA tiene un formato no valido.")
@@ -2491,7 +2497,7 @@ def generar_lote_recepcion_sap(item_code: str) -> str:
         FROM "{company_db}"."Add conteo de entradas para lote"
         WHERE "ItemCode" = ?
     '''
-    row = _first_row(sql, [item_code])
+    row = _first_row(sql, [item_code], empresa_id=empresa_id)
     lote = _clean_text((row or {}).get("LOTE"))
     if not lote:
         raise GoodsReceiptDraftError("No se pudo obtener lote SAP para el producto.")
@@ -2653,6 +2659,7 @@ def build_goods_receipt_draft_update_with_salida_lote(
     }
 
 
+@citation_destination
 def build_goods_receipt_draft_update_preview(
     citacion: CITACION,
 ) -> Dict[str, Any]:
@@ -2674,7 +2681,7 @@ def build_goods_receipt_draft_update_preview(
     if es_recepcion_estanque_sbh(citacion):
         lote = ""
     else:
-        lote = generar_lote_recepcion_sap(item_code) if enviar_lote else ""
+        lote = generar_lote_recepcion_sap(item_code, empresa_id=citacion.EP_NID_id) if enviar_lote else ""
     preview = build_goods_receipt_draft_update_with_salida_lote(
         citacion,
         peso_salida,
@@ -2747,6 +2754,7 @@ def _registrar_log_update_sap_recepcion(
     )
 
 
+@citation_destination
 def send_goods_receipt_draft_update_to_sap(
     citacion: CITACION,
     user: Any,
@@ -2978,6 +2986,7 @@ def _send_goods_receipt_draft_update_to_sap_locked(
     }
 
 
+@citation_destination
 def send_goods_receipt_draft_from_peso_guia_to_sap(
     citacion: CITACION,
     user: Any,
@@ -3040,9 +3049,9 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         }
 
     config = load_config(citacion.EP_NID_id, for_write=True)
-    expected_company_db = str(settings.SAP_DRAFT_QA_COMPANY_DB or "").strip()
+    expected_company_db = get_sap_company_db(citacion.EP_NID_id)
     if (
-        normalize_sap_environment() == SAP_ENV_QA
+        normalize_sap_environment(empresa_id=citacion.EP_NID_id) == SAP_ENV_QA
         and config.company_db != expected_company_db
     ):
         return {
@@ -3167,6 +3176,7 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
     }
 
 
+@citation_destination
 def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
     citacion: CITACION,
     user: Any,
@@ -3331,6 +3341,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
     }
 
 
+@citation_destination
 def send_goods_receipt_draft_to_sap(citacion: CITACION, user: Any, allow_duplicate: bool = False) -> Dict[str, Any]:
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return transferencia_sbh.send_stock_transfer_draft_to_sap(citacion, user)

@@ -31,7 +31,7 @@ def consultar_productos_acuerdo(abs_id):
         WHERE A."AbsID" = ? AND A."BpType" = 'C'
           AND A."Status" = 'A' AND L."LineStatus" = 'O'
         ORDER BY L."AgrLineNum"
-    ''', [int(abs_id)])
+    ''', [int(abs_id)], empresa_id=2)
 
 
 def consultar_stock_producto(item_code):
@@ -47,4 +47,4 @@ def consultar_stock_producto(item_code):
         WHERE Q."ItemCode" = ? AND Q."Quantity" > 0
           AND W."Inactive" = 'N'
         ORDER BY B."ExpDate" ASC NULLS LAST, B."DistNumber", Q."WhsCode"
-    ''', [item_code])
+    ''', [item_code], empresa_id=2)

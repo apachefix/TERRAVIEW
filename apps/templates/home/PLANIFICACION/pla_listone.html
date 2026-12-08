@@ -3236,7 +3236,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-dismiss="modal">Cerrar</button>
                 <button type="button" class="btn btn-primary" id="btn_guardar_estanque" onclick="guardarEstanqueCamion()">Guardar estanque</button>
-                <button type="button" class="btn btn-outline-info" id="btn_patio_preview" onclick="accionIngresoPatio('preview')" style="display:none;">Previsualizar SAP</button>
+                <button type="button" class="btn btn-outline-info" id="btn_patio_preview" onclick="accionIngresoPatio('revision')" style="display:none;">Revisar borrador SAP</button>
                 <button type="button" class="btn btn-success" id="btn_patio_ingreso" onclick="accionIngresoPatio('borrador')" style="display:none;">Generar borrador SAP</button>
                 <button type="button" class="btn btn-outline-info" id="btn_preview_borrador_sap_despacho_carga" onclick="cargaSbh.preview()" style="display:none;">Previsualizar Borrador SAP</button>
                 <button type="button" class="btn btn-outline-primary" id="btn_generar_lote_sap_prosesa_piso1" onclick="generarLoteSapProsesaPiso1()" style="display:none;">Generar lote SAP</button>
@@ -3448,8 +3448,8 @@
         const trasCalidad = !!p.borrador_tras_calidad;
         const conciliando = ['ENVIANDO', 'INCIERTO'].includes(p.estado);
         const editable = estanqueCamionPuedeEditar && !ingresoPatioOcupado;
-        $('#btn_patio_preview').toggle(!!p.preview_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
-        $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.preview_enabled)))
+        $('#btn_patio_preview').toggle(!!p.revision_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
+        $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.revision_enabled)))
             .text('Generar borrador SAP');
         $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && p.confirmado_estanque)));
         $('#btn_guardar_estanque').prop('disabled', !editable || !!p.confirmado_estanque || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
@@ -3457,7 +3457,8 @@
         $('#ingreso_patio_panel').prop('hidden', false).html(
             '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : p.confirmado_estanque ? (trasCalidad ? 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.' : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
             + '<p><strong>RUT del transportista:</strong> ' + escapeHtml(p.rut_transportista || 'Sin registrar') + '</p>'
-            + (!p.preview_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La previsualización SAP QA está deshabilitada.</p>' : '')
+            + '<p><strong>Ambiente SAP:</strong> ' + escapeHtml(p.sap_environment || '') + '</p>'
+            + (!p.revision_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La revisión SAP no está disponible. Revise la configuración de la empresa.</p>' : '')
             + (p.error ? '<p class="text-danger" role="alert">' + escapeHtml(p.error) + '</p>' : '')
             + (rows ? '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Lote candidato</th><th>Cantidad</th><th>Elaboración</th><th>Vencimiento</th><th>SUI / reporte</th><th>Producto Sernapesca</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '')
             + (p.preview_json ? '<details open><summary>JSON del borrador que se enviará</summary><pre class="border p-2" style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.preview_json, null, 2)) + '</pre></details>' : '')
@@ -3491,7 +3492,7 @@
             });
         };
         if (accion === 'borrador') {
-            Swal.fire({icon:'question', title:'Generar borrador SAP QA', text:'Se registrará el borrador sin lotes con el JSON revisado. ¿Desea continuar?', showCancelButton:true, confirmButtonText:'Generar borrador', cancelButtonText:'Cancelar'})
+            Swal.fire({icon:'question', title:'Generar borrador SAP ' + (ingresoPatio.sap_environment || ''), text:'Se registrará el borrador sin lotes con el JSON revisado. ¿Desea continuar?', showCancelButton:true, confirmButtonText:'Generar borrador', cancelButtonText:'Cancelar'})
                 .then(r => { if (r.isConfirmed) ejecutar(); });
         } else ejecutar();
     }

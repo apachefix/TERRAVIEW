@@ -19,7 +19,8 @@
     {% if transferencia_sbh_final.blocked and not transferencia_sbh_final.created %}
     <div class="alert alert-warning mt-3">Resultado SAP pendiente o incierto. No vuelva a enviar; contacte a TI para conciliación.</div>
     {% endif %}
-    {% if transferencia_sbh_preview_enabled and transferencia_sbh_puede_final and not transferencia_sbh_final.created and not transferencia_sbh_final.blocked %}
+    {% if transferencia_sbh_puede_final and not transferencia_sbh_final.created and not transferencia_sbh_final.blocked %}
+    {% if transferencia_sbh_preview_enabled %}
     <div class="mt-3">
         <label for="transferencia-sbh-peso-qa">Peso SAP QA a utilizar (kg)</label>
         <div class="d-flex flex-wrap align-items-center">
@@ -29,8 +30,9 @@
         </div>
         <small class="text-muted">Solo afecta el payload SAP de prueba. El ticket y el peso operacional no cambian.</small>
     </div>
+    {% endif %}
     <div class="mt-3">
-        <button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'preview' %}">Previsualizar transferencia SAP</button>
+        {% if transferencia_sbh_preview_enabled %}<button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'preview' %}">Previsualizar transferencia SAP</button>{% endif %}
         <button type="button" class="btn btn-success btn-sm transferencia-sbh-accion" data-enviar="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'crear' %}" {% if transferencia_sbh_peso.excede_solicitud %}disabled{% endif %}>COMPLETAR TRANSFERENCIA SAP</button>
     </div>
     {% endif %}

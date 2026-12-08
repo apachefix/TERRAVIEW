@@ -11,6 +11,8 @@ class SapDiCentralConfigTestCase(SimpleTestCase):
     def _environment(self, environment, sbh_company_db):
         return {
             "SAP_ENVIRONMENT": environment,
+            "SAP_TERRAMAR_ENVIRONMENT": environment,
+            "SAP_SBH_ENVIRONMENT": environment,
             "SAP_TERRAMAR_SERVER": "terramar.example.local:30013",
             "SAP_TERRAMAR_COMPANY_DB": (
                 "TESTTERRACHILE" if environment == "QA" else "SBOTERRACHILE"
@@ -73,14 +75,14 @@ class SapDiCentralConfigTestCase(SimpleTestCase):
 
         dispatch.assert_not_called()
 
-    def test_variable_legacy_sap_di_environment_no_es_fuente_de_verdad(self):
+    def test_variables_global_y_legacy_no_cambian_destino_de_empresa(self):
         environment = self._environment("QA", "SBO_TST_SBH_USD")
         environment["SAP_ENVIRONMENT"] = ""
-        environment["SAP_DI_ENVIRONMENT"] = "QA"
+        environment["SAP_DI_ENVIRONMENT"] = "PROD"
+        company = FakeCompany()
         with patch.dict(os.environ, environment, clear=True), patch.object(
-            sap_di_proforma.dynamic, "Dispatch"
-        ) as dispatch:
-            with self.assertRaisesRegex(sap_di_proforma.SapDiApiError, "SAP_ENVIRONMENT"):
-                sap_di_proforma.sapConnect(2)
-
-        dispatch.assert_not_called()
+            sap_di_proforma.dynamic, "Dispatch", return_value=company,
+        ):
+            self.assertIs(sap_di_proforma.sapConnect(2), company)
+        self.assertEqual(company.CompanyDB, "SBO_TST_SBH_USD")
+        self.assertEqual(company.connect_calls, 1)

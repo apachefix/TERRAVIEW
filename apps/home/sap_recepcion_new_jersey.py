@@ -1,5 +1,7 @@
-﻿"""Ingreso SAP real de New Jersey Proceso 1, aislado de PROSESA."""
+"""Ingreso SAP real de New Jersey Proceso 1, aislado de PROSESA."""
 from __future__ import annotations
+
+from apps.integrations.sap_b1.document_destination import citation_destination
 
 import json
 import os
@@ -140,7 +142,7 @@ def _es_candidato_legacy_itemcode(lote: dict[str, Any], item_code: str) -> bool:
 
 def _lote_existe_en_sap(item_code: str, batch_number: str) -> bool:
     """Consulta solo OBTN; ante error, el candidato no se modifica."""
-    hana = technical.load_hana_config()
+    hana = technical.load_hana_config(empresa_id=2)
     schema = str(hana.get("CompanyDB") or "").strip()
     if not technical.HANA_IDENTIFIER_RE.match(schema):
         raise technical.GoodsReceiptDraftError("CompanyDB HANA invalida al revisar lote.")
@@ -148,7 +150,7 @@ def _lote_existe_en_sap(item_code: str, batch_number: str) -> bool:
         f'SELECT COUNT(*) AS "N" FROM "{schema}"."OBTN" '
         'WHERE "ItemCode" = ? AND "DistNumber" = ?'
     )
-    row = technical._first_row(sql, [item_code, batch_number])
+    row = technical._first_row(sql, [item_code, batch_number], empresa_id=2)
     return bool(technical._clean_int((row or {}).get("N")))
 
 
@@ -281,6 +283,7 @@ def get_purchase_delivery_note_new_jersey_p1_status(citacion: CITACION) -> dict[
     }
 
 
+@citation_destination
 def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, Any]:
     """Consulta SAP, valida la orden y prepara exactamente el JSON que enviara el sender."""
     errors: list[str] = []
@@ -349,7 +352,7 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
     client = None
     try:
         config = load_config(citacion.EP_NID_id)
-        fecha_sap = technical.obtener_fecha_sistema_sap(config.company_db)
+        fecha_sap = technical.obtener_fecha_sistema_sap(config.company_db, empresa_id=2)
         source["sap_system_date"] = fecha_sap
         source["posting_date_source"] = "HANA CURRENT_DATE"
         client = SapServiceLayerClient(config)
@@ -454,7 +457,7 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
             "DocDate": fecha_sap, "DocDueDate": fecha_sap, "TaxDate": fecha_sap,
             "CardCode": order["CardCode"],
             "FolioPrefixString": folio_prefix, "FolioNumber": folio_number,
-            "Series": technical._draft_series(),
+            "Series": technical._draft_series(citacion.EP_NID_id),
             "DocumentLines": [document_line],
         }
         transporte = datos_ingreso["transporte"]
@@ -503,6 +506,7 @@ def _guardar_log(citacion, user, payload, *, success, response=None, status_code
     )
 
 
+@citation_destination
 def send_purchase_delivery_note_new_jersey_p1_to_sap(citacion: CITACION, user) -> dict[str, Any]:
     if not es_recepcion_new_jersey_p1_sap(citacion):
         return {"success": False, "message": "La citacion no corresponde a New Jersey Proceso 1."}

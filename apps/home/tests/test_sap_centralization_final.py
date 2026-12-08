@@ -16,6 +16,8 @@ class SapFinalCentralizationTestCase(SimpleTestCase):
     def _write_environment(self, environment, terramar_db):
         return {
             "SAP_ENVIRONMENT": environment,
+            "SAP_TERRAMAR_ENVIRONMENT": environment,
+            "SAP_SBH_ENVIRONMENT": environment,
             "SAP_TERRAMAR_COMPANY_DB": terramar_db,
             "SAP_SBH_COMPANY_DB": "SBO_TST_SBH_USD",
             "SAP_SL_BASE_URL": "https://sap.example.local/b1s/v1",
@@ -23,6 +25,9 @@ class SapFinalCentralizationTestCase(SimpleTestCase):
             "SAP_SL_PASSWORD": "sap_password",
             "SAP_SL_VERIFY_SSL": "true",
             "SAP_SL_TIMEOUT": "30",
+            "SAP_SBH_SL_BASE_URL": "https://sbh.example.invalid/b1s/v1",
+            "SAP_SBH_SL_USERNAME": "sbh_user",
+            "SAP_SBH_SL_PASSWORD": "fake_sbh_password",
         }
 
     def test_qa_terramar_selecciona_company_db_desde_env(self):
@@ -71,18 +76,15 @@ class SapFinalCentralizationTestCase(SimpleTestCase):
 
         self.assertEqual(terramar.company_db, "TESTTERRACHILE")
         self.assertEqual(sbh.company_db, "SBO_TST_SBH_USD")
-        self.assertEqual(terramar.username, sbh.username)
+        self.assertNotEqual(terramar.username, sbh.username)
 
-    def test_hana_clientes_usa_esquema_configurado_sin_conectar(self):
-        with patch.dict(
-            os.environ,
-            {"SAP_ENVIRONMENT": "QA", "SAP_HANA_CLIENTES_COMPANY_DB": "LECTURA_CLIENTES"},
-            clear=True,
-        ), patch.object(sap_di_api, "_rows", return_value=[]) as rows_mock:
-            sap_di_api.consultar_clientes_sap()
-
-        sql = rows_mock.call_args.args[0]
-        self.assertIn('FROM "LECTURA_CLIENTES"."OCRD"', sql)
+    def test_hana_clientes_ignora_esquema_global_y_usa_empresa(self):
+        environment = self._write_environment("QA", "TESTTERRACHILE")
+        environment["SAP_HANA_CLIENTES_COMPANY_DB"] = "OTRA_SOCIEDAD"
+        with patch.dict(os.environ, environment, clear=True), patch.object(sap_di_api, "_rows", return_value=[]) as rows_mock:
+            sap_di_api.consultar_clientes_sap(empresa_id=2)
+        self.assertIn('FROM "SBO_TST_SBH_USD"."OCRD"', rows_mock.call_args.args[0])
+        self.assertEqual(rows_mock.call_args.kwargs['empresa_id'], 2)
 
     def test_hana_clientes_resuelve_sociedad_por_empresa_sin_cambiar_fallback(self):
         for empresa_id, sociedad in ((1, "TERRAMAR_LECTURA"), (2, "SBH_LECTURA")):
@@ -101,17 +103,15 @@ class SapFinalCentralizationTestCase(SimpleTestCase):
             with self.assertRaises(sap_di_api.SapDiApiError):
                 sap_di_api.consultar_clientes_sap(empresa_id=1)
 
-    def test_hana_acuerdos_usa_esquema_configurado_sin_conectar(self):
-        with patch.dict(
-            os.environ,
-            {"SAP_ENVIRONMENT": "QA", "SAP_HANA_ACUERDOS_COMPANY_DB": "LECTURA_ACUERDOS"},
-            clear=True,
-        ), patch.object(sap_di_api, "_rows", return_value=[]) as rows_mock:
-            sap_di_api.consultar_acuerdos_despacho_sap("AC")
-
+    def test_hana_acuerdos_ignora_esquema_global_y_usa_empresa(self):
+        environment = self._write_environment("PROD", "SBOTERRACHILE")
+        environment["SAP_HANA_ACUERDOS_COMPANY_DB"] = "OTRA_SOCIEDAD"
+        with patch.dict(os.environ, environment, clear=True), patch.object(sap_di_api, "_rows", return_value=[]) as rows_mock:
+            sap_di_api.consultar_acuerdos_despacho_sap("AC", empresa_id=1)
         sql = rows_mock.call_args.args[0]
-        self.assertIn('FROM "LECTURA_ACUERDOS"."OOAT"', sql)
-        self.assertIn('JOIN "LECTURA_ACUERDOS"."OAT1"', sql)
+        self.assertIn('FROM "SBOTERRACHILE"."OOAT"', sql)
+        self.assertIn('JOIN "SBOTERRACHILE"."OAT1"', sql)
+        self.assertEqual(rows_mock.call_args.kwargs['empresa_id'], 1)
 
     def test_di_api_acepta_prod_sin_cambiar_codigo(self):
         environment = {

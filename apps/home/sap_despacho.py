@@ -5,6 +5,8 @@ Centraliza la logica SAP propia del flujo de DESPACHO. En la revision de
 Asistente_Recepcion SAP debe seguir oculto; este modulo deja preparados los
 datos para su uso posterior, principalmente en Pesaje Salida de Despacho.
 """
+from apps.integrations.sap_b1.sap_config import company_value
+from apps.integrations.sap_b1.document_destination import citation_destination
 
 import json
 import os
@@ -207,8 +209,10 @@ def _detalle_despacho(citacion):
         return None
 
 
-def _draft_series():
-    return int(getattr(settings, "SAP_DESPACHO_DRAFT_SERIES", SAP_DESPACHO_DRAFT_SERIES_DEFAULT))
+def _draft_series(empresa_id=None):
+    default = getattr(settings, "SAP_DESPACHO_DRAFT_SERIES", SAP_DESPACHO_DRAFT_SERIES_DEFAULT)
+    value = company_value(empresa_id, 'DESPACHO_DRAFT_SERIES', default=default) if empresa_id is not None else default
+    return int(value)
 
 
 def _draft_object_code():
@@ -1179,7 +1183,7 @@ def construir_payload_draft_despacho(citacion):
     source_data = {
         "citacion": citacion.id,
         "empresa": citacion.EP_NID_id,
-        "series": _draft_series(),
+        "series": _draft_series(citacion.EP_NID_id),
         "doc_object_code": doc_object_code if es_despacho_sbh else _draft_object_code(),
         "card_code": card_code,
         "tipo_documento": tipo_documento,
@@ -1234,7 +1238,7 @@ def construir_payload_draft_despacho(citacion):
     payload = {}
     if not errors:
         payload = {
-            "Series": _draft_series(),
+            "Series": _draft_series(citacion.EP_NID_id),
             "DocObjectCode": doc_object_code if es_despacho_sbh else _draft_object_code(),
             "CardCode": card_code,
             **({} if es_despacho_sbh else {
@@ -1480,6 +1484,7 @@ def _registrar_log_update_sap_despacho(citacion, usuario, success, payload, resp
     )
 
 
+@citation_destination
 def crear_borrador_sap_despacho(citacion, usuario, allow_duplicate=False):
     # Ningún endpoint antiguo puede enviar solo la primera asignación de la carga nueva.
     from .despacho_carga import usa_carga_operacional, MENSAJE_PREPARADO
@@ -1893,6 +1898,7 @@ def crear_borrador_sap_despacho(citacion, usuario, allow_duplicate=False):
         ),
     }
 
+@citation_destination
 def actualizar_borrador_sap_despacho(
     citacion,
     usuario,
@@ -2784,8 +2790,8 @@ def consultar_acuerdos_despacho(termino, empresa_id=None):
     return consultar_acuerdos_despacho_sap(termino, empresa_id=empresa_id)
 
 
-def _sap_hana_company_db_despacho():
-    company_db = (_load_config().get("CompanyDB") or "").strip()
+def _sap_hana_company_db_despacho(empresa_id):
+    company_db = (_load_config(empresa_id).get("CompanyDB") or "").strip()
     if not company_db or not HANA_IDENTIFIER_RE.match(company_db):
         raise SapDiApiError("CompanyDB HANA tiene un formato no valido.")
     return company_db
@@ -2795,11 +2801,11 @@ def _normalizar_item_o_whs(valor):
     return str(valor or "").strip()
 
 
-def consultar_estanques_oibt_despacho(item_code):
+def consultar_estanques_oibt_despacho(item_code, *, empresa_id=None):
     item_code = _normalizar_item_o_whs(item_code)
     if not item_code:
         raise SapDiApiError("No se puede consultar SAP: falta Codigo SAP del producto.")
-    company_db = _sap_hana_company_db_despacho()
+    company_db = _sap_hana_company_db_despacho(empresa_id)
     sql = f'''
         SELECT
             T0."WhsCode",
@@ -2812,7 +2818,7 @@ def consultar_estanques_oibt_despacho(item_code):
         GROUP BY T0."WhsCode"
         ORDER BY T0."WhsCode"
     '''
-    rows = _rows(sql, [item_code])
+    rows = _rows(sql, [item_code], empresa_id=empresa_id)
     return {
         "ok": True,
         "company_db": company_db,
@@ -2821,14 +2827,14 @@ def consultar_estanques_oibt_despacho(item_code):
     }
 
 
-def consultar_lotes_oibt_despacho(item_code, whs_code):
+def consultar_lotes_oibt_despacho(item_code, whs_code, *, empresa_id=None):
     item_code = _normalizar_item_o_whs(item_code)
     whs_code = _normalizar_item_o_whs(whs_code)
     if not item_code:
         raise SapDiApiError("No se puede consultar SAP: falta Codigo SAP del producto.")
     if not whs_code:
         raise SapDiApiError("Debe seleccionar Estanque Origen.")
-    company_db = _sap_hana_company_db_despacho()
+    company_db = _sap_hana_company_db_despacho(empresa_id)
     sql = f'''
         SELECT
             T0."ItemCode",
@@ -2846,7 +2852,7 @@ def consultar_lotes_oibt_despacho(item_code, whs_code):
           AND T0."Status" = 0
         ORDER BY T0."InDate" ASC
     '''
-    rows = _rows(sql, [item_code, whs_code])
+    rows = _rows(sql, [item_code, whs_code], empresa_id=empresa_id)
     return {
         "ok": True,
         "company_db": company_db,

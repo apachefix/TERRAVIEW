@@ -71,30 +71,20 @@ class ReintentoManualDraftSapRecepcionTests(SimpleTestCase):
         )
 
     @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False)
-    def test_flag_false_oculta_contexto_y_rechaza_endpoint(self):
-        with patch.object(views, "es_flujo_recepcion_estanque_sbh") as flujo, patch.object(
-            views, "crear_borrador_sap_recepcion_por_calidad_aprobada"
-        ) as crear:
-            contexto = views.contexto_reintento_manual_draft_sap_recepcion(
-                self.citacion,
-                self.user,
-            )
-            response = views.ajax_operacion_planta_reintentar_draft_sap_recepcion(
-                self._request(),
-                self.citacion.id,
-            )
-
-        self.assertFalse(contexto["visible"])
-        self.assertEqual(response.status_code, 404)
-        flujo.assert_not_called()
-        crear.assert_not_called()
-
-        template = (
-            Path(views.__file__).resolve().parents[1]
-            / "templates" / "home" / "CITACION" / "operacion_planta.html"
-        ).read_text(encoding="utf-8")
-        self.assertIn("{% if sap_recepcion_reintento_manual.visible %}", template)
-        self.assertIn("btn-reintentar-draft-sap-recepcion", template)
+    def test_flag_false_conserva_recuperacion_operativa_autorizada(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for mocker in self._endpoint_patches():
+                stack.enter_context(mocker)
+            stack.enter_context(patch.object(views, 'get_goods_receipt_draft_guide_status', return_value={'sent': False}))
+            stack.enter_context(patch.object(views, '_registrar_log_reintento_manual_draft_sap'))
+            crear = stack.enter_context(patch.object(views, 'crear_borrador_sap_recepcion_por_calidad_aprobada',
+                return_value={'success': True, 'status': {'sent': True, 'docentry': 9910, 'docnum': 8810}}))
+            contexto = views.contexto_reintento_manual_draft_sap_recepcion(self.citacion, self.user)
+            response = views.ajax_operacion_planta_reintentar_draft_sap_recepcion(self._request(), self.citacion.id)
+        self.assertTrue(contexto['visible'])
+        self.assertEqual(response.status_code, 200)
+        crear.assert_called_once_with(self.citacion.id, self.user.id)
 
     @override_settings(SAP_RECEPCION_PREVIEW_ENABLED=True)
     def test_calidad_no_aprobada_rechaza_accion(self):

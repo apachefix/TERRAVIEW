@@ -1,4 +1,6 @@
 """Transferencia SAP exclusiva de RECEPCION PROSESA CONTENEDOR A PISO 2."""
+from apps.integrations.sap_b1.document_destination import citation_destination
+
 
 import json
 import re
@@ -97,7 +99,7 @@ def consultar_ingreso_virtual_prosesa_piso_1(schema, ingreso):
         FROM "{schema}"."OPDN" H
         JOIN "{schema}"."PDN1" L ON L."DocEntry" = H."DocEntry"
         WHERE H."DocEntry" = ? AND L."LineNum" = 0 AND H."CANCELED" = 'N'
-    ''', [ingreso['docentry']])
+    ''', [ingreso['docentry']], empresa_id=2)
     if len(rows) != 1:
         raise ValueError('No se encontro el ingreso SAP real de Piso 1 en OPDN/PDN1.')
     row = rows[0]
@@ -124,7 +126,7 @@ def consultar_articulo_y_bodegas_prosesa(schema, item_code, origen, destino):
         JOIN "{schema}"."OWHS" D ON D."WhsCode" = ?
         LEFT JOIN "{schema}"."OITW" W ON W."ItemCode" = I."ItemCode" AND W."WhsCode" = ?
         WHERE I."ItemCode" = ?
-    ''', [origen, destino, origen, item_code])
+    ''', [origen, destino, origen, item_code], empresa_id=2)
     if len(rows) != 1:
         raise ValueError('ItemCode o bodegas SAP no existen.')
     row = rows[0]
@@ -147,7 +149,7 @@ def consultar_stock_lote_prosesa(schema, item_code, origen, batch_number):
         JOIN "{schema}"."OBTN" B
           ON B."ItemCode" = Q."ItemCode" AND B."SysNumber" = Q."SysNumber"
         WHERE Q."ItemCode" = ? AND Q."WhsCode" = ? AND B."DistNumber" = ?
-    ''', [item_code, origen, batch_number])
+    ''', [item_code, origen, batch_number], empresa_id=2)
     row = rows[0] if rows else {}
     stock = _decimal(row.get('stock') or 0)
     committed = _decimal(row.get('committed') or 0)
@@ -162,7 +164,7 @@ def buscar_transferencia_sap_prosesa_piso_2(schema, citacion_id):
         FROM "{schema}"."OWTR"
         WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
         ORDER BY "DocEntry" DESC
-    ''', [REFERENCIA_ORIGEN, str(citacion_id)])
+    ''', [REFERENCIA_ORIGEN, str(citacion_id)], empresa_id=2)
     return rows[0] if rows else None
 
 
@@ -186,6 +188,7 @@ def estado_local_transferencia_prosesa_piso_2(citacion):
         rechazado = estado
     return {'creada': False, 'bloqueada': False, 'estado': rechazado or 'PENDIENTE'}
 
+@citation_destination
 def build_stock_transfer_prosesa_piso_2(citacion):
     """Builder compartido por preview y envío. Solo lee TerraView y SAP HANA."""
     from .views import es_recepcion_prosesa_piso_2, obtener_peso_real_prosesa_para_sap
@@ -297,7 +300,7 @@ def build_stock_transfer_prosesa_piso_2(citacion):
 
     if schema and ingreso:
         try:
-            source['fecha_sap'] = obtener_fecha_sistema_sap(schema)
+            source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
         except Exception as exc:
             errors.append(f'No fue posible obtener la fecha SAP/HANA: {exc}')
 
@@ -362,6 +365,7 @@ def _actualizar_intento_transferencia(log, audit, estado, *, response=None, erro
     log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
 
 
+@citation_destination
 def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user):
     """Revalida y crea una sola transferencia; una respuesta ambigua bloquea reintentos."""
     from .views import es_recepcion_prosesa_piso_2

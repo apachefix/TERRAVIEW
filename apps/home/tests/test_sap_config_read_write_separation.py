@@ -1,62 +1,38 @@
-import os
-from unittest.mock import patch
-
+"""Lectura y escritura comparten destino; las empresas quedan separadas."""
 from django.test import SimpleTestCase
 
 from apps.home import sap_di_api, sap_di_proforma
+from apps.home.tests.test_sap_empresa_aislamiento import configured, configuration
+from apps.integrations.sap_b1.service_layer_probe import load_config
 
 
 class SapReadWriteConfigurationSeparationTestCase(SimpleTestCase):
-    def _environment(self):
-        return {
-            "SAP_ENVIRONMENT": "QA",
-            "SAP_TERRAMAR_SERVER": "terramar-qa.example.local:30013",
-            "SAP_TERRAMAR_COMPANY_DB": "TESTTERRACHILE",
-            "SAP_TERRAMAR_DB_SERVER_TYPE": "9",
-            "SAP_TERRAMAR_USE_TRUSTED": "False",
-            "SAP_TERRAMAR_USER": "qa_writer",
-            "SAP_TERRAMAR_PASSWORD": "qa_writer_password",
-            "SAP_HANA_SERVER_ADDRESS": "hana-read.example.local",
-            "SAP_HANA_SERVER_PORT": "30015",
-            "SAP_HANA_COMPANY_DB": "SBOTERRACHILE",
-            "SAP_HANA_DB_USERNAME": "read_only_user",
-            "SAP_HANA_DB_PASSWORD": "read_only_password",
-        }
+    def test_terramar_prod_y_sbh_qa_son_independientes_en_di(self):
+        with configured():
+            self.assertEqual(sap_di_proforma.get_sap_di_config(1).environment, 'PROD')
+            self.assertEqual(sap_di_proforma.get_sap_di_config(2).environment, 'QA')
 
-    def test_qa_escritura_terramar_permite_solo_base_qa(self):
-        with patch.dict(os.environ, self._environment(), clear=False):
-            write_config = sap_di_proforma.get_sap_di_config(1)
+    def test_qa_rechaza_base_productiva_para_lectura_y_escritura(self):
+        values = configuration()
+        values['SAP_SBH_COMPANY_DB'] = 'SBO_SBH_USD'
+        with configured(values):
+            with self.assertRaisesRegex(sap_di_proforma.SapDiApiError, 'SBO_TST_SBH_USD'):
+                sap_di_proforma.get_sap_di_config(2)
+            with self.assertRaisesRegex(sap_di_api.SapDiApiError, 'SBO_TST_SBH_USD'):
+                sap_di_api._load_config(2)
 
-        self.assertEqual(write_config.environment, "QA")
-        self.assertEqual(write_config.company_db, "TESTTERRACHILE")
+    def test_hana_y_service_layer_comparten_destino_por_empresa(self):
+        with configured():
+            for empresa in (1, 2):
+                self.assertEqual(sap_di_api._load_config(empresa)['CompanyDB'],
+                                 load_config(empresa, for_write=True).company_db)
 
-    def test_qa_escritura_terramar_rechaza_base_productiva(self):
-        environment = self._environment()
-        environment["SAP_TERRAMAR_COMPANY_DB"] = "SBOTERRACHILE"
-        with patch.dict(os.environ, environment, clear=False):
-            with self.assertRaisesRegex(
-                sap_di_proforma.SapDiApiError, "TESTTERRACHILE"
-            ):
-                sap_di_proforma.get_sap_di_config(1)
-
-    def test_hana_productivo_permanece_independiente_en_qa(self):
-        with patch.dict(os.environ, self._environment(), clear=False):
-            read_config = sap_di_api._load_config()
-            write_config = sap_di_proforma.get_sap_di_config(1)
-
-        self.assertEqual(write_config.environment, "QA")
-        self.assertEqual(write_config.company_db, "TESTTERRACHILE")
-        self.assertEqual(read_config["CompanyDB"], "SBOTERRACHILE")
-
-    def test_cambiar_sap_environment_no_reescribe_company_db_hana(self):
-        environment = self._environment()
-        with patch.dict(os.environ, environment, clear=False):
-            hana_qa = sap_di_api._load_config()["CompanyDB"]
-
-        environment["SAP_ENVIRONMENT"] = "PRODUCTION"
-        environment["SAP_TERRAMAR_COMPANY_DB"] = "SBOTERRACHILE"
-        with patch.dict(os.environ, environment, clear=False):
-            hana_production = sap_di_api._load_config()["CompanyDB"]
-
-        self.assertEqual(hana_qa, "SBOTERRACHILE")
-        self.assertEqual(hana_production, "SBOTERRACHILE")
+    def test_cambiar_ambiente_global_no_altera_destinos_hana(self):
+        values = configuration()
+        with configured(values):
+            before = [sap_di_api._load_config(empresa) for empresa in (1, 2)]
+            values['SAP_ENVIRONMENT'] = 'QA'
+            after = [sap_di_api._load_config(empresa) for empresa in (1, 2)]
+        self.assertEqual(before, after)
+        self.assertEqual(before[0]['CompanyDB'], 'SBOTERRACHILE')
+        self.assertEqual(before[1]['CompanyDB'], 'SBO_TST_SBH_USD')

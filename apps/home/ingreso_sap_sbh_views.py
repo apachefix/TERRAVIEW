@@ -12,7 +12,7 @@ def accion(request, pk, accion):
     empresa = views.Verificar_empresa(request)
     if empresa != 2 or not views._usuario_tiene_acceso_empresa(request.user, 2) or not views.usuario_es_asistente_cd(request.user):
         return JsonResponse({'success': False, 'message': 'Solo Asistente_C_D de SBH puede operar este ingreso.'}, status=403)
-    if accion not in ('preview', 'borrador'):
+    if accion not in ('preview', 'revision', 'borrador'):
         return JsonResponse({'success': False, 'message': 'Acción no disponible.'}, status=404)
     try:
         citacion = CITACION.objects.select_related('SC_NID', 'PL_NID').get(pk=pk, EP_NID_id=2, CI_BHABILITADO=True, CI_BARCHIVADO=False)
@@ -34,7 +34,7 @@ def accion(request, pk, accion):
         if accion == 'borrador':
             resultado = ingreso.generar_borrador(citacion, request.user, request.POST.get('preview_token'))
             return JsonResponse({'success': True, 'preparacion': resultado})
-        if accion != 'preview':
+        if accion not in ('preview', 'revision'):
             raise ValueError('Acción no válida.')
         resultado = ingreso.preparar(citacion, accion)
         return JsonResponse({'success': True, 'preparacion': resultado})

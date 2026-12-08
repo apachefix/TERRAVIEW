@@ -13,9 +13,9 @@
             <p class="text-muted">Calidad solo se aprueba cuando SAP confirma la solicitud. Un resultado incierto requiere conciliación por TI.</p>
             {% if transferencia_sbh_preview_enabled %}
                 <button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'solicitud' 'preview' %}">Previsualizar solicitud SAP</button>
-                {% if transferencia_sbh_solicitud.estado == 'RECHAZADO' and not transferencia_sbh_solicitud.blocked and not transferencia_sbh_solicitud.docentry %}
+            {% endif %}
+            {% if transferencia_sbh_solicitud.estado == 'RECHAZADO' and not transferencia_sbh_solicitud.blocked and not transferencia_sbh_solicitud.docentry %}
                     <button type="button" class="btn btn-outline-primary btn-sm transferencia-sbh-accion" data-enviar="1" data-reenvio="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'solicitud' 'reenviar' %}">Reenviar solicitud a SAP</button>
-                {% endif %}
             {% endif %}
         {% endif %}
         <div class="alert alert-info mt-3 d-none transferencia-sbh-mensaje" role="status" id="transferencia-sbh-mensaje"></div>

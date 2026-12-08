@@ -55,7 +55,7 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
     def sap_read_mocks(self, *, stock=24, duplicate=None):
         stack = ExitStack()
         module = 'apps.home.sap_transferencia_prosesa.'
-        stack.enter_context(patch(module + '_schema_sap', return_value='SAP_TEST'))
+        stack.enter_context(patch(module + '_schema_sap', return_value='SBO_TST_SBH_USD'))
         stack.enter_context(patch(module + 'consultar_ingreso_virtual_prosesa_piso_1',
             return_value={'docentry': 20347, 'docnum': 13183, 'quantity': Decimal('24')}))
         stack.enter_context(patch(module + 'consultar_articulo_y_bodegas_prosesa',
@@ -117,7 +117,7 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
 
     def test_sender_usa_mismo_payload_guarda_docentry_y_no_duplica(self):
         with self.sap_read_mocks(), patch('apps.home.sap_transferencia_prosesa.load_config',
-            return_value=SimpleNamespace(company_db='SAP_TEST')) as config, patch(
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')) as config, patch(
             'apps.home.sap_transferencia_prosesa.SapServiceLayerClient') as client_type:
             client = client_type.return_value
             client.post_stock_transfer.return_value = {
@@ -143,7 +143,7 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
 
     def test_respuesta_incierta_bloquea_reintento(self):
         with self.sap_read_mocks(), patch('apps.home.sap_transferencia_prosesa.load_config',
-            return_value=SimpleNamespace(company_db='SAP_TEST')), patch(
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
             'apps.home.sap_transferencia_prosesa.SapServiceLayerClient') as client_type:
             client = client_type.return_value
             client.post_stock_transfer.side_effect = TimeoutError('timeout')
@@ -217,7 +217,7 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
             'apps.home.sap_transferencia_prosesa.consultar_stock_lote_prosesa',
             side_effect=[stock_ok, stock_bajo],
         ), patch('apps.home.sap_transferencia_prosesa.load_config',
-            return_value=SimpleNamespace(company_db='SAP_TEST')), patch(
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
             'apps.home.sap_transferencia_prosesa.SapServiceLayerClient') as client:
             result = send_stock_transfer_prosesa_piso_2_to_sap(self.retiro, self.usuario)
         self.assertFalse(result['success'])

@@ -3,6 +3,9 @@
 Solicitud y traslado comparten builder y sender. Se reutilizan las validaciones
 HANA de New Jersey/PROSESA sin modificar su contrato ni sus envíos.
 """
+from apps.integrations.sap_b1.sap_config import sap_destination
+from apps.integrations.sap_b1.document_destination import citation_destination
+
 import json
 import logging
 import re
@@ -100,7 +103,7 @@ def _mensaje_solicitud(status):
         return MENSAJE_INCIERTO
     if status['estado'] == 'RECHAZADO':
         detalle = status.get('error_sap') or 'Sin detalle funcional disponible.'
-        if preview_habilitado() and not status.get('docentry'):
+        if not status.get('docentry'):
             return ('La solicitud SAP fue rechazada. Detalle: ' + detalle
                     + ' Puede corregir la causa y reenviar la solicitud en modo QA.')
         return ('No fue posible aprobar Calidad. SAP rechazó la creación de la Solicitud de Traslado. '
@@ -138,7 +141,7 @@ def consultar_guia(folio):
         JOIN "{schema}"."OITM" I ON I."ItemCode" = L."ItemCode"
         WHERE H."FolioNum" = ? AND H."CANCELED" = 'N'
         ORDER BY H."DocEntry", L."LineNum"
-    ''', [int(folio)])
+    ''', [int(folio)], empresa_id=2)
     if not rows:
         raise ValueError('No se encontró una guía SAP vigente con ese número.')
     if len({r['doc_entry'] for r in rows}) != 1:
@@ -157,7 +160,7 @@ def consultar_guia(folio):
           AND B."WhsCode" = L."FromWhsCod" AND B."Direction" = 1
         GROUP BY B."BaseLinNum", B."ItemCode", B."BatchNum"
         ORDER BY B."BaseLinNum", B."BatchNum"
-    ''', [head['doc_entry']])
+    ''', [head['doc_entry']], empresa_id=2)
     lines, warnings = [], []
     for row in rows:
         quantity = flujo.numero(row['quantity'])
@@ -291,7 +294,7 @@ def buscar_existente(schema, citacion, tipo):
     table = DOCUMENTOS[tipo][2]
     rows = _rows(f'''SELECT "DocEntry" AS "DocEntry", "DocNum" AS "DocNum"
         FROM "{schema}"."{table}" WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
-        ORDER BY "DocEntry" DESC''', ['TERRAVIEW', str(citacion.pk)])
+        ORDER BY "DocEntry" DESC''', ['TERRAVIEW', str(citacion.pk)], empresa_id=2)
     if len(rows) > 1:
         raise ValueError('Existen documentos SAP duplicados; requiere conciliación por TI.')
     return rows[0] if rows else None
@@ -311,7 +314,7 @@ def consultar_lineas_solicitud_base(schema, docentry):
         JOIN "{schema}"."WTQ1" L ON L."DocEntry" = H."DocEntry"
         WHERE H."DocEntry" = ? AND H."CANCELED" = 'N'
         ORDER BY L."LineNum"
-    ''', [int(docentry)])
+    ''', [int(docentry)], empresa_id=2)
 
 
 def resolver_lineas_base_solicitud(lineas_guia, lineas_confirmadas, lineas_sap, docentry):
@@ -348,6 +351,7 @@ def resolver_lineas_base_solicitud(lineas_guia, lineas_confirmadas, lineas_sap, 
     return resueltas
 
 
+@citation_destination
 def build_documento(citacion, tipo):
     """Construye sin escrituras; la solicitud se puede revisar antes de Calidad."""
     endpoint, _, _ = DOCUMENTOS[tipo]
@@ -459,12 +463,12 @@ def build_documento(citacion, tipo):
                 key = (line['item_code'], None)
                 consumos[key] = consumos.get(key, Decimal(0)) + quantity
                 stock = _rows(f'''SELECT "OnHand" AS "stock", "IsCommited" AS "committed"
-                    FROM "{schema}"."OITW" WHERE "ItemCode" = ? AND "WhsCode" = ?''', [line['item_code'], virtual])
+                    FROM "{schema}"."OITW" WHERE "ItemCode" = ? AND "WhsCode" = ?''', [line['item_code'], virtual], empresa_id=2)
                 if not stock or Decimal(str(stock[0]['stock'] or 0)) - Decimal(str(stock[0]['committed'] or 0)) < consumos[key]:
                     raise ValueError('Stock disponible del artículo insuficiente en bodega virtual.')
             lines.append(built)
         solicitud = solicitud_base.get('docentry')
-        result['payload'] = {'DocDate': obtener_fecha_sistema_sap(schema),
+        result['payload'] = {'DocDate': obtener_fecha_sistema_sap(schema, empresa_id=2),
                              'FromWarehouse': virtual, 'ToWarehouse': destino,
                              'Reference1': 'TERRAVIEW', 'Reference2': str(citacion.pk),
                              'Comments': f'Transferencia SBH #{citacion.pk}; Guía {snapshot["folio"]}; OWTR {snapshot["doc_entry"]}; Solicitud {solicitud or "pendiente"}'[:254],
@@ -480,6 +484,7 @@ def build_documento(citacion, tipo):
     return result
 
 
+@citation_destination
 def enviar_documento(citacion, usuario, tipo, *, origen_envio=None):
     """Reserva durable antes del POST. ENVIANDO/INCIERTO exigen conciliación."""
     if tipo == 'solicitud':
@@ -512,10 +517,10 @@ def enviar_documento(citacion, usuario, tipo, *, origen_envio=None):
                 return {'success': False, 'message': preview['errors'][0], 'preview': preview}
             if not _calidad_aprobada(citacion) or citacion.detalle_operacional.CDO_CESTANQUE_DESTINO != preview['payload']['ToWarehouse']:
                 raise ValueError('Calidad o TK cambió; vuelva a previsualizar.')
-            audit = {'estado': 'ENVIANDO', 'endpoint': endpoint, 'payload': preview['payload'],
+            audit = {'destino_sap': sap_destination(citacion.EP_NID_id), 'estado': 'ENVIANDO', 'endpoint': endpoint, 'payload': preview['payload'],
                      'source': preview['source_data'], 'response': {}, 'usuario': usuario.pk,
                      'fecha_intento': timezone.now().isoformat(), 'empresa': 2,
-                     'origen_envio': 'QA_MANUAL',
+                     'origen_envio': 'MANUAL',
                      **{key: preview['source_data'].get(key) for key in (
                          'peso_real_kg', 'peso_utilizado_sap_kg', 'cantidad_solicitada_mt',
                          'cantidad_transferida_mt', 'peso_qa_modificado', 'usuario_modificacion',
@@ -584,8 +589,6 @@ def _validar_intento_solicitud(citacion, usuario, origen):
         raise PermissionError('Perfil o empresa no autorizados.')
     actual = estado(citacion, 'solicitud')
     if origen == 'REINTENTO_MANUAL':
-        if not preview_habilitado():
-            raise PermissionError(MENSAJE_QA_DESHABILITADO)
         if actual['estado'] != 'RECHAZADO' or actual['blocked'] or actual['docentry']:
             raise ValueError(MENSAJE_INCIERTO if actual['blocked'] else 'Solo puede reenviar una solicitud SAP RECHAZADA sin DocEntry.')
     elif origen == 'AUTO_CALIDAD':
@@ -604,6 +607,7 @@ def _validar_intento_solicitud(citacion, usuario, origen):
     return actual
 
 
+@citation_destination
 def enviar_solicitud(citacion, usuario, origen):
     """Saga V2: reserva durable → SAP sin transacción PG → resultado durable.
 
@@ -631,7 +635,7 @@ def enviar_solicitud(citacion, usuario, origen):
             if (locked.detalle_operacional.CDO_CESTANQUE_DESTINO != preview['payload']['ToWarehouse']
                     or flujo.guia_citacion(locked) != snapshot):
                 raise ValueError('Los datos de la recepción cambiaron; vuelva a previsualizar.')
-            audit = {'estado': 'ENVIANDO', 'endpoint': DOCUMENTOS['solicitud'][0],
+            audit = {'destino_sap': sap_destination(citacion.EP_NID_id), 'estado': 'ENVIANDO', 'endpoint': DOCUMENTOS['solicitud'][0],
                      'payload': preview['payload'], 'source': preview['source_data'],
                      'response': {}, 'error': '', 'error_sap': '', 'status_code': None,
                      'usuario': usuario.pk, 'fecha_intento': timezone.now().isoformat(),

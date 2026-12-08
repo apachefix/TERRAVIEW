@@ -253,11 +253,12 @@ def run_purchase_order_probe(
     doc_entry: Optional[int] = None,
     doc_num: Optional[int] = None,
     latest: Optional[int] = None,
+    *, empresa_id=None,
 ) -> bool:
     configure_logging()
     client: Optional[SapServiceLayerClient] = None
     try:
-        config = load_config()
+        config = load_config(empresa_id)
         client = SapServiceLayerClient(config)
         client.login()
         if latest is not None:
@@ -292,6 +293,7 @@ def run_purchase_order_probe(
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Consulta una Orden de Compra SAP por DocEntry o DocNum via Service Layer.")
+    parser.add_argument("--empresa", type=int, choices=[1, 2], required=True)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--doc-entry", type=positive_int, help="DocEntry SAP de OPOR/PurchaseOrders.")
     group.add_argument("--doc-num", type=positive_int, help="DocNum SAP visible del pedido.")
@@ -301,7 +303,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
-    return 0 if run_purchase_order_probe(doc_entry=args.doc_entry, doc_num=args.doc_num, latest=args.latest) else 1
+    return 0 if run_purchase_order_probe(doc_entry=args.doc_entry, doc_num=args.doc_num, latest=args.latest, empresa_id=args.empresa) else 1
 
 
 if __name__ == "__main__":
