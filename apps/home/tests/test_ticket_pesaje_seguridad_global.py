@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
@@ -33,6 +33,7 @@ class SeleccionTicketPesajeGlobalTests(SimpleTestCase):
 
         inicial = servicio.seleccionar_candidato(
             [sal_anterior], 'SAL', timestamp_entrada=entrada,
+            ahora=datetime(2026, 11, 18, 16),
         )
         self.assertIsNone(inicial.candidato)
         self.assertEqual(inicial.descartes[0].motivo, 'ANTERIOR_AL_ENT')
@@ -41,23 +42,26 @@ class SeleccionTicketPesajeGlobalTests(SimpleTestCase):
         reintento = servicio.seleccionar_candidato(
             sorted([sal_anterior, sal_nuevo], key=lambda item: item.timestamp, reverse=True),
             'SAL', timestamp_entrada=entrada,
+            ahora=datetime(2026, 11, 18, 16),
         )
         self.assertEqual(reintento.candidato.nombre, sal_nuevo.nombre)
 
-    def test_siempre_evalua_mas_reciente_y_limita_sal_a_ocho_horas(self):
+    def test_siempre_evalua_mas_reciente_sin_limitar_permanencia(self):
         entrada = datetime(2026, 11, 18, 7, 0)
         dentro = candidato('COM_SAL_BRDL97_26_11_18_14_59.pdf')
         fuera = candidato('COM_SAL_BRDL97_26_11_18_15_01.pdf')
         resultado = servicio.seleccionar_candidato(
             [fuera, dentro], 'SAL', timestamp_entrada=entrada,
+            ahora=datetime(2026, 11, 18, 16),
         )
-        self.assertEqual(resultado.descartes[0].motivo, 'FUERA_VENTANA_8H')
-        self.assertEqual(resultado.candidato, dentro)
+        self.assertEqual(resultado.descartes, ())
+        self.assertEqual(resultado.candidato, fuera)
 
     def test_ticket_ya_usado_en_otra_citacion_se_descarta(self):
         actual = candidato('COM_ENT_GPPZ45_26_11_17_13_10.pdf')
         resultado = servicio.seleccionar_candidato(
-            [actual], 'ENT', referencia_entrada=datetime(2026, 11, 17, 13, 15),
+            [actual], 'ENT', referencia_entrada=datetime(2026, 11, 17, 13),
+            ahora=datetime(2026, 11, 17, 14),
             buscar_uso=lambda item: 39009,
         )
         self.assertIsNone(resultado.candidato)
@@ -68,14 +72,14 @@ class SeleccionTicketPesajeGlobalTests(SimpleTestCase):
         anterior = candidato('COM_ENT_BRDL97_26_11_18_07_58.pdf')
         resultado = servicio.seleccionar_candidato(
             [anterior], 'ENT', referencia_entrada=datetime(2026, 11, 18, 16, 0),
+            ahora=datetime(2026, 11, 18, 16),
         )
         self.assertIsNone(resultado.candidato)
         self.assertEqual(resultado.descartes[0].motivo, 'FUERA_VENTANA_8H')
 
     def test_descubrimiento_fisico_reordena_al_agregar_ticket_del_watcher(self):
         with TemporaryDirectory() as base, patch.object(
-            servicio, 'timestamp_real_ticket',
-            side_effect=lambda ruta, tipo, timestamp: (timestamp, 'NOMBRE_ARCHIVO'),
+            servicio, '_datos_pdf', return_value=([], '', ''),
         ):
             carpeta = Path(base)
             viejo = carpeta / 'COM_SAL_BRDL97_26_11_18_08_54.pdf'
@@ -108,6 +112,9 @@ class CoberturaFlujosTicketPesajeTests(SimpleTestCase):
             ('DESPACHO', 'DESPACHO_TERRAMAR'),
             ('DESPACHO', 'DESPACHO_TERRAMAR_BODEGA_EXTERNA'),
             ('RECEPCION', 'RECEPCION_ESTANQUE_SBH'),
+            ('DESPACHO', 'EST_SBH_CLIENTE'),
+            ('DESPACHO', 'DESPACHO_SERVICIO'),
+            ('TRANSFERENCIA', 'TRANSFERENCIA_SBH'),
         )
         for tipo, secuencia in flujos:
             with self.subTest(tipo=tipo, secuencia=secuencia), patch.object(
@@ -246,3 +253,85 @@ class ConfirmacionTicketPesajeEndpointTests(SimpleTestCase):
         metadata = json.loads(guardar.call_args.kwargs['defaults']['DO_CVALOR'])
         self.assertTrue(metadata['confirmado_por_operador'])
         self.assertEqual(metadata['archivo_origen'], self.candidato.nombre)
+
+
+class EliminarYRecuperarSalTests(SimpleTestCase):
+    nombre = 'COM_SAL_DDSC91_26_12_03_18_24_conflicto_0f53a51262a7.pdf'
+
+    def test_eliminar_desvincula_solo_sal_y_conserva_archivos_y_ent(self):
+        citacion = SimpleNamespace(id=39631, EP_NID=object(), EP_NID_id=1)
+        request = RequestFactory().post('/ticket-pesaje/reemplazar-salida/', {
+            'citacion_id': '39631', 'dato_id': '88', 'accion': 'eliminar',
+        })
+        request.user = SimpleNamespace(id=7, username='romana')
+        actual = SimpleNamespace(id=88, delete=Mock())
+        datos = MagicMock()
+        datos.order_by.return_value.first.return_value = actual
+        datos.order_by.return_value.__iter__.return_value = iter([actual])
+        with patch.object(views, '_validar_operacion_planta_ticket_request',
+                          return_value=(citacion, 'SAL', None)), \
+             patch.object(views, 'citacion_habilitada_operacion', return_value=True), \
+             patch.object(views.OPERACION_PLANTA_LOG.objects, 'filter') as pasos, \
+             patch.object(views.DATO_OPERACION.objects, 'select_for_update') as registros, \
+             patch.object(views, '_leer_metadata_ticket_dato', return_value={
+                 'nombre_archivo_pdf': self.nombre,
+                 'fecha_emision': '2026-12-04T08:49:03',
+             }), \
+             patch.object(views.SYSLOGGER.objects, 'create') as log, \
+             patch.object(views.transaction, 'atomic', side_effect=lambda: nullcontext()), \
+             patch.object(views.os, 'remove') as borrar_archivo:
+            pasos.return_value.exists.return_value = False
+            registros.return_value.filter.return_value = datos
+            response = views.ajax_operacion_planta_reemplazar_ticket_salida(request)
+        self.assertEqual(response.status_code, 200, response.content)
+        actual.delete.assert_called_once()
+        datos.delete.assert_not_called()
+        borrar_archivo.assert_not_called()
+        self.assertEqual(registros.return_value.filter.call_args.kwargs['CAMP_NID__CA_CCODIGO'],
+                         'OP_TICKET_PESAJE_SAL')
+        self.assertEqual(log.call_args.kwargs['LOG_COPERACION'], 'ELIMINA_TICKET_SAL')
+        self.assertEqual(log.call_args.kwargs['LOG_CADD2'], self.nombre)
+
+    def test_log_de_eliminacion_no_excluye_sal_en_busqueda_posterior(self):
+        citacion = SimpleNamespace(id=39631, EP_NID_id=1)
+        def filtrar(**kwargs):
+            consulta = MagicMock()
+            nombres = [self.nombre] if 'ELIMINA_TICKET_SAL' in kwargs['LOG_COPERACION__in'] else []
+            consulta.exclude.return_value.exclude.return_value.values_list.return_value = nombres
+            return consulta
+        with patch.object(views.SYSLOGGER.objects, 'filter', side_effect=filtrar) as consultar:
+            excluidos = views._nombres_ticket_reemplazados(citacion, 'SAL')
+        self.assertNotIn(self.nombre, excluidos)
+        self.assertEqual(excluidos, [])
+        self.assertIn('REEMPLAZA_TICKET_SAL',
+                      consultar.call_args.kwargs['LOG_COPERACION__in'])
+
+    def test_busqueda_tras_eliminar_recupera_el_mismo_sal_reemitido(self):
+        citacion = SimpleNamespace(id=39631, EP_NID_id=1)
+        entrada = {'tipo_ticket': 'ENT', 'paso_operacion': 'Pesaje Entrada',
+                   'citacion_id': 39631, 'patente': 'DDSC91', 'folio': '355045',
+                   'fecha_hora_ticket': '2026-12-03T16:36:00'}
+        def filtrar(**kwargs):
+            consulta = MagicMock()
+            nombres = [self.nombre] if 'ELIMINA_TICKET_SAL' in kwargs['LOG_COPERACION__in'] else []
+            consulta.exclude.return_value.exclude.return_value.values_list.return_value = nombres
+            return consulta
+        with TemporaryDirectory() as carpeta:
+            (Path(carpeta) / self.nombre).write_bytes(b'%PDF-1.4')
+            with patch.object(views.SYSLOGGER.objects, 'filter', side_effect=filtrar), \
+                 patch.object(views, 'TICKET_PESAJE_SHARED_PATH', carpeta), \
+                 patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', str(Path(carpeta) / 'local')), \
+                 patch.object(views, '_metadata_ticket_entrada_asociada', return_value=entrada), \
+                 patch.object(views, '_citacion_que_ya_usa_ticket', return_value=None), \
+                 patch.object(views.timezone, 'now', return_value=datetime(2026, 12, 4, 11, 40)), \
+                 patch.object(servicio, '_datos_pdf', return_value=(
+                     [datetime(2026, 12, 3, 16, 36), datetime(2026, 12, 3, 18, 24)],
+                     '355045', 'DDSC91', datetime(2026, 12, 4, 8, 49, 3),
+                 )):
+                excluidos = views._nombres_ticket_reemplazados(citacion, 'SAL')
+                resultado = views._seleccionar_ticket_operacional(
+                    citacion, 'SAL', 'DDSC91', excluir_nombres=excluidos,
+                )
+        self.assertEqual(resultado.candidato.nombre, self.nombre)
+        self.assertEqual(resultado.candidato.fecha_emision,
+                         datetime(2026, 12, 4, 8, 49, 3))

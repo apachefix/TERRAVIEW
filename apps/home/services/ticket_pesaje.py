@@ -6,11 +6,12 @@ congelarlo en la citación.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 import logging
 import os
 import re
 
+from django.utils import timezone
 from pypdf import PdfReader
 
 
@@ -41,6 +42,12 @@ PATRON_PESADA = re.compile(
     r'\s+[0-9]+(?:[.,][0-9]+)*'
 )
 
+# Pie del comprobante: fecha de impresión/emisión, separada de las filas de
+# pesaje. La romana puede partir los segundos en una línea aparte.
+PATRON_EMISION = re.compile(
+    r'(?m)^\s*(\d{2})-(\d{2})-(\d{4})\s+(\d{1,2}):(\d{2})\s*:\s*(\d{2})\s*$'
+)
+
 
 @dataclass(frozen=True)
 class TicketCandidato:
@@ -52,6 +59,9 @@ class TicketCandidato:
     timestamp_nombre: datetime
     timestamp_origen: str
     mtime: float
+    folio: str = ''
+    patente_pdf: str = ''
+    fecha_emision: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -89,7 +99,7 @@ def timestamp_desde_nombre(nombre):
 
         anio = int(match.group('anio'))
 
-        if anio < 100:
+        if len(match.group('anio')) == 2:
             anio += 2000
 
         return datetime(
@@ -105,17 +115,51 @@ def timestamp_desde_nombre(nombre):
         return None
 
 
-def _timestamps_pdf(ruta):
+def extraer_folio(lineas):
+    texto_completo = '\n'.join(lineas)
+    match = re.search(r'Folio\s*Nro\.?\s*:?\s*(\d{3,})', texto_completo, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    for indice, linea in enumerate(lineas):
+        if re.search(r'Folio\s+Nro', linea, re.IGNORECASE):
+            for candidata in lineas[indice + 1:indice + 10]:
+                if re.fullmatch(r'\d{3,}', candidata.strip()):
+                    return candidata.strip()
+    return ''
+
+
+def extraer_patente(lineas):
+    patron = r'(?:[A-Z]{2,4}[- ]?\d{2,4}|[A-Z]{2}\d{3}[A-Z]{2})'
+    for indice, linea in enumerate(lineas):
+        match = re.search(
+            rf'Patente(?:\s+Cami[oó]n)?\s*:?\s+({patron})\b',
+            linea, re.IGNORECASE,
+        )
+        if match:
+            return normalizar_patente(match.group(1))
+        # El formato de romana imprime las etiquetas antes de sus valores.
+        if re.fullmatch(r'Patente\s+Cami[oó]n\s*:?', linea, re.IGNORECASE):
+            return next((
+                normalizar_patente(valor)
+                for valor in lineas[indice + 1:indice + 10]
+                if re.fullmatch(patron, valor, re.IGNORECASE)
+            ), '')
+    return ''
+
+
+def _datos_pdf(ruta):
     encontrados = []
+    textos = []
+    fecha_invalida = False
 
     try:
         with open(ruta, 'rb') as archivo:
             reader = PdfReader(archivo)
 
             for pagina in reader.pages:
-                for match in PATRON_PESADA.finditer(
-                    pagina.extract_text() or ''
-                ):
+                texto = pagina.extract_text() or ''
+                textos.append(texto)
+                for match in PATRON_PESADA.finditer(texto):
                     dia, mes, anio, hora, minuto, segundo = match.groups()
 
                     if (dia, mes, anio) == ('01', '01', '1900'):
@@ -133,6 +177,7 @@ def _timestamps_pdf(ruta):
                             )
                         )
                     except ValueError:
+                        fecha_invalida = True
                         continue
 
     except Exception as exc:
@@ -145,7 +190,21 @@ def _timestamps_pdf(ruta):
             exc,
         )
 
-    return encontrados
+    lineas = [linea.strip() for linea in '\n'.join(textos).splitlines() if linea.strip()]
+    # Una fecha explícita inválida no puede sustituirse por la del nombre.
+    fecha_emision = None
+    for match in PATRON_EMISION.finditer('\n'.join(textos)):
+        dia, mes, anio, hora, minuto, segundo = match.groups()
+        try:
+            fecha_emision = datetime(int(anio), int(mes), int(dia),
+                                     int(hora), int(minuto), int(segundo))
+        except ValueError:
+            fecha_emision = None
+    return ([None] if fecha_invalida else encontrados), extraer_folio(lineas), extraer_patente(lineas), fecha_emision
+
+
+def _timestamps_pdf(ruta):
+    return _datos_pdf(ruta)[0]
 
 
 def timestamp_real_ticket(ruta, tipo, timestamp_nombre=None):
@@ -237,11 +296,11 @@ def descubrir_candidatos(
                 # El parser del candidato seleccionado verifica su lectura.
                 pass
 
-            timestamp, origen = timestamp_real_ticket(
-                ruta,
-                tipo,
-                timestamp_nombre,
-            )
+            datos_pdf = _datos_pdf(ruta)
+            timestamps, folio, patente_pdf = datos_pdf[:3]
+            fecha_emision = datos_pdf[3] if len(datos_pdf) > 3 else None
+            timestamp = (timestamps[0] if tipo == 'ENT' else timestamps[-1]) if timestamps else timestamp_nombre
+            origen = 'PDF' if timestamps else 'NOMBRE_ARCHIVO'
 
             if not timestamp:
                 continue
@@ -255,18 +314,114 @@ def descubrir_candidatos(
                 timestamp_nombre=timestamp_nombre,
                 timestamp_origen=origen,
                 mtime=mtime,
+                folio=folio,
+                patente_pdf=patente_pdf,
+                fecha_emision=fecha_emision,
             )
 
-    return sorted(
-        por_nombre.values(),
-        key=lambda item: (
-            item.timestamp,
-            item.timestamp_nombre,
-            '_conflicto_' not in item.nombre.casefold(),
-            item.mtime,
-            item.nombre,
-        ),
-        reverse=True,
+    return sorted(por_nombre.values(), key=_orden_candidato, reverse=True)
+
+
+def instante_ticket(fecha):
+    """Compara instantes UTC; nombres/PDF sin offset usan la zona de planta.
+
+    Una hora local ambigua o inexistente durante un cambio DST no identifica
+    un instante real: se rechaza, salvo que venga con un offset explícito.
+    """
+    if not isinstance(fecha, datetime):
+        return None
+    if timezone.is_naive(fecha):
+        zona = timezone.get_default_timezone()
+        if fecha.replace(tzinfo=zona, fold=0).utcoffset() != fecha.replace(tzinfo=zona, fold=1).utcoffset():
+            return None
+        fecha = fecha.replace(tzinfo=zona)
+    try:
+        instante = fecha.astimezone(datetime_timezone.utc)
+        if instante.astimezone(fecha.tzinfo).replace(tzinfo=None) != fecha.replace(tzinfo=None):
+            return None
+        return instante
+    except (ValueError, OverflowError):
+        return None
+
+
+def _orden_candidato(item):
+    minimo = datetime.min.replace(tzinfo=datetime_timezone.utc)
+    return (
+        instante_ticket(item.timestamp) or minimo,
+        instante_ticket(item.fecha_emision) or minimo,
+        instante_ticket(item.timestamp_nombre) or minimo,
+        item.mtime,
+        '_conflicto_' not in item.nombre.casefold(),
+        item.nombre,
+    )
+
+
+def motivo_invalidez(
+    candidato, tipo, ahora, referencia_entrada=None, timestamp_entrada=None,
+    patente=None, folio_entrada=None, ventana=VENTANA_OPERACIONAL,
+):
+    """Reglas únicas para descubrir, confirmar y finalizar ENT/SAL."""
+    tipo = str(tipo or '').strip().upper()
+    if tipo not in {'ENT', 'SAL'} or candidato.tipo != tipo:
+        return 'TIPO_INVALIDO'
+    if patente is not None and normalizar_patente(candidato.patente) != normalizar_patente(patente):
+        return 'PATENTE_NO_COINCIDE'
+    if candidato.patente_pdf and normalizar_patente(candidato.patente_pdf) != normalizar_patente(candidato.patente):
+        return 'PATENTE_NO_COINCIDE'
+    fecha = instante_ticket(candidato.timestamp)
+    actual = instante_ticket(ahora)
+    if fecha is None or actual is None:
+        return 'FECHA_INVALIDA'
+    if fecha > actual:
+        return 'FECHA_FUTURA'
+    if tipo == 'SAL':
+        entrada = instante_ticket(timestamp_entrada)
+        if entrada is None:
+            return 'SIN_TICKET_ENTRADA'
+        if fecha <= entrada:
+            return 'ANTERIOR_AL_ENT'
+        if folio_entrada is not None:
+            if not str(folio_entrada).strip() or not str(candidato.folio).strip():
+                return 'SIN_FOLIO_CICLO'
+            if str(candidato.folio).strip() != str(folio_entrada).strip():
+                return 'FOLIO_NO_COINCIDE'
+    if actual - fecha > ventana and not _reemision_sal_del_ciclo(
+        candidato, tipo, actual, fecha, entrada if tipo == 'SAL' else None,
+        folio_entrada, ventana,
+    ):
+        return 'FUERA_VENTANA_8H'
+    if tipo == 'ENT':
+        referencia = instante_ticket(referencia_entrada)
+        if referencia is None:
+            return 'SIN_REFERENCIA_OPERACIONAL'
+        if fecha < referencia.replace(second=0, microsecond=0):
+            return 'ANTERIOR_A_OPERACION'
+        # Conserva la asociación temporal al ingreso de la operación actual.
+        if abs(fecha - referencia) > ventana:
+            return 'FUERA_REFERENCIA_OPERACIONAL'
+    return ''
+
+
+def _reemision_sal_del_ciclo(candidato, tipo, actual, pesaje, entrada, folio_entrada, ventana):
+    """Admite una reimpresión reciente sin convertir su emisión en pesaje.
+
+    La identificación del ciclo exige ENT asociado, folio y patente leídos del
+    PDF, además de un nombre contractual que conserve la hora del pesaje.
+    """
+    emision = instante_ticket(candidato.fecha_emision)
+    nombre = instante_ticket(candidato.timestamp_nombre)
+    return bool(
+        tipo == 'SAL'
+        and '_conflicto_' in candidato.nombre.casefold()
+        and candidato.timestamp_origen == 'PDF'
+        and candidato.folio and folio_entrada
+        and str(candidato.folio).strip() == str(folio_entrada).strip()
+        and candidato.patente_pdf
+        and normalizar_patente(candidato.patente_pdf) == normalizar_patente(candidato.patente)
+        and entrada and entrada < pesaje
+        and nombre and abs(nombre - pesaje) < timedelta(minutes=1)
+        and emision and pesaje <= emision <= actual
+        and actual - emision <= ventana
     )
 
 
@@ -277,38 +432,24 @@ def seleccionar_candidato(
     timestamp_entrada=None,
     buscar_uso=None,
     ventana=VENTANA_OPERACIONAL,
+    ahora=None,
+    patente=None,
+    folio_entrada=None,
 ):
     """Aplica las reglas comunes ENT/SAL sin depender del flujo operacional."""
 
     tipo = str(tipo or '').strip().upper()
     descartes = []
 
+    candidatos = sorted(candidatos, key=_orden_candidato, reverse=True)
     ultimo = candidatos[0] if candidatos else None
+    ahora = ahora if ahora is not None else timezone.now()
 
     for candidato in candidatos:
-        motivo = ''
-
-        if tipo == 'ENT':
-            if not referencia_entrada:
-                motivo = 'SIN_REFERENCIA_OPERACIONAL'
-
-            elif abs(
-                candidato.timestamp - referencia_entrada
-            ) > ventana:
-                motivo = 'FUERA_VENTANA_8H'
-
-        elif tipo == 'SAL':
-            if not timestamp_entrada:
-                motivo = 'SIN_TICKET_ENTRADA'
-
-            elif candidato.timestamp <= timestamp_entrada:
-                motivo = 'ANTERIOR_AL_ENT'
-
-            elif candidato.timestamp - timestamp_entrada > ventana:
-                motivo = 'FUERA_VENTANA_8H'
-
-        else:
-            motivo = 'TIPO_INVALIDO'
+        motivo = motivo_invalidez(
+            candidato, tipo, ahora, referencia_entrada, timestamp_entrada,
+            patente, folio_entrada, ventana,
+        )
 
         citacion_asociada = None
 
@@ -342,8 +483,12 @@ def seleccionar_candidato(
 
 
 def antiguedad(timestamp, ahora):
+    fecha = instante_ticket(timestamp)
+    actual = instante_ticket(ahora)
+    if fecha is None or actual is None:
+        return timedelta(0)
     return max(
-        ahora - timestamp,
+        actual - fecha,
         timedelta(0),
     )
 
