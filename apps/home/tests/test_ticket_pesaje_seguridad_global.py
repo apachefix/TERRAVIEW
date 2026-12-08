@@ -97,11 +97,25 @@ class SeleccionTicketPesajeGlobalTests(SimpleTestCase):
 
     def test_historicos_omite_solo_restricciones_temporales(self):
         viejo = candidato('COM_SAL_BRDL97_26_11_18_08_54.pdf')
-        entrada = datetime(2026, 11, 18, 13, 46)
-        normal = servicio.seleccionar_candidato([viejo], 'SAL', timestamp_entrada=entrada)
-        self.assertEqual(normal.descartes[0].motivo, 'ANTERIOR_AL_ENT')
-        qa = servicio.seleccionar_candidato([viejo], 'SAL', permitir_historicos=True)
-        self.assertEqual(qa.candidato, viejo)
+        ahora = datetime(2026, 12, 3, 12)
+        for entrada, esperado in (
+            (None, 'SIN_TICKET_ENTRADA'),
+            (datetime(2026, 11, 18, 13, 46), 'ANTERIOR_AL_ENT'),
+        ):
+            resultado = servicio.seleccionar_candidato(
+                [viejo], 'SAL', timestamp_entrada=entrada,
+                permitir_historicos=True, ahora=ahora,
+            )
+            self.assertEqual(resultado.descartes[0].motivo, esperado)
+        entrada = datetime(2026, 11, 18, 7, 54)
+        normal = servicio.seleccionar_candidato(
+            [viejo], 'SAL', timestamp_entrada=entrada, ahora=ahora,
+        )
+        self.assertEqual(normal.descartes[0].motivo, 'FUERA_VENTANA_8H')
+        historico = servicio.seleccionar_candidato(
+            [viejo], 'SAL', timestamp_entrada=entrada, permitir_historicos=True, ahora=ahora,
+        )
+        self.assertEqual(historico.candidato, viejo)
 
     def test_historico_ent_anterior_al_ingreso_y_tipo_incorrecto(self):
         viejo = candidato('COM_ENT_HSTH18_26_07_15_08_54.pdf')
@@ -139,7 +153,7 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
     def test_ruta_se_carga_desde_settings_del_entorno(self):
         self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, settings.TICKET_PESAJE_SHARED_PATH)
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE_SBH=True)
     def test_descubre_y_lee_pdf_historico_real_sin_confundir_ent_y_sal(self):
         with TemporaryDirectory() as base:
             carpeta = Path(base)
@@ -173,7 +187,7 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
             ), patch.object(views, 'es_recepcion_prosesa_piso_1', return_value=False), patch.object(
                 views, 'es_recepcion_prosesa_piso_2', return_value=False,
             ):
-                citacion = SimpleNamespace(id=1)
+                citacion = SimpleNamespace(id=1, EP_NID_id=2)
                 resultado = views._seleccionar_ticket_operacional(citacion, 'ENT', 'HSTH-18')
                 self.assertEqual(resultado.candidato.nombre, nombre)
                 self.assertEqual(resultado.descartes[0].motivo, 'PDF_NO_VALIDO')
@@ -184,9 +198,9 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
 
     def test_vista_pasa_el_flag_efectivo_y_valida_pdf_solo_en_qa(self):
         viejo = candidato('COM_ENT_HSTH18_26_07_15_08_54.pdf')
-        citacion = SimpleNamespace(id=1)
+        citacion = SimpleNamespace(id=1, EP_NID_id=2)
         for qa in (False, True):
-            with self.subTest(qa=qa), override_settings(QA_PESAJE=qa), patch.object(
+            with self.subTest(qa=qa), override_settings(QA_PESAJE_SBH=qa), patch.object(
                 servicio, 'descubrir_candidatos', return_value=[viejo],
             ), patch.object(views, '_referencia_operacional_ticket_entrada',
                             return_value=datetime(2026, 12, 3)), patch.object(
@@ -200,7 +214,7 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
                 self.assertEqual(resultado.candidato, viejo if qa else None)
                 self.assertEqual(parser.call_count, 1 if qa else 0)
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE_SBH=True)
     def test_diagnosticos_distinguen_carpeta_ausencia_y_pdf_invalido(self):
         casos = [
             ({'carpetas_inaccesibles': ['share']}, 'acceder a la carpeta'),
@@ -213,30 +227,34 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
         ]
         for diagnostico, esperado in casos:
             resultado = servicio.ResultadoSeleccion(None, (), None, diagnostico)
-            mensaje = views._mensaje_sin_ticket_operacional(resultado, 'ENT')
+            mensaje = views._mensaje_sin_ticket_operacional(resultado, 'ENT', SimpleNamespace(EP_NID_id=2))
             self.assertIn(esperado, mensaje)
             self.assertNotIn('reciente', mensaje)
 
-    @override_settings(QA_PESAJE=False)
+    @override_settings(QA_PESAJE_SBH=False)
     def test_mensaje_y_ventana_normal_no_cambian(self):
         resultado = servicio.ResultadoSeleccion(None, (), None)
         self.assertIn('ticket válido reciente', views._mensaje_sin_ticket_operacional(resultado, 'ENT'))
 
     def test_qa_ticket_congelado_no_se_bloquea_por_antiguedad(self):
-        citacion = SimpleNamespace(id=1)
+        citacion = SimpleNamespace(id=1, EP_NID_id=2)
         metadata = {'fecha_hora_ticket': '2026-07-15T08:54:00', 'citacion_id': 1,
                     'patente': 'HSTH18', 'tipo_ticket': 'ENT', 'nombre_archivo_pdf': 'COM_ENT_HSTH18_26_07_15_08_54.pdf'}
-        with override_settings(QA_PESAJE=True):
+        with override_settings(QA_PESAJE_SBH=True), patch.object(views, '_es_pesaje_entrada_objetivo', return_value=True), patch.object(
+            views, '_referencia_operacional_ticket_entrada', return_value=datetime(2026, 12, 3),
+        ):
             self.assertFalse(views._ticket_entrada_historico_bloqueado(citacion, metadata))
         for qa in (False, True):
-            with override_settings(QA_PESAJE=qa), patch.object(
+            with override_settings(QA_PESAJE_SBH=qa), patch.object(
                 views, 'obtener_patente_operacional_vigente', return_value='HSTH18',
             ), patch.object(
                 views, '_dato_ticket_pesaje', return_value=SimpleNamespace(DO_CVALOR=json.dumps(metadata)),
             ), patch.object(views, '_es_pesaje_entrada_objetivo', return_value=True), patch.object(
                 views, '_ticket_entrada_objetivo_congelado_valido', return_value=True,
             ), patch.object(views, '_referencia_operacional_ticket_entrada',
-                            return_value=datetime(2026, 12, 3)):
+                            return_value=datetime(2026, 12, 3)), patch.object(
+                views, '_citacion_que_ya_usa_ticket', return_value=None,
+            ):
                 self.assertEqual(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Entrada'), qa)
 
     def test_descubrimiento_distingue_tipo_y_archivo_vacio(self):
@@ -349,7 +367,7 @@ class ConfirmacionTicketPesajeEndpointTests(SimpleTestCase):
     def test_buscar_nuevamente_real_qa_historico_y_false_conserva_ventana(self):
         historico = candidato('COM_ENT_HSTH18_26_07_15_08_54.pdf')
         for qa in (False, True):
-            with self.subTest(qa=qa), override_settings(QA_PESAJE=qa), patch.object(
+            with self.subTest(qa=qa), override_settings(QA_PESAJE_TERRAMAR=qa), patch.object(
                 views, '_validar_operacion_planta_ticket_request',
                 return_value=(self.citacion, 'ENT', None),
             ), patch.object(views, 'obtener_valores_ingreso_camion', return_value={}), patch.object(

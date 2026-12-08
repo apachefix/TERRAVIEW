@@ -389,7 +389,8 @@ def _orden_candidato(item):
 
 def motivo_invalidez(
     candidato, tipo, ahora, referencia_entrada=None, timestamp_entrada=None,
-    patente=None, folio_entrada=None, ventana=VENTANA_OPERACIONAL,
+    patente=None, folio_entrada=None, ventana=VENTANA_OPERACIONAL, *,
+    permitir_historicos=False,
 ):
     """Reglas únicas para descubrir, confirmar y finalizar ENT/SAL."""
     tipo = str(tipo or '').strip().upper()
@@ -416,12 +417,12 @@ def motivo_invalidez(
                 return 'SIN_FOLIO_CICLO'
             if str(candidato.folio).strip() != str(folio_entrada).strip():
                 return 'FOLIO_NO_COINCIDE'
-    if actual - fecha > ventana and not _reemision_sal_del_ciclo(
+    if not permitir_historicos and actual - fecha > ventana and not _reemision_sal_del_ciclo(
         candidato, tipo, actual, fecha, entrada if tipo == 'SAL' else None,
         folio_entrada, ventana,
     ):
         return 'FUERA_VENTANA_8H'
-    if tipo == 'ENT':
+    if tipo == 'ENT' and not permitir_historicos:
         referencia = instante_ticket(referencia_entrada)
         if referencia is None:
             return 'SIN_REFERENCIA_OPERACIONAL'
@@ -479,21 +480,10 @@ def seleccionar_candidato(
     ahora = ahora if ahora is not None else timezone.now()
 
     for candidato in candidatos:
-        if permitir_historicos:
-            # Conserva el modo historico global de QA; el modo normal usa
-            # todas las correcciones productivas de motivo_invalidez.
-            motivo = ''
-            if tipo not in {'ENT', 'SAL'} or candidato.tipo != tipo:
-                motivo = 'TIPO_INVALIDO'
-            elif patente is not None and normalizar_patente(candidato.patente) != normalizar_patente(patente):
-                motivo = 'PATENTE_NO_COINCIDE'
-            elif candidato.patente_pdf and normalizar_patente(candidato.patente_pdf) != normalizar_patente(candidato.patente):
-                motivo = 'PATENTE_NO_COINCIDE'
-        else:
-            motivo = motivo_invalidez(
-                candidato, tipo, ahora, referencia_entrada, timestamp_entrada,
-                patente, folio_entrada, ventana,
-            )
+        motivo = motivo_invalidez(
+            candidato, tipo, ahora, referencia_entrada, timestamp_entrada,
+            patente, folio_entrada, ventana, permitir_historicos=permitir_historicos,
+        )
 
         citacion_asociada = None
 

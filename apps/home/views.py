@@ -19201,6 +19201,20 @@ def _qa_pesaje_habilitado():
     return valor if isinstance(valor, bool) else str(valor).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
+def _permitir_tickets_historicos(citacion):
+    """Usa la empresa de la citacion, nunca la sesion ni QA_PESAJE global."""
+    clave = {
+        ID_ACEITES_SBH: 'QA_PESAJE_SBH',
+        EMPRESA_TERRAMAR: 'QA_PESAJE_TERRAMAR',
+    }.get(getattr(citacion, 'EP_NID_id', None))
+    if clave is None:
+        return False
+    valor = getattr(settings, clave, None)
+    if valor is None:
+        valor = os.getenv(clave, 'False')
+    return str(valor).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
 def _debug_ticket_pesaje(mensaje, **datos):
     detalle = ' | '.join(f'{clave}={valor}' for clave, valor in datos.items())
     texto = f'[OP_TICKET_PESAJE] {mensaje}'
@@ -19762,13 +19776,12 @@ def _congelar_ticket_entrada_citacion(ruta_pdf, citacion):
 
 
 def _ticket_entrada_historico_bloqueado(citacion, metadata):
-    if _qa_pesaje_habilitado():
-        return False
     if not _es_pesaje_entrada_objetivo(citacion) or not metadata:
         return False
     return bool(ticket_pesaje_service.motivo_invalidez(
         _candidato_ticket_metadata(metadata), 'ENT', timezone.now(),
         referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
+        permitir_historicos=_permitir_tickets_historicos(citacion),
     ))
 
 
@@ -20007,8 +20020,6 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=Fal
         ])
     if not archivo_valido:
         return False
-    if _qa_pesaje_habilitado():
-        return _timestamp_metadata_ticket(metadata) is not None
     ahora_validacion = timezone.now()
     if validar_en_cierre:
         # Un paso posterior consulta evidencia ya completada; no vuelve a
@@ -20032,6 +20043,7 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=Fal
         timestamp_entrada=_timestamp_metadata_ticket(entrada),
         folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
         buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
+        permitir_historicos=_permitir_tickets_historicos(citacion),
     )
     return resultado.candidato is not None
 
@@ -20063,6 +20075,7 @@ def _mensaje_ticket_pesaje_no_valido(citacion, paso):
             referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
             patente=patente,
             buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
+            permitir_historicos=_permitir_tickets_historicos(citacion),
         )
         if resultado.descartes:
             return _mensaje_sin_ticket_operacional(resultado, 'ENT', citacion)
@@ -39401,8 +39414,8 @@ def _nombres_ticket_reemplazados(citacion, tipo_ticket):
 
 
 def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nombres=None):
-    qa = _qa_pesaje_habilitado()
-    diagnostico = {} if qa else None
+    permitir_historicos = _permitir_tickets_historicos(citacion)
+    diagnostico = {} if permitir_historicos else None
     candidatos = ticket_pesaje_service.descubrir_candidatos(
         (TICKET_PESAJE_SHARED_PATH, TICKET_PESAJE_LOCAL_PATH),
         patente,
@@ -39439,8 +39452,8 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             _timestamp_metadata_ticket(entrada) if tipo_ticket == 'SAL' else None
         ),
         buscar_uso=lambda candidato: _citacion_que_ya_usa_ticket(citacion, candidato),
-        permitir_historicos=qa,
-        validar_pdf=validar_pdf if qa else None,
+        permitir_historicos=permitir_historicos,
+        validar_pdf=validar_pdf if permitir_historicos else None,
         ahora=ahora, patente=patente,
         folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
     )
@@ -39465,25 +39478,26 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
 
 
 def _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion=None):
-    if _qa_pesaje_habilitado():
+    if _permitir_tickets_historicos(citacion):
         diagnostico = resultado.diagnostico or {}
         if any(d.motivo == 'YA_ASOCIADO_OTRA_CITACION' for d in resultado.descartes):
             return 'Los tickets encontrados ya están asociados a otra citación. Use otro ticket válido.'
         if (diagnostico.get('archivos_invalidos') or
                 any(d.motivo == 'PDF_NO_VALIDO' for d in resultado.descartes)):
             return f'Se encontraron archivos COM_{tipo_ticket} para la patente, pero ningún PDF tiene una lectura válida.'
-        if diagnostico.get('carpetas_inaccesibles'):
+        if not resultado.ultimo_disponible and diagnostico.get('carpetas_inaccesibles'):
             errores = diagnostico.get('errores_carpetas', [])
             if any(e['causa'] == 'SIN_ACCESO' for e in errores):
                 return 'La cuenta del servidor no tiene acceso a la carpeta compartida de tickets (permisos o autenticación). No fue posible leer sus PDF.'
             if any(e['causa'] == 'RUTA_NO_ENCONTRADA' for e in errores):
                 return 'La ruta compartida de tickets no fue encontrada. Revise la ruta UNC configurada en QA y su disponibilidad en la red.'
             return 'No se pudo acceder a la carpeta compartida de tickets y no se encontró un candidato en las fuentes accesibles. Revise el acceso de la cuenta del servidor.'
-        return f'No se encontró un ticket COM_{tipo_ticket} para esta patente. En QA se permiten tickets históricos sin límite de antigüedad.'
+        if not resultado.ultimo_disponible:
+            return f'No se encontró un ticket COM_{tipo_ticket} para esta patente. Esta empresa admite tickets históricos.'
     ultimo = resultado.ultimo_disponible
     if not ultimo:
         return 'No existe todavía un ticket válido reciente. Espere la llegada del nuevo ticket y utilice "Buscar nuevamente".'
-    ultimo_legible = ultimo.timestamp.strftime('%d/%m/%Y %H:%M')
+    ultimo_legible = ultimo.timestamp.strftime('%d/%m/%Y %H:%M') if ultimo.timestamp else 'fecha inválida'
     descarte_ultimo = next((
         item for item in resultado.descartes if item.candidato.nombre == ultimo.nombre
     ), None)
@@ -39518,6 +39532,7 @@ def _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion=None):
             'y utilice "Buscar nuevamente".'
         )
     motivos = {
+        'TIPO_INVALIDO': 'El tipo del ticket no corresponde al paso actual.',
         'FECHA_FUTURA': 'La fecha y hora del ticket están en el futuro.',
         'FECHA_INVALIDA': 'La fecha, hora o zona horaria del ticket no identifica un instante válido.',
         'FOLIO_NO_COINCIDE': 'El folio SAL no coincide con el folio ENT del ciclo actual.',
@@ -39571,7 +39586,7 @@ def _payload_previsualizacion_ticket(citacion, paso_nombre, patente, candidato, 
         'valid': True,
         'guardado': False,
         'requiere_confirmacion': True,
-        'qa_pesaje': _qa_pesaje_habilitado(),
+        'qa_pesaje': _permitir_tickets_historicos(citacion),
         'preview_token': token,
         'patente': _normalizar_patente(patente),
         'tipo_ticket': candidato.tipo,
@@ -39625,6 +39640,7 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
     valores_ingreso = obtener_valores_ingreso_camion(citacion)
     patente = obtener_patente_operacional_vigente(citacion, valores_ingreso)
     patente_normalizada = _normalizar_patente(patente)
+    permitir_historicos = _permitir_tickets_historicos(citacion)
     _debug_ticket_pesaje(
         'Patente obtenida para ticket',
         citacion_id=citacion.id,
@@ -39632,10 +39648,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
         tipo_ticket=tipo_ticket,
         patente_original=repr(patente),
         patente_normalizada=patente_normalizada,
-        qa_pesaje_raw=repr(os.environ.get('QA_PESAJE')),
-        qa_pesaje_settings=repr(getattr(settings, 'QA_PESAJE', False)),
-        qa_pesaje_efectivo=_qa_pesaje_habilitado(),
-        fuente='django.conf.settings',
+        empresa_id=citacion.EP_NID_id,
+        permitir_historicos=permitir_historicos,
     )
     if not patente_normalizada:
         return JsonResponse({'valid': False, 'msg': 'La citacion no tiene patente para buscar ticket de pesaje.'}, status=400)
@@ -39675,8 +39689,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
                 'valid': False,
                 'msg': _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion),
                 'puede_buscar_nuevamente': True,
-                'qa_pesaje': _qa_pesaje_habilitado(),
-                'diagnostico_ticket': resultado.diagnostico if _qa_pesaje_habilitado() else None,
+                'qa_pesaje': permitir_historicos,
+                'diagnostico_ticket': resultado.diagnostico,
                 'ultimo_ticket_fecha_hora': (
                     ultimo.timestamp.isoformat() if ultimo else ''
                 ),
@@ -39984,7 +39998,7 @@ def ajax_operacion_planta_reemplazar_ticket_salida(request):
             LOG_CMODULO='OPERACION_PLANTA',
             LOG_COPERACION=(
                 'ELIMINA_TICKET_SAL' if eliminar else
-                'REEMPLAZO_TICKET_QA' if _qa_pesaje_habilitado() else
+                'REEMPLAZO_TICKET_QA' if _permitir_tickets_historicos(citacion) else
                 'REEMPLAZA_TICKET_SAL'
             ),
             LOG_CDESCRIPCION=(

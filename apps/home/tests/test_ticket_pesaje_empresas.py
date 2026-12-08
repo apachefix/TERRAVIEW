@@ -1,0 +1,304 @@
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.conf import settings
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from apps.home import views
+from apps.home.models import DETALLE_SECUENCIA, ETAPA, OPERACION_PLANTA_LOG, USERS_EMPRESA
+from apps.home.services import ingreso_sap_sbh
+from apps.home.tests import test_camiones_patio_control_eventos as fixtures
+
+
+def escribir_ticket(carpeta, tipo, patente, fecha, folio, *, patente_pdf=None):
+    archivo = carpeta / f'COM_{tipo}_{patente}_{fecha:%y_%m_%d_%H_%M}.pdf'
+    linea_pesada = f'{fecha:%d-%m-%Y %H:%M} 15.000'
+    lineas = [
+        f'Patente: {patente_pdf or patente}', linea_pesada,
+        *([f'Folio Nro: {folio}'] if folio else []),
+        *(['Peso Neto 20.000'] if tipo == 'SAL' else []),
+    ]
+    with PdfWriter() as writer:
+        pagina = writer.add_blank_page(width=600, height=800)
+        fuente = DictionaryObject({
+            NameObject('/Type'): NameObject('/Font'),
+            NameObject('/Subtype'): NameObject('/Type1'),
+            NameObject('/BaseFont'): NameObject('/Helvetica'),
+        })
+        pagina[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): fuente}),
+        })
+        contenido = DecodedStreamObject()
+        contenido.set_data((
+            'BT /F1 12 Tf 50 700 Td ' + ' 0 -20 Td '.join(f'({linea}) Tj' for linea in lineas) + ' ET'
+        ).encode('ascii'))
+        pagina[NameObject('/Contents')] = writer._add_object(contenido)
+        writer.write(archivo)
+    return archivo
+
+
+@override_settings(QA_PESAJE=False, QA_PESAJE_SBH=True, QA_PESAJE_TERRAMAR=False)
+class HistoricosPorEmpresaTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        fixtures.ControlPatioEventosTests.setUpTestData.__func__(cls)
+        for empresa_id, camion in cls.camiones.items():
+            empresa = camion.EP_NID
+            USERS_EMPRESA.objects.create(US_NID=cls.user, EP_NID=empresa)
+            etapa = ETAPA.objects.create(
+                EP_NID=empresa, ET_CTIPO='OPERACION', ET_CCODIGO='PESAJE',
+                ET_CNOMBRE='Pesaje', ET_NCANTIDADMAXIMA=1, ET_BHABILITADO=True,
+            )
+            DETALLE_SECUENCIA.objects.create(
+                US_NID=cls.user, EP_NID=empresa, SC_NID=camion.CI_NID.SC_NID,
+                ET_NID=etapa, SE_NPASO=1, SE_BHABILITADO=True,
+            )
+            camion.CPA_CPATENTE = {1: 'TRRM11', 2: 'ACSB22'}[empresa_id]
+            camion.save(update_fields=['CPA_CPATENTE'])
+
+    def setUp(self):
+        self.pestanas = {1: Client(), 2: Client()}
+        self.pestanas[1].force_login(self.user)
+        nombre_cookie = settings.SESSION_COOKIE_NAME
+        self.pestanas[2].cookies[nombre_cookie] = self.pestanas[1].cookies[nombre_cookie].value
+        self.assertEqual(self.pestanas[1].session.session_key, self.pestanas[2].session.session_key)
+        self.ahora = timezone.localtime().replace(second=0, microsecond=0)
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.shared = Path(temp.name) / 'share'
+        self.shared.mkdir()
+        self.local = Path(temp.name) / 'local'
+        self.local.mkdir()
+        self.pasos = (
+            ('Pesaje Entrada', ['OPERADOR ROMANA']), ('Pesaje Salida', ['OPERADOR ROMANA']),
+            ('Siguiente etapa', ['ASISTENTE']),
+        )
+        for atributo, valor in (
+            ('TICKET_PESAJE_SHARED_PATH', str(self.shared)),
+            ('TICKET_PESAJE_LOCAL_PATH', str(self.local)),
+            ('usuario_es_operacion_planta', True),
+            ('usuario_puede_acceder_operacion_planta_empresa', True),
+            ('usuario_puede_paso_operacion', True),
+            ('citacion_habilitada_operacion', True),
+            ('obtener_pasos_operacion_citacion', ('PRUEBA_PESAJE', self.pasos)),
+        ):
+            if atributo.startswith('TICKET_'):
+                parche = patch.object(views, atributo, valor)
+            else:
+                parche = patch.object(views, atributo, return_value=valor)
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    def generar(self, empresa, tipo, fecha, *, folio=None, patente_pdf=None):
+        return escribir_ticket(
+            self.shared, tipo, self.camiones[empresa].CPA_CPATENTE, fecha,
+            folio if folio is not None else f'987{empresa}12', patente_pdf=patente_pdf,
+        )
+
+    def ticket(self, empresa, paso, token=None, *, empresa_request=None):
+        cliente = self.pestanas[empresa]
+        url = reverse('ajax_operacion_planta_obtener_ticket_pesaje')
+        params = {
+            'citacion_id': self.camiones[empresa].CI_NID_id,
+            '_empresa_id': empresa if empresa_request is None else empresa_request,
+            'paso_nombre': paso,
+            # Un navegador no puede activar la politica enviando estos parametros.
+            'qa_pesaje': 'true', 'QA_PESAJE_SBH': 'true', 'QA_PESAJE_TERRAMAR': 'true',
+        }
+        if token is None:
+            return cliente.get(url, params)
+        return cliente.post(url, {**params, 'accion': 'confirmar', 'preview_token': token})
+
+    def confirmar(self, empresa, paso, *, historico=True):
+        previo = self.ticket(empresa, paso)
+        self.assertEqual(previo.status_code, 200, previo.content)
+        p = previo.json()
+        self.assertIs(p['qa_pesaje'], historico)
+        self.assertFalse(p['guardado'])
+        guardado = self.ticket(empresa, paso, p['preview_token'])
+        self.assertEqual(guardado.status_code, 200, guardado.content)
+        self.assertTrue(guardado.json()['guardado'])
+        self.assertTrue(views._ticket_pesaje_obligatorio_guardado(self.camiones[empresa].CI_NID, paso))
+        return p
+
+    def finalizar(self, empresa, paso, valido):
+        citacion = self.camiones[empresa].CI_NID
+        respuesta = self.pestanas[empresa].post(
+            reverse('operacion_planta_guardar_paso', args=[citacion.id]), {
+                'paso': paso, '_empresa_id': empresa,
+            },
+        )
+        self.assertEqual(respuesta.status_code, 200 if valido else 400, respuesta.content)
+        self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=paso).count(), int(valido))
+
+    def test_pestanas_de_una_sesion_mantienen_su_empresa_en_ent_y_sal(self):
+        viejo = self.ahora - timedelta(days=30)
+        for empresa in (1, 2):
+            self.generar(empresa, 'ENT', viejo)
+            self.generar(empresa, 'SAL', viejo + timedelta(hours=1))
+
+        self.assertEqual(self.ticket(2, 'Pesaje Entrada', empresa_request=1).status_code, 404)
+        self.assertEqual(self.ticket(1, 'Pesaje Entrada', empresa_request=2).status_code, 404)
+        primero = self.confirmar(2, 'Pesaje Entrada')
+        for _ in range(2):
+            rechazado = self.ticket(1, 'Pesaje Entrada')
+            self.assertEqual(rechazado.status_code, 404, rechazado.content)
+            self.assertFalse(rechazado.json()['qa_pesaje'])
+            self.assertEqual(self.pestanas[2].session['empresa_id'], 1)
+        self.assertEqual(self.ticket(1, 'Pesaje Entrada', primero['preview_token']).status_code, 404)
+        self.finalizar(2, 'Pesaje Entrada', True)
+
+        # Caso de una operacion que ya tenia un ENT antiguo correctamente asociado.
+        # Se genera en fixture activando el historico de Terramar solo para ese ENT.
+        with override_settings(QA_PESAJE_TERRAMAR=True):
+            self.confirmar(1, 'Pesaje Entrada')
+            self.finalizar(1, 'Pesaje Entrada', True)
+        self.confirmar(2, 'Pesaje Salida')
+        sal_viejo = self.ticket(1, 'Pesaje Salida')
+        self.assertEqual(sal_viejo.status_code, 404, sal_viejo.content)
+        self.assertIn('8 horas', sal_viejo.json()['msg'])
+        self.assertFalse(sal_viejo.json()['qa_pesaje'])
+        self.finalizar(2, 'Pesaje Salida', True)
+
+    def test_cambiar_flag_revalida_preview_y_ticket_guardado_al_finalizar(self):
+        self.generar(2, 'ENT', self.ahora - timedelta(days=30))
+        previo = self.ticket(2, 'Pesaje Entrada').json()
+        with override_settings(QA_PESAJE_SBH=False, QA_PESAJE=True):
+            self.assertEqual(self.ticket(2, 'Pesaje Entrada', previo['preview_token']).status_code, 404)
+            self.assertIsNone(views._dato_ticket_pesaje(self.camiones[2].CI_NID, 'Pesaje Entrada'))
+        self.confirmar(2, 'Pesaje Entrada')
+        with override_settings(QA_PESAJE_SBH=False, QA_PESAJE=True):
+            self.finalizar(2, 'Pesaje Entrada', False)
+        self.finalizar(2, 'Pesaje Entrada', True)
+        self.generar(2, 'SAL', self.ahora - timedelta(days=30) + timedelta(hours=1))
+        self.confirmar(2, 'Pesaje Salida')
+        with override_settings(QA_PESAJE_SBH=False, QA_PESAJE=True):
+            self.finalizar(2, 'Pesaje Salida', False)
+        self.finalizar(2, 'Pesaje Salida', True)
+
+    @override_settings(QA_PESAJE=True)
+    def test_global_antiguo_no_habilita_historicos_con_flags_ausentes(self):
+        del settings.QA_PESAJE_SBH
+        del settings.QA_PESAJE_TERRAMAR
+        with patch.dict(os.environ):
+            os.environ.pop('QA_PESAJE_SBH', None)
+            os.environ.pop('QA_PESAJE_TERRAMAR', None)
+            self.comprobar_global_antiguo_sin_flags()
+
+    def comprobar_global_antiguo_sin_flags(self):
+        self.assertFalse(views._permitir_tickets_historicos(None))
+        self.assertFalse(views._permitir_tickets_historicos(SimpleNamespace(EP_NID_id=999)))
+        for empresa in (1, 2):
+            self.generar(empresa, 'ENT', self.ahora - timedelta(days=30))
+            respuesta = self.ticket(empresa, 'Pesaje Entrada')
+            self.assertEqual(respuesta.status_code, 404, respuesta.content)
+            self.assertFalse(respuesta.json()['qa_pesaje'])
+            with override_settings(QA_PESAJE_SBH=True, QA_PESAJE_TERRAMAR=True):
+                self.confirmar(empresa, 'Pesaje Entrada')
+                self.finalizar(empresa, 'Pesaje Entrada', True)
+            self.generar(empresa, 'SAL', self.ahora - timedelta(days=30) + timedelta(hours=1))
+            respuesta = self.ticket(empresa, 'Pesaje Salida')
+            self.assertEqual(respuesta.status_code, 404, respuesta.content)
+            self.assertFalse(respuesta.json()['qa_pesaje'])
+            self.assertIn('8 horas', respuesta.json()['msg'])
+
+    @override_settings(QA_PESAJE=True)
+    def test_flags_desde_el_entorno_son_independientes_y_false_por_defecto(self):
+        del settings.QA_PESAJE_SBH
+        del settings.QA_PESAJE_TERRAMAR
+        with patch.dict(os.environ):
+            os.environ.pop('QA_PESAJE_SBH', None)
+            os.environ.pop('QA_PESAJE_TERRAMAR', None)
+            self.assertFalse(views._permitir_tickets_historicos(self.camiones[1].CI_NID))
+            self.assertFalse(views._permitir_tickets_historicos(self.camiones[2].CI_NID))
+            os.environ['QA_PESAJE_SBH'] = 'True'
+            self.assertFalse(views._permitir_tickets_historicos(self.camiones[1].CI_NID))
+            self.assertTrue(views._permitir_tickets_historicos(self.camiones[2].CI_NID))
+            os.environ['QA_PESAJE_SBH'] = 'False'
+            os.environ['QA_PESAJE_TERRAMAR'] = 'True'
+            self.assertTrue(views._permitir_tickets_historicos(self.camiones[1].CI_NID))
+            self.assertFalse(views._permitir_tickets_historicos(self.camiones[2].CI_NID))
+
+    @override_settings(QA_PESAJE_SBH=False, QA_PESAJE_TERRAMAR=False)
+    def test_normal_confirma_y_finaliza_ent_y_sal_recientes_en_ambas_empresas(self):
+        for empresa in (1, 2):
+            with self.subTest(empresa=empresa), patch.object(
+                views, '_referencia_operacional_ticket_entrada', return_value=self.ahora - timedelta(hours=3),
+            ):
+                self.generar(empresa, 'ENT', self.ahora - timedelta(hours=2))
+                self.confirmar(empresa, 'Pesaje Entrada', historico=False)
+                self.finalizar(empresa, 'Pesaje Entrada', True)
+                self.generar(empresa, 'SAL', self.ahora - timedelta(hours=1))
+                self.confirmar(empresa, 'Pesaje Salida', historico=False)
+                self.finalizar(empresa, 'Pesaje Salida', True)
+
+    def test_historico_rechaza_tipo_patente_pdf_folio_futuro_y_reutilizacion(self):
+        viejo = self.ahora - timedelta(days=30)
+        solo_sal = self.generar(2, 'SAL', viejo)
+        self.assertEqual(self.ticket(2, 'Pesaje Entrada').status_code, 404)
+        solo_sal.unlink()
+        for archivo, razon in (
+            ('patente', 'patente del ticket no coincide'),
+            ('folio', 'lectura'),
+            ('corrupto', 'lectura'),
+            ('futuro', 'futuro'),
+        ):
+            with self.subTest(archivo=archivo):
+                ruta = self.generar(
+                    2, 'ENT', self.ahora + timedelta(hours=1) if archivo == 'futuro' else viejo,
+                    folio='' if archivo == 'folio' else None,
+                    patente_pdf='ZZYY99' if archivo == 'patente' else None,
+                )
+                if archivo == 'corrupto':
+                    ruta.write_bytes(b'no es un PDF')
+                resultado = self.ticket(2, 'Pesaje Entrada')
+                self.assertEqual(resultado.status_code, 404, resultado.content)
+                self.assertIn(razon, resultado.json()['msg'])
+                ruta.unlink()
+        self.generar(2, 'ENT', viejo)
+        with patch.object(views, '_citacion_que_ya_usa_ticket', return_value=1000):
+            respuesta = self.ticket(2, 'Pesaje Entrada')
+            self.assertEqual(respuesta.status_code, 404, respuesta.content)
+            self.assertIn('asociados a otra', respuesta.json()['msg'])
+
+    def test_historico_sal_exige_ent_asociado_orden_y_folio_del_ciclo(self):
+        viejo = self.ahora - timedelta(days=30)
+        self.generar(2, 'ENT', viejo)
+        self.confirmar(2, 'Pesaje Entrada')
+        self.finalizar(2, 'Pesaje Entrada', True)
+        for fecha, folio, razon in (
+            (viejo - timedelta(hours=1), None, 'anterior al ENT'),
+            (viejo, None, 'anterior al ENT'),
+            (viejo + timedelta(hours=1), '987000', 'folio SAL no coincide'),
+        ):
+            with self.subTest(fecha=fecha, folio=folio):
+                ruta = self.generar(2, 'SAL', fecha, folio=folio)
+                resultado = self.ticket(2, 'Pesaje Salida')
+                self.assertEqual(resultado.status_code, 404, resultado.content)
+                self.assertIn(razon, resultado.json()['msg'])
+                ruta.unlink()
+        self.generar(2, 'SAL', viejo + timedelta(hours=1))
+        dato = views._dato_ticket_pesaje(self.camiones[2].CI_NID, 'Pesaje Entrada')
+        alterado = json.loads(dato.DO_CVALOR)
+        alterado['citacion_id'] = self.camiones[1].CI_NID_id
+        dato.DO_CVALOR = json.dumps(alterado)
+        dato.save(update_fields=['DO_CVALOR'])
+        resultado = self.ticket(2, 'Pesaje Salida')
+        self.assertEqual(resultado.status_code, 404, resultado.content)
+        self.assertIn('No existe un ticket ENT asociado', resultado.json()['msg'])
+
+    @override_settings(QA_PESAJE_TERRAMAR=True)
+    def test_flags_de_historicos_no_activan_peso_neto_manual(self):
+        with patch.object(ingreso_sap_sbh, 'normalize_sap_environment', return_value='QA'), patch.dict(
+            settings.DATABASES['default'], {'NAME': 'TERRAVIEW_QA'},
+        ):
+            self.assertFalse(ingreso_sap_sbh.qa_peso_manual_habilitado())

@@ -139,19 +139,23 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_presentacion_con_sal_valido_conserva_nombre_y_peso(self):
         nombre = 'COM_SAL_QA1234_26_12_03_09_26.pdf'
-        campo = CAMPO.objects.create(EP_NID=self.citacion.EP_NID,
-            CA_CCODIGO=views._codigo_campo_ticket_pesaje('SAL'), CA_CTIPO='TEXTO')
-        DATO_OPERACION.objects.create(US_NID=self.cd, EP_NID=self.citacion.EP_NID,
-            SC_NID=self.citacion.SC_NID, CI_NID=self.citacion, ET_NID=self.citacion.ETAPA_ACTUAL,
-            CAMP_NID=campo, DO_CVALOR=json.dumps({
-                'folio': '123', 'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida',
-                'citacion_id': self.citacion.pk, 'patente': self.truck.CPA_CPATENTE,
-                'peso_neto': 20000, 'nombre_archivo_pdf': nombre, 'ruta_real_pdf': nombre,
-            }))
+        for tipo, paso, archivo in (
+            ('ENT', 'Pesaje Entrada', 'COM_ENT_QA1234_26_12_03_08_26.pdf'),
+            ('SAL', 'Pesaje Salida', nombre),
+        ):
+            campo = CAMPO.objects.create(EP_NID=self.citacion.EP_NID,
+                CA_CCODIGO=views._codigo_campo_ticket_pesaje(tipo), CA_CTIPO='TEXTO')
+            DATO_OPERACION.objects.create(US_NID=self.cd, EP_NID=self.citacion.EP_NID,
+                SC_NID=self.citacion.SC_NID, CI_NID=self.citacion, ET_NID=self.citacion.ETAPA_ACTUAL,
+                CAMP_NID=campo, DO_CVALOR=json.dumps({
+                    'folio': '123', 'tipo_ticket': tipo, 'paso_operacion': paso,
+                    'citacion_id': self.citacion.pk, 'patente': self.truck.CPA_CPATENTE,
+                    'peso_neto': 20000, 'nombre_archivo_pdf': archivo, 'ruta_real_pdf': archivo,
+                }))
         with patch.object(s.apertura, 'requisito', return_value=True), \
              patch.object(views.os.path, 'isfile', return_value=True), \
              patch.object(views, '_ruta_ticket_permitida', return_value=True), \
-             patch.object(views, '_qa_pesaje_habilitado', return_value=True):
+             override_settings(QA_PESAJE_SBH=True):
             datos = s.presentacion_cierre(self.citacion)
 
         self.assertEqual(datos['ticket_nombre'], nombre)
