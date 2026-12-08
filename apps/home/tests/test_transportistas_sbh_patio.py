@@ -6,7 +6,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory, TestCase
 
 from apps.home import views
-from apps.home.models import CONDUCTOR, EMPRESA, SOCIONEGOCIO
+from apps.home.models import CONDUCTOR, EMPRESA, SOCIONEGOCIO, USERS_EMPRESA
 
 
 class TransportistasSbhPatioTests(TestCase):
@@ -17,6 +17,7 @@ class TransportistasSbhPatioTests(TestCase):
         self.usuario = User.objects.create_superuser(
             username='transportistas_sbh', email='transportistas@sbh.test', password='test',
         )
+        USERS_EMPRESA.objects.create(US_NID=self.usuario, EP_NID=self.sbh)
         self.sbh_valido = self._transporte(self.sbh, 'Transportista SBH válido', '76111111-1')
         self.terramar_valido = self._transporte(self.terramar, 'Transportista Terramar', '76222222-2')
         self.sbh_inhabilitado = self._transporte(

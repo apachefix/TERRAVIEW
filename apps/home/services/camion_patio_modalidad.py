@@ -126,7 +126,26 @@ def validar_modalidad_transporte(
                     'El transportista declarado no coincide con el proveedor estructurado de la citación.',
                     modalidad_normalizada,
                 )
-            if socio_tarifa_id and socio_tarifa_id != transportista_maestro.id:
+            if str(empresa_id) == '2' and str(getattr(citacion, 'CI_CTIPO', '') or '').upper() == 'RECEPCION':
+                from apps.home.views import validar_tarifa_transportista_revision, rut_transportista_es_ficticio
+
+                rut = str(transportista_maestro.SN_CRUT or '').strip()
+                if socio_tarifa_id != transportista_maestro.id and (not rut or rut_transportista_es_ficticio(rut)):
+                    return _error(
+                        'TRANSPORTISTA_NO_COINCIDE_TARIFA',
+                        'La equivalencia del transportista de la tarifa requiere un RUT real registrado.',
+                        modalidad_normalizada,
+                    )
+                tarifa_valida, error_tarifa = validar_tarifa_transportista_revision(
+                    citacion, tarifa_id, ruta_citacion_id or '', transportista=transportista_maestro,
+                )
+                if str(citacion.EP_NID_id) != str(empresa_id) or not ruta_citacion_id or not tarifa_valida:
+                    return _error(
+                        'TARIFA_NO_APLICABLE',
+                        error_tarifa or 'La tarifa no corresponde a la empresa o ruta de la citación.',
+                        modalidad_normalizada,
+                    )
+            elif socio_tarifa_id and socio_tarifa_id != transportista_maestro.id:
                 return _error(
                     'TRANSPORTISTA_NO_COINCIDE_TARIFA',
                     'El transportista declarado no coincide con el transportista de la tarifa de la citación.',

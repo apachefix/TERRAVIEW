@@ -164,6 +164,7 @@ return '<form id="patioEditForm">' +
             '<div class="patio-edit-form-grid">' +
             patioTransporteCargoField(camion) +
             patioField('transportista', 'Empresa transporte', camion.transportista, true) +
+            (camion.es_recepcion_sbh ? patioField('rut_transportista', 'RUT del transportista', camion.rut_transportista, true) : '') +
             patioField('conductor', 'Nombre conductor', camion.conductor, true) +
             patioRutField(camion.rut_conductor) +
             patioField('telefono_conductor', 'Celular conductor', camion.telefono, true) +
@@ -321,6 +322,7 @@ return '<form id="patioEditForm">' +
         }
         if (camion.es_recepcion_sbh) {
             fields.push(
+                ['RUT del transportista', camion.rut_transportista, 'rut_transportista'],
                 ['Tipo recepci\u00f3n', camion.tipo_recepcion_label || camion.tipo_recepcion],
                 ['BL', camion.bl], ['Contenedor', camion.lote_contenedor],
                 ['Fecha producci\u00f3n', camion.fecha_produccion_display || camion.fecha_produccion],
@@ -656,6 +658,10 @@ return '<form id="patioEditForm">' +
 
 $(document).on('input blur change', '#patioEditForm [name="rut_conductor"]', function () {
         patioValidarDocumentoEdicion();
+    });
+
+    $(document).on('input change', '#patioEditForm [name="transportista"], #patioEditForm [name="transporte_a_cargo"]', function () {
+        $('#patioEditForm [name="rut_transportista"]').val('');
     });
 
     $(document).on('submit', '#patioEditForm', function (event) {

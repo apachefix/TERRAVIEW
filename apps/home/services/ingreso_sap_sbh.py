@@ -1,0 +1,909 @@
+"""Ingreso definitivo exclusivo de recepción estanque SBH; saga persistente."""
+import uuid
+import hashlib
+import json
+from copy import deepcopy
+from decimal import Decimal
+from decimal import InvalidOperation
+
+from django.db import connection, transaction
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+from requests import HTTPError
+from apps.home.models import CITACION, EMPRESA, INGRESO_SAP_SBH, RESULTADO_CALIDAD_OPERACION, CAMION_PATIO
+from apps.home.services import apertura_lote as apertura
+from apps.home.services import apertura_lote_nomenclatura as nombres
+from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
+from apps.integrations.sap_b1 import sap_recepcion as sap
+from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
+from apps.integrations.sap_b1.sap_config import normalize_sap_environment
+
+
+def aplica(citacion):
+    from apps.home.views import es_flujo_recepcion_estanque_sbh
+    return es_flujo_recepcion_estanque_sbh(citacion)
+
+
+def requiere_calidad_planta(citacion):
+    """Estanque SBH conserva toma y analisis en planta cuando no muestrea en patio."""
+    return aplica(citacion) and getattr(citacion, 'CI_BMUESTREO_PATIO', None) is not True
+
+
+def calidad_planta_aprobada(citacion):
+    return RESULTADO_CALIDAD_OPERACION.objects.filter(
+        CI_NID=citacion, RCO_CESTADO=RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
+    ).exists()
+
+
+def estado(citacion):
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first() if aplica(citacion) else None
+    return {'estado': registro.estado, 'docentry': registro.docentry,
+            'docnum': registro.respuesta.get('DocNum'), 'error': registro.error,
+            'advertencias_fechas': _advertencias_fechas(registro)} if registro else {}
+
+
+def _advertencias_fechas(registro):
+    verificacion = registro.preparacion.get('verificacion_fechas') or {}
+    if registro.estado != 'CONFIRMADO' or str(verificacion.get('docentry')) != str(registro.docentry):
+        return []
+    return verificacion.get('diferencias') or []
+
+
+def qa_peso_manual_habilitado():
+    from django.conf import settings
+    return (normalize_sap_environment() == 'QA'
+            and settings.DATABASES['default']['NAME'] == 'TERRAVIEW_QA'
+            and settings.QA_PESAJE is True)
+
+
+def _registro_cierre(citacion):
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    if not registro or not registro.preparacion.get('borrador_docentry'):
+        raise ValueError('Falta el borrador SAP asociado a esta citación.')
+    return registro
+
+
+def peso_efectivo_kg(citacion, registro=None):
+    """El ticket confirmado sigue siendo la fuente; QA puede probar otro valor SAP."""
+    from apps.home import views
+    if not views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'):
+        raise ValueError('Falta el ticket confirmado de Pesaje Salida.')
+    ticket = sap.get_exit_weight_from_citation(citacion)
+    if ticket is None or ticket <= 0:
+        raise ValueError('Falta el peso neto del ticket confirmado.')
+    registro = registro or INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    manual = (registro.preparacion.get('peso_prueba_sap') or {}) if registro else {}
+    if qa_peso_manual_habilitado() and manual.get('kg'):
+        dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+        if (manual.get('ticket_dato_id') == dato.id
+                and manual.get('ticket_huella') == huella(views._leer_metadata_ticket_dato(dato))):
+            return Decimal(str(manual['kg']))
+    return Decimal(str(ticket))
+
+
+def _linea_confirmada(citacion, registro=None):
+    """Saldo y unidad actuales de la línea base del borrador, leídos en HANA QA."""
+    from apps.home import sap_di_api
+    registro = registro or _registro_cierre(citacion)
+    lineas = _payload_creacion_borrador(citacion, registro).get('DocumentLines') or []
+    if len(lineas) != 1:
+        raise ValueError('El borrador confirmado debe tener una línea SAP.')
+    base = lineas[0]
+    if sap.load_hana_config().get('CompanyDB') != 'SBO_TST_SBH_USD':
+        raise ValueError('La línea del pedido debe consultarse en SAP QA SBH.')
+    filas = sap_di_api._rows(
+        'SELECT "ItemCode", "OpenQty", "unitMsr" FROM "POR1" WHERE "DocEntry" = ? AND "LineNum" = ?',
+        [base['BaseEntry'], base['BaseLine']],
+    )
+    if len(filas) != 1 or filas[0]['ItemCode'] != base['ItemCode']:
+        raise ValueError('La línea del pedido ya no coincide con el borrador confirmado.')
+    return filas[0]
+
+
+def _payload_creacion_borrador(citacion, registro):
+    """Solicitud de creación local; nunca la respuesta SAP ni un PATCH posterior."""
+    payload = registro.preparacion.get('borrador_payload')
+    if payload:
+        return payload
+    # Los borradores anteriores a la saga conservan su POST en el log operacional.
+    from apps.home.models import OPERACION_PLANTA_LOG
+    for log in OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, OPL_CPASO__in=[sap.LOG_BORRADOR_SAP_GUIA_ENVIO,
+                                          sap.LOG_BORRADOR_SAP_GUIA_ENVIO_LEGACY],
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).order_by('OPL_FFECHAREGISTRO', 'id'):
+        dato = sap._parse_log_json(log)
+        respuesta = dato.get('response') or {}
+        docentry = respuesta.get('DocEntry') or respuesta.get('docentry')
+        if dato.get('success') and docentry and str(docentry) == str(registro.preparacion.get('borrador_docentry')):
+            return dato.get('payload') or {}
+    raise ValueError('Falta el registro de creación del borrador SAP con el peso informado original. Concilie antes de preparar.')
+
+
+def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
+    """Recalcula desde Apertura y el POST original, en una sola unidad SAP."""
+    lineas = _payload_creacion_borrador(citacion, registro).get('DocumentLines') or []
+    if len(lineas) != 1:
+        raise ValueError('El registro de creación del borrador debe tener una línea SAP.')
+    base = lineas[0]
+    try:
+        original = Decimal(str(base.get('Quantity')))
+    except InvalidOperation:
+        raise ValueError('Falta el peso informado original en el registro de creación del borrador SAP.')
+    if not original.is_finite() or original <= 0:
+        raise ValueError('El peso informado original del borrador SAP debe ser positivo.')
+    # Quantity ya está en la unidad SAP del pedido. Los POST antiguos solo
+    # guardan la línea base; los que incluyen unidad se convierten explícitamente.
+    unidad_original = base.get('UoMCode') or base.get('MeasureUnit') or unidad
+    original = apertura.cantidades_en_unidad_sap(
+        [{'cantidad': str(original)}], unidad_original, unidad)[0]
+    filas = [f for g in detalle.get('grupos', []) for f in g.get('filas', [])]
+    cantidades = apertura.cantidades_en_unidad_sap(filas, detalle.get('unidad'), unidad)
+    if not cantidades:
+        raise ValueError('Debe guardar al menos un lote antes de ajustar el pesaje.')
+    total_original = sum(cantidades, Decimal(0))
+    ultimo_original = cantidades[-1]
+    diferencia = cantidad - original
+    if diferencia < 0:
+        cantidades[-1] += diferencia
+    total_ajustado = sum(cantidades, Decimal(0))
+    motivos = []
+    if cantidades[-1] <= 0:
+        motivos.append('El ajuste de pesaje deja el último lote en cero o negativo.')
+    if total_ajustado != cantidad:
+        motivos.append(f'El total ajustado de lotes ({total_ajustado} {unidad}) no coincide con la cantidad del ingreso ({cantidad} {unidad}).')
+        if diferencia > 0:
+            motivos.append(f'Excedente de {diferencia} {unidad} pendiente de definir; no se agrega automáticamente a ningún lote.')
+        elif total_original != original:
+            motivos.append(f'Las cantidades originales ({total_original} {unidad}) difieren del peso original del borrador ({original} {unidad}). Revise lo declarado y lo guardado.')
+    return {
+        'peso_original': str(original), 'neto_final': str(cantidad), 'unidad': unidad,
+        'diferencia': str(diferencia), 'excedente': str(max(diferencia, Decimal(0))),
+        'tiene_excedente': diferencia > 0,
+        'total_original': str(total_original), 'total_ajustado': str(total_ajustado),
+        'ultimo_original': str(ultimo_original), 'ultimo_ajustado': str(cantidades[-1]),
+        'cantidades': [str(c) for c in cantidades], 'motivos': motivos, 'pendiente': bool(motivos),
+    }
+
+
+def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True):
+    linea = _linea_confirmada(citacion, registro)
+    cantidad, _ = sap.convertir_peso_guia_kg_a_unidad_linea_sap(
+        peso_kg, linea.get('unitMsr'))
+    if cantidad is None:
+        raise ValueError('La unidad de la línea SAP no permite convertir el peso en kg.')
+    saldo = Decimal(str(linea.get('OpenQty') or 0))
+    if cantidad <= 0 or (validar_saldo and (saldo <= 0 or cantidad > saldo)):
+        raise ValueError(f'La cantidad {cantidad} supera el saldo SAP {saldo} o no es positiva.')
+    if cantidad.as_tuple().exponent < -6:
+        raise ValueError('La cantidad SAP no puede tener más de seis decimales.')
+    return cantidad, str(linea['unitMsr'])
+
+
+def _fuentes_cierre(citacion, registro=None):
+    from apps.home import views
+    registro = registro or _registro_cierre(citacion)
+    dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+    return huella({
+        'ticket_dato_id': dato.id if dato else None,
+        'ticket_metadata': views._leer_metadata_ticket_dato(dato),
+        'peso_efectivo_kg': str(peso_efectivo_kg(citacion, registro)),
+        'apertura_requerida': apertura.requisito(citacion, solo_planificacion=True),
+        'apertura': apertura.cargar(citacion),
+        'borrador_docentry': registro.preparacion.get('borrador_docentry'),
+        'creacion_borrador': _payload_creacion_borrador(citacion, registro),
+        'regla_ajuste_lotes': 2,
+    })
+
+
+def presentacion_cierre(citacion):
+    from apps.home import views
+    if not aplica(citacion):
+        return {}
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+    metadata = views._leer_metadata_ticket_dato(dato) or {}
+    ticket = sap.get_exit_weight_from_citation(citacion) if metadata else None
+    requisito = apertura.requisito(citacion, solo_planificacion=True)
+    preparacion = registro.preparacion if registro else {}
+    lotes = preparacion.get('lotes_cierre') or {}
+    ajuste = {}
+    if requisito is True and ticket and registro:
+        try:
+            cantidad, unidad = _cantidad_validada(citacion, peso_efectivo_kg(citacion, registro), registro,
+                                                 validar_saldo=False)
+            ajuste = _ajuste_lotes_cierre(citacion, registro, apertura.cargar(citacion), cantidad, unidad)
+        except Exception as exc:
+            ajuste = {'pendiente': True, 'motivos': exc.messages if isinstance(exc, ValidationError) else [str(exc)]}
+    vigente = bool(requisito is True and ticket and registro and lotes
+                   and ajuste and not ajuste['pendiente']
+                   and lotes.get('fuentes') == _fuentes_cierre(citacion, registro))
+    return {
+        'qa_manual': qa_peso_manual_habilitado(),
+        'peso_ticket_kg': str(ticket or ''),
+        'peso_efectivo_kg': str(peso_efectivo_kg(citacion, registro)) if ticket else '',
+        'peso_prueba': preparacion.get('peso_prueba_sap') or {},
+        'requiere_apertura': requisito,
+        'lotes_preparados': lotes if vigente else {},
+        'preparacion_vigente': vigente,
+        'ajuste': ajuste,
+        'ticket_nombre': metadata.get('nombre_archivo_pdf', '') if ticket else '',
+    }
+
+
+@transaction.atomic
+def guardar_peso_prueba(citacion, usuario, valor):
+    if not qa_peso_manual_habilitado():
+        raise ValueError('El peso manual solo está permitido con QA_PESAJE en TerraView QA.')
+    validar_cierre(citacion)
+    try:
+        peso = Decimal(str(valor).strip().replace(',', '.'))
+    except (InvalidOperation, ValueError):
+        raise ValueError('Ingrese un peso neto válido en kg.')
+    if not peso.is_finite() or peso <= 0:
+        raise ValueError('El peso neto para SAP debe ser positivo.')
+    registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
+    if registro.estado not in ('NUEVO', 'ERROR'):
+        raise ValueError('El ingreso ya fue enviado o requiere conciliación.')
+    _cantidad_validada(citacion, peso, registro)
+    from apps.home import views
+    dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+    prep = dict(registro.preparacion)
+    prep['peso_prueba_sap'] = {
+        'kg': format(peso, 'f'), 'ticket_dato_id': dato.id,
+        'ticket_huella': huella(views._leer_metadata_ticket_dato(dato)),
+        'usuario_id': usuario.id, 'usuario': usuario.username,
+        'fecha_iso': timezone.now().isoformat(),
+    }
+    prep.pop('lotes_cierre', None)
+    registro.preparacion = prep
+    registro.save(update_fields=['preparacion', 'actualizado'])
+    return presentacion_cierre(citacion)
+
+
+@transaction.atomic
+def preparar_lotes_cierre(citacion, usuario):
+    validar_cierre(citacion)
+    requisito = apertura.requisito(citacion, solo_planificacion=True)
+    if requisito is None:
+        raise ValueError('Planificación debe indicar si requiere apertura de lote.')
+    if requisito is False:
+        raise ValueError('Planificación no requiere apertura de lotes.')
+    registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
+    if registro.estado not in ('NUEVO', 'ERROR'):
+        raise ValueError('El ingreso ya fue enviado o requiere conciliación.')
+    cantidad, unidad = _cantidad_validada(citacion, peso_efectivo_kg(citacion, registro), registro)
+    payload = construir(citacion, final=True, requiere_apertura=requisito)
+    linea = payload['DocumentLines'][0]
+    if Decimal(str(linea['Quantity'])) != cantidad:
+        raise ValueError('El total de lotes no coincide con el peso efectivo.')
+    lotes = linea['BatchNumbers']
+    if sum((Decimal(str(b['Quantity'])) for b in lotes), Decimal(0)) != cantidad:
+        raise ValueError('La suma de lotes no coincide con el peso efectivo.')
+    detalle = apertura.cargar(citacion)
+    ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
+    if ajuste['pendiente']:
+        raise ValueError(' '.join(ajuste['motivos']))
+    filas = [fila for grupo in detalle['grupos'] for fila in grupo['filas']]
+    if len(filas) != len(lotes):
+        raise ValueError('El detalle de Apertura cambió durante la preparación.')
+    prep = dict(registro.preparacion)
+    prep['lotes_cierre'] = {
+        'fuentes': _fuentes_cierre(citacion, registro),
+        'cantidad': str(cantidad), 'unidad': unidad,
+        'ajuste': ajuste,
+        'batch_numbers': lotes,
+        'filas': [dict(codigo=lote['BatchNumber'], original=fila['cantidad'],
+                       unidad_original=detalle.get('unidad'),
+                       ajustada=str(lote['Quantity']), elaboracion=fila['elaboracion'],
+                       vencimiento=fila['vencimiento'], sui=lote['U_SUI'],
+                       item_serna=fila['sernapesca']) for fila, lote in zip(filas, lotes)],
+        'usuario_id': usuario.id, 'usuario': usuario.username,
+        'fecha_iso': timezone.now().isoformat(),
+    }
+    registro.preparacion = prep
+    registro.save(update_fields=['preparacion', 'actualizado'])
+    return presentacion_cierre(citacion)
+
+
+def _reservas_lotes_cierre(citacion, linea, reservas, *, final):
+    """Solo la línea del borrador asociado puede reutilizar sus reservas vigentes."""
+    if not final or not reservas:
+        return [], reservas
+    from apps.home import sap_di_api
+    registro = _registro_cierre(citacion)
+    borrador = int(registro.preparacion['borrador_docentry'])
+    filas = sap_di_api._rows(
+        'SELECT b."DistNumber", a."AbsEntry" AS "DocEntry", a."SnBIndex", '
+        'd."DocStatus", l."BaseEntry", l."BaseLine", l."WhsCode" '
+        'FROM "ODBN" b LEFT JOIN "DRF16" a ON a."ObjAbs" = b."AbsEntry" '
+        'AND a."ItemCode" = b."ItemCode" AND a."ObjId" = 10000068 '
+        'LEFT JOIN "ODRF" d ON d."DocEntry" = a."AbsEntry" '
+        'LEFT JOIN "DRF1" l ON l."DocEntry" = a."AbsEntry" AND l."LineNum" = a."LineNum" '
+        'WHERE b."ItemCode" = ? ORDER BY a."SnBIndex"',
+        [linea['ItemCode']],
+    )
+    propios, ajenos = [], set()
+    for fila in filas:
+        codigo = fila['DistNumber']
+        if codigo not in reservas:
+            continue
+        if (fila['DocEntry'] == borrador and fila['DocStatus'] == 'O'
+                and fila['BaseEntry'] == linea['BaseEntry'] and fila['BaseLine'] == linea['BaseLine']
+                and fila['WhsCode'] == linea['WarehouseCode']):
+            propios.append(codigo)
+        else:
+            ajenos.add(codigo)
+    return propios, (reservas - set(propios)) | ajenos
+
+
+def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=...):
+    if requiere_apertura is ...:
+        requiere_apertura = apertura.requisito(citacion, solo_planificacion=final)
+    if requiere_apertura is None:
+        raise ValueError('Planificación debe indicar si requiere apertura de lote.')
+    peso_final = peso_efectivo_kg(citacion) if final else None
+    preview = sap.build_goods_receipt_draft_preview(citacion, origen_cantidad=sap.ORIGEN_CANTIDAD_PESO_GUIA,
+                                                   cantidad_informada=peso_final,
+                                                   lotes_locales=requiere_apertura is True)
+    if preview.get('errors') or not preview.get('payload'):
+        raise ValueError('; '.join(preview.get('errors') or ['Faltan datos del ingreso.']))
+    payload = preview['payload']
+    payload.pop('DocObjectCode', None)
+    # La serie de Drafts no identifica necesariamente una serie válida de OPDN.
+    payload.pop('Series', None)
+    linea = payload['DocumentLines'][0]
+    unidad_confirmada = ''
+    if final:
+        cantidad_validada, unidad_confirmada = _cantidad_validada(citacion, peso_final)
+        if Decimal(str(linea['Quantity'])) != cantidad_validada:
+            raise ValueError('La cantidad SAP no coincide con el peso neto efectivo.')
+    if requiere_apertura:
+        detalle = apertura.detalle_con_sui_comun(citacion, apertura.cargar(citacion), obligatorio=True)
+        limpio = apertura.validar(detalle)
+        linea['U_SUI'] = detalle['sui_comun']
+        if str(limpio['numero_guia']).strip() != str(citacion.CI_CNUMERODOCUMENTO or '').strip():
+            raise ValueError('La guía de Apertura de lotes no coincide con la guía de la citación.')
+        filas = [f for g in limpio['grupos'] for f in g['filas']]
+        if len(filas) > 99:
+            raise ValueError('La nomenclatura de dos sufijos permite hasta 99 lotes por línea.')
+        seleccionada = preview.get('selected_line') or {}
+        unidad = unidad_confirmada or seleccionada.get('UoMCode') or seleccionada.get('MeasureUnit')
+        cantidades = apertura.cantidades_en_unidad_sap(filas, detalle.get('unidad'), unidad)
+        total = sum(cantidades, Decimal(0))
+        cantidad = Decimal(str(linea['Quantity']))
+        if final:
+            ajuste = _ajuste_lotes_cierre(citacion, _registro_cierre(citacion), detalle, cantidad, unidad)
+            if ajuste['pendiente']:
+                raise ValueError(' '.join(ajuste['motivos']))
+            cantidades = [Decimal(c) for c in ajuste['cantidades']]
+        elif total != cantidad:
+            raise ValueError(f'Lotes: {total} {unidad}; guía: {cantidad} {unidad}; diferencia: {total-cantidad} {unidad}. Revise las cantidades originales.')
+        item = linea['ItemCode']
+        if sap.load_hana_config().get('CompanyDB') != 'SBO_TST_SBH_USD':
+            raise ValueError('El correlativo HANA debe consultarse en SBO_TST_SBH_USD.')
+        reservas = codigos_hana(item)
+        propios, ajenos = _reservas_lotes_cierre(citacion, linea, reservas['ODBN'], final=final)
+        ocupados = reservas['OBTN'] | ajenos | codigos_terraview(item, citacion)
+        for intento in INGRESO_SAP_SBH.objects.exclude(CI_NID=citacion):
+            for l in intento.payload.get('DocumentLines', []):
+                if l.get('ItemCode') == item:
+                    ocupados.update(b['BatchNumber'] for b in l.get('BatchNumbers', []))
+        if codigos_candidatos is not None:
+            codigos = codigos_candidatos
+            if len(codigos) != len(filas) or len(set(codigos)) != len(filas) or ocupados.intersection(codigos):
+                raise ValueError('Un código candidato ya no está disponible. Cree los lotes candidatos y revise una nueva vista previa.')
+        elif len(propios) == len(filas) and len(set(propios)) == len(filas) and not ocupados.intersection(propios):
+            codigos = propios
+        else:
+            # Un juego parcial del borrador no se reasigna a otras filas.
+            ocupados.update(propios)
+            numero = nombres.correlativo(item)
+            while True:
+                codigos = [nombres.componer('PD', item, numero, 1, i+1) for i in range(len(filas))]
+                if not ocupados.intersection(codigos):
+                    break
+                numero += 1
+        linea['BatchNumbers'] = [dict(BatchNumber=codigo, Quantity=float(cantidad_lote),
+            ManufacturingDate=f['elaboracion'], ExpiryDate=f['vencimiento'],
+            U_SUI=f['sui_reporte'], U_ItemSerna=f['sernapesca'], BaseLineNumber=0)
+            for codigo, f, cantidad_lote in zip(codigos, filas, cantidades)]
+    elif final:
+        linea.pop('BatchNumbers', None)
+    return payload
+
+
+def rama_patio(citacion):
+    from apps.home.services import muestreo_patio as mp
+    toma = mp.toma_actual(citacion) if aplica(citacion) else None
+    return bool(aplica(citacion) and mp.derivacion_aplica(citacion) and toma and toma.resultado == 'APROBADO')
+
+
+def huella(valor):
+    return hashlib.sha256(json.dumps(valor, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def fuentes(citacion):
+    from django.forms.models import model_to_dict
+    from apps.home.views import obtener_peso_informado_guia
+    from apps.home.services import muestreo_patio as mp
+    toma = mp.toma_actual(citacion)
+    detalle = sap._latest_detail(citacion)
+    return huella({'detalle': model_to_dict(detalle) if detalle else {},
+                  'guia': citacion.CI_CNUMERODOCUMENTO, 'tipo': citacion.CI_CTIPODOCUMENTO,
+                  'peso_guia': obtener_peso_informado_guia(citacion),
+                  'lotes': apertura.cargar(citacion), 'muestreo': toma.pk if toma else None,
+                  'resultado': toma.resultado if toma else None,
+                  'transporte': list(CAMION_PATIO.objects.filter(CI_NID=citacion).values(
+                      'CPA_CRUT_TRANSPORTISTA','CPA_CTRANSPORTISTA_DECLARADO','CPA_CRUT_CONDUCTOR',
+                      'CPA_CNOMBRE_CONDUCTOR','CPA_CTELEFONO_CONDUCTOR','CPA_CCODIGO_PAIS_TELEFONO','CPA_CPATENTE','CPA_CPATENTE_RAMPLA'))})
+
+
+def preview_habilitado():
+    from apps.home.views import preview_recepcion_estanque_sbh_habilitado
+    return normalize_sap_environment() == 'QA' and preview_recepcion_estanque_sbh_habilitado()
+
+
+def confirmacion_documental_vigente(citacion, registro=None):
+    """La confirmación explícita ya validó los documentos al guardar el destino."""
+    registro = registro or INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    prep = registro.preparacion if registro else {}
+    return bool(prep.get('confirmado') and prep.get('fuentes') == fuentes(citacion))
+
+
+def presentacion(citacion):
+    if not aplica(citacion):
+        return {}
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    prep = registro.preparacion if registro else {}
+    vigente = prep.get('fuentes') == fuentes(citacion)
+    return {'aplica': True, 'confirmado_estanque': bool(vigente and prep.get('confirmado')),
+            'borrador_tras_calidad': requiere_calidad_planta(citacion),
+            'rut_transportista': CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION','-id').values_list('CPA_CRUT_TRANSPORTISTA',flat=True).first() or '',
+            'requiere_apertura': apertura.requisito(citacion), 'preview_enabled': preview_habilitado(),
+            'candidatos': [],
+            'preview_token': prep.get('token', '') if vigente else '',
+            'preview_json': prep.get('payload') if vigente and prep.get('token') else None,
+            'estado': prep.get('borrador_estado', 'NUEVO'), 'docentry': prep.get('borrador_docentry'),
+            'docnum': prep.get('borrador_docnum'),
+            'request_json': prep.get('borrador_payload', {}), 'response_json': prep.get('borrador_respuesta', {}),
+            'error': prep.get('borrador_error', '')}
+
+
+@transaction.atomic
+def confirmar(citacion, usuario):
+    CITACION.objects.select_for_update().get(pk=citacion.pk)
+    registro, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=citacion, defaults={'clave': uuid.uuid4()})
+    if registro.estado not in ('NUEVO', 'ERROR'):
+        raise ValueError('El ingreso ya fue enviado o requiere conciliación. No cambie su preparación.')
+    registro.preparacion = {**{k:v for k,v in registro.preparacion.items() if k.startswith('borrador_')},
+                           'confirmado': True, 'fuentes': fuentes(citacion), 'usuario': usuario.pk}
+    registro.save(update_fields=['preparacion', 'actualizado'])
+    if requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion):
+        from functools import partial
+        from apps.home.services.calidad_service import crear_borrador_sap_recepcion_por_calidad_aprobada
+        transaction.on_commit(partial(crear_borrador_sap_recepcion_por_calidad_aprobada, citacion.pk, usuario.pk))
+
+
+def validar_destino(citacion, payload):
+    from apps.home.views import validar_estanque_recepcion_persistido
+    estanque, error = validar_estanque_recepcion_persistido(citacion)
+    if error:
+        raise ValueError(error)
+    destino = payload['DocumentLines'][0].get('WarehouseCode')
+    if destino != estanque:
+        raise ValueError('El destino SAP no corresponde al estanque confirmado.')
+    client = SapServiceLayerClient(load_config(2))
+    try:
+        client.login()
+        almacen = client.get_json("Warehouses('" + destino.replace("'", "''") + "')", 'Destino SAP del estanque SBH')
+        if almacen.get('WarehouseCode') != destino or almacen.get('Inactive') != 'tNO':
+            raise ValueError('No existe una correspondencia SAP activa para el estanque confirmado: ' + destino)
+    finally:
+        client.logout()
+
+
+@transaction.atomic
+def preparar(citacion, accion):
+    if normalize_sap_environment() != 'QA' or (accion == 'preview' and not preview_habilitado()):
+        raise ValueError('Previsualización SAP QA deshabilitada.')
+    if load_config(2).company_db != 'SBO_TST_SBH_USD':
+        raise ValueError('La preparación requiere la sociedad SBO_TST_SBH_USD.')
+    CITACION.objects.select_for_update().get(pk=citacion.pk)
+    registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
+    prep = registro.preparacion
+    if registro.estado not in ('NUEVO', 'ERROR'):
+        raise ValueError('El ingreso ya fue enviado. Consulte su resultado o concilie el intento.')
+    if not prep.get('confirmado') or prep.get('fuentes') != fuentes(citacion):
+        raise ValueError('Confirme el estanque y los documentos antes de preparar el ingreso.')
+    if accion not in ('preview', 'calidad'):
+        raise ValueError('Solo puede previsualizar el borrador en esta etapa.')
+    if accion == 'calidad' and not (requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion)):
+        raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
+    payload = construir_borrador(citacion)
+    validar_destino(citacion, payload)
+    payload['Comments'] = f'TerraView SBH borrador {registro.clave}'
+    prep['payload'] = payload
+    prep['token'] = huella(payload)
+    registro.preparacion = prep
+    registro.save(update_fields=['preparacion', 'actualizado'])
+    return presentacion(citacion)
+
+
+def verificar(documento, payload, *, sui_comun=None):
+    errores = []
+    from apps.home.services.sbh_transporte import CAMPOS_SAP
+    for campo in CAMPOS_SAP:
+        if campo in payload and documento.get(campo) != payload[campo]:
+            errores.append('Cabecera: ' + campo)
+    esperada = payload['DocumentLines'][0]
+    lineas = documento.get('DocumentLines') or []
+    if len(lineas) != 1:
+        return ['No coincide la línea del ingreso SAP.']
+    actual = lineas[0]
+    for campo in ('ItemCode', 'WarehouseCode', 'BaseEntry', 'BaseLine'):
+        if actual.get(campo) != esperada.get(campo):
+            errores.append(f'Línea: {campo}')
+    if Decimal(str(actual.get('Quantity') or 0)) != Decimal(str(esperada['Quantity'])):
+        errores.append('Línea: Quantity')
+    recibidos = {b.get('BatchNumber'): b for b in actual.get('BatchNumbers', [])}
+    for b in esperada.get('BatchNumbers', []):
+        codigo = b['BatchNumber']
+        a = recibidos.get(codigo, {})
+        for campo in ('U_SUI', 'U_ItemSerna', 'ExpiryDate'):
+            esperado = sui_comun if campo == 'U_SUI' and sui_comun is not None else b[campo]
+            coincide = (str(a.get(campo) or '')[:10] == str(esperado)[:10]) if campo.endswith('Date') else a.get(campo) == esperado
+            if not coincide:
+                errores.append(f'{codigo}: {campo}')
+        if Decimal(str(a.get('Quantity') or 0)) != Decimal(str(b['Quantity'])):
+            errores.append(f'{codigo}: Quantity')
+    if len(recibidos) != len(esperada.get('BatchNumbers', [])):
+        errores.append('Cantidad de lotes SAP')
+    return errores
+
+
+def diferencias_elaboracion(documento, payload):
+    """Compara con OBTN, donde queda la fecha tras las reglas posteriores de SAP."""
+    from apps.home import sap_di_api
+    lineas = documento.get('DocumentLines') or []
+    if len(lineas) != 1:
+        return []  # verificar() ya rechaza un ingreso sin la línea esperada.
+    esperada = payload['DocumentLines'][0]
+    lotes = esperada.get('BatchNumbers') or []
+    if not lotes:
+        return []
+    codigos = [lote['BatchNumber'] for lote in lotes]
+    try:
+        filas = sap_di_api._rows(
+            'SELECT "ItemCode", "DistNumber", "MnfDate" FROM "OBTN" '
+            f'WHERE "ItemCode" = ? AND "DistNumber" IN ({", ".join("?" for _ in codigos)})',
+            [esperada['ItemCode'], *codigos],
+        )
+    except Exception:
+        return [dict(lote=lote['BatchNumber'],
+                     enviada=str(lote.get('ManufacturingDate') or '')[:10] or 'Sin fecha',
+                     grabada=None, motivo='No fue posible consultar la fecha grabada en OBTN.')
+                for lote in lotes]
+    recibidos = {fila['DistNumber']: fila for fila in filas}
+    diferencias = []
+    for enviado in lotes:
+        grabado = recibidos.get(enviado['BatchNumber'])
+        if grabado is None:
+            diferencias.append(dict(lote=enviado['BatchNumber'],
+                enviada=str(enviado.get('ManufacturingDate') or '')[:10] or 'Sin fecha',
+                grabada=None, motivo='No se encontró el lote en OBTN para verificar su elaboración.'))
+            continue
+        fecha_enviada = str(enviado.get('ManufacturingDate') or '')[:10]
+        fecha_grabada = str(grabado.get('MnfDate') or '')[:10]
+        if fecha_enviada != fecha_grabada:
+            diferencias.append({
+                'lote': enviado['BatchNumber'],
+                'enviada': fecha_enviada or 'Sin fecha',
+                'grabada': fecha_grabada or 'Sin fecha',
+            })
+    return diferencias
+
+
+def validar_cierre(citacion):
+    from apps.home import views
+    from apps.home.models import OPERACION_PLANTA_LOG
+    if views.obtener_paso_activo_operacion(citacion)[0] != views.PASO_AUTORIZAR_SALIDA:
+        raise ValueError('El ingreso solo corresponde a Autorizar salida.')
+    if not OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO='Pesaje Salida',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists():
+        raise ValueError('Debe confirmar Pesaje Salida antes de contabilizar.')
+    dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+    metadata = views._leer_metadata_ticket_dato(dato)
+    if not dato or metadata.get('tipo_ticket') != 'SAL' or metadata.get('paso_operacion') != 'Pesaje Salida':
+        raise ValueError('Falta el ticket confirmado de Pesaje Salida.')
+    if not sap.get_exit_weight_from_citation(citacion):
+        raise ValueError('Falta el peso neto real confirmado.')
+
+
+def construir_borrador(citacion):
+    preview = sap.build_goods_receipt_draft_preview(citacion,
+        origen_cantidad=sap.ORIGEN_CANTIDAD_PESO_GUIA, lotes_locales=True)
+    if preview.get('errors') or not preview.get('payload'):
+        raise ValueError('; '.join(preview.get('errors') or ['Faltan datos del borrador.']))
+    payload = deepcopy(preview['payload'])
+    for linea in payload['DocumentLines']:
+        linea.pop('BatchNumbers', None)
+    return payload
+
+
+def generar_borrador_por_calidad(citacion, usuario):
+    if not requiere_calidad_planta(citacion) or not calidad_planta_aprobada(citacion):
+        return {'success': True, 'skipped': True, 'reason': 'calidad_no_aprobada'}
+    if not confirmacion_documental_vigente(citacion):
+        return {'success': True, 'skipped': True, 'reason': 'estanque_no_confirmado'}
+    registro = INGRESO_SAP_SBH.objects.get(CI_NID=citacion)
+    reutilizado = registro.preparacion.get('borrador_estado') == 'CONFIRMADO'
+    if registro.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO':
+        preparar(citacion, 'calidad')
+        registro.refresh_from_db()
+    resultado = generar_borrador(citacion, usuario, registro.preparacion.get('token'))
+    return {'success': True, 'reused': reutilizado, 'status': {
+        'sent': resultado['estado'] == 'CONFIRMADO', 'docentry': resultado.get('docentry'),
+        'docnum': resultado.get('docnum'),
+    }}
+
+
+def generar_borrador(citacion, usuario, token):
+    if connection.in_atomic_block:
+        raise ValueError('El borrador requiere persistir el intento antes de SAP.')
+    if normalize_sap_environment() != 'QA' or load_config(2).company_db != 'SBO_TST_SBH_USD':
+        raise ValueError('Acción habilitada únicamente en SAP QA SBH.')
+    with transaction.atomic():
+        citacion = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
+        if requiere_calidad_planta(citacion) and not calidad_planta_aprobada(citacion):
+            raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
+        r = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
+        if r.docentry or r.payload:
+            raise ValueError('Existe un ingreso histórico. Requiere conciliación; no cree otro borrador.')
+        p = r.preparacion
+        if p.get('borrador_docentry') and p.get('borrador_estado') == 'CONFIRMADO':
+            return presentacion(citacion)
+        historico = sap.get_goods_receipt_draft_guide_status(citacion)
+        if historico.get('sent') and historico.get('docentry') and not p.get('borrador_docentry'):
+            p.update(borrador_docentry=historico['docentry'], borrador_estado='CONFIRMADO', borrador_docnum=historico.get('docnum'))
+            r.save(update_fields=['preparacion','actualizado'])
+            return presentacion(citacion)
+        nuevo = p.get('borrador_estado', 'NUEVO') == 'NUEVO'
+        if nuevo:
+            if not confirmacion_documental_vigente(citacion, r) or not token or token != p.get('token'):
+                raise ValueError('Confirme destino y revise una nueva vista previa del borrador.')
+            payload = construir_borrador(citacion)
+            payload['Comments'] = f'TerraView SBH borrador {r.clave}'
+            if huella(payload) != token:
+                raise ValueError('Los datos cambiaron. Revise una nueva vista previa.')
+            p['borrador_payload'] = payload
+            p['borrador_estado'] = 'ENVIANDO'
+            r.save(update_fields=['preparacion','actualizado'])
+    client = SapServiceLayerClient(load_config(2, for_write=True))
+    try:
+        client.login()
+        ref = p['borrador_payload']['Comments'].replace("'", "''")
+        existentes = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH').get('value', [])
+        if len(existentes) > 1:
+            raise ValueError('Varios borradores coinciden. Requiere conciliación.')
+        if p.get('borrador_docentry'):
+            doc = {'DocEntry': p['borrador_docentry']}
+        elif existentes:
+            doc = existentes[0]
+        elif nuevo:
+            respuesta = client.post_draft(p['borrador_payload'])
+            doc = respuesta.get('data') or {}
+        else:
+            raise ValueError('Resultado incierto: concilie el borrador antes de otro POST.')
+        if not doc.get('DocEntry'):
+            raise ValueError('Respuesta sin DocEntry. No repita el envío.')
+        p.update(borrador_docentry=doc['DocEntry'], borrador_docnum=doc.get('DocNum'))
+        r.preparacion = p
+        r.save(update_fields=['preparacion','actualizado'])
+        guardado = client.get_json(f"Drafts({int(doc['DocEntry'])})", 'Verificar borrador SBH')
+        if any(l.get('BatchNumbers') for l in guardado.get('DocumentLines', [])):
+            raise ValueError('El borrador contiene lotes inesperados.')
+        errores = verificar(guardado, p['borrador_payload'])
+        if errores:
+            raise ValueError('Borrador sin verificar: ' + '; '.join(errores))
+        p.update(borrador_estado='CONFIRMADO', borrador_respuesta=guardado,
+                 borrador_docnum=guardado.get('DocNum'), borrador_error='')
+    except Exception as exc:
+        p.update(borrador_estado='INCIERTO', borrador_error=str(exc))
+        raise
+    finally:
+        r.preparacion = p
+        r.save(update_fields=['preparacion','actualizado'])
+        client.logout()
+    return presentacion(citacion)
+
+
+def _verificar_vinculo_conversion(draft_id, docentry, referencia):
+    from apps.home import sap_di_api
+
+    if sap_di_api._configured_hana_schema('SAP_HANA_COMPANY_DB') != 'SBO_TST_SBH_USD':
+        raise ValueError('La verificación del ingreso requiere SAP HANA QA SBH.')
+    filas = sap_di_api._rows(
+        'SELECT P."DocEntry", P."draftKey", P."CANCELED", P."Comments", D."DocStatus" '
+        'FROM "OPDN" P LEFT JOIN "ODRF" D ON D."DocEntry" = P."draftKey" '
+        'WHERE P."draftKey" = ? OR P."DocEntry" = ?',
+        [int(draft_id), int(docentry)],
+    )
+    if len(filas) != 1:
+        raise ValueError('El ingreso vinculado al borrador no está disponible o es ambiguo.')
+    fila = filas[0]
+    if (fila['DocEntry'] != int(docentry) or fila['draftKey'] != int(draft_id)
+            or fila['CANCELED'] != 'N' or fila['DocStatus'] != 'C' or fila['Comments'] != referencia):
+        raise ValueError('El ingreso SAP no coincide con el borrador cerrado y la referencia del cierre.')
+
+
+def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conciliar=False):
+    if not aplica(citacion):
+        return {'success': False, 'message': 'El ingreso no corresponde a recepción estanque SBH.'}
+    if not cierre:
+        return {'success': False, 'message': 'El ingreso definitivo se registra únicamente al Autorizar salida con Pesaje Salida confirmado.'}
+    if connection.in_atomic_block:
+        raise ValueError('El ingreso SAP requiere persistir el intento fuera de la transición local.')
+    if normalize_sap_environment() != 'QA':
+        return {'success': False, 'message': 'Ingreso definitivo SBH habilitado únicamente en SAP QA.'}
+    config = load_config(2, for_write=True)
+    from django.conf import settings
+    if config.company_db != 'SBO_TST_SBH_USD' or settings.DATABASES['default']['NAME'] != 'TERRAVIEW_QA':
+        return {'success': False, 'message': 'Se requiere TerraView QA y sociedad SBO_TST_SBH_USD.'}
+    client = SapServiceLayerClient(config)
+    envio_iniciado = False
+    fase = 'validacion_local'
+    patch_http = None
+    conversion_http = None
+    try:
+        with transaction.atomic():
+            # Serializa también la selección del correlativo entre citaciones.
+            EMPRESA.objects.select_for_update().get(pk=2)
+            c = CITACION.objects.select_for_update().get(pk=citacion.pk)
+            if c.CI_BARCHIVADO or not c.CI_BHABILITADO or c.CI_FFECHATERMINO:
+                raise ValueError('La citación ya no está vigente.')
+            if RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=c, RCO_CESTADO='RECHAZADO').exists():
+                raise ValueError('Calidad rechazó esta recepción.')
+            intento, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=c, defaults={'clave': uuid.uuid4()})
+            if intento.estado == 'CONFIRMADO':
+                return {'success': True, 'docentry': intento.docentry, 'reused': True,
+                        'advertencias_fechas': _advertencias_fechas(intento)}
+            nuevo = intento.estado in ('NUEVO', 'ERROR')
+            if solo_conciliar and (nuevo or not intento.payload or not intento.preparacion.get('borrador_docentry')):
+                raise ValueError('No hay un intento de cierre pendiente que se pueda conciliar.')
+            if not intento.preparacion.get('borrador_docentry') and intento.docentry:
+                raise ValueError('Ingreso histórico de prueba: requiere conciliación manual. No se modificará.')
+            if nuevo:
+                validar_cierre(c)
+                draft = sap.get_goods_receipt_draft_guide_status(c)
+                if not draft.get('docentry'):
+                    raise ValueError('Falta el borrador SAP asociado. No se creará un ingreso paralelo.')
+                asociado = intento.preparacion.get('borrador_docentry')
+                if asociado and int(asociado) != int(draft['docentry']):
+                    raise ValueError('El borrador SAP de la guia difiere del DocEntry asociado. Concilie antes del cierre.')
+                intento.preparacion['borrador_docentry'] = draft['docentry']
+                requisito = apertura.requisito(c, solo_planificacion=True)
+                if requisito is None:
+                    raise ValueError('Planificación debe indicar si requiere apertura de lote.')
+                if requisito is True:
+                    preparada = intento.preparacion.get('lotes_cierre') or {}
+                    if not preparada or preparada.get('fuentes') != _fuentes_cierre(c, intento):
+                        raise ValueError('Prepare nuevamente los lotes SAP con el peso y detalle vigentes.')
+                    codigos = [lote['BatchNumber'] for lote in preparada['batch_numbers']]
+                    intento.payload = construir(c, codigos_candidatos=codigos, final=True, requiere_apertura=requisito)
+                    if intento.payload['DocumentLines'][0].get('BatchNumbers') != preparada['batch_numbers']:
+                        raise ValueError('Los lotes preparados cambiaron. Prepare nuevamente los lotes SAP.')
+                else:
+                    intento.payload = construir(c, final=True, requiere_apertura=requisito)
+                intento.payload['Comments'] = f'TerraView SBH ingreso {intento.clave}'
+                validar_destino(c, intento.payload)
+                intento.estado, intento.error = 'ENVIANDO', ''
+                intento.save()
+        envio_iniciado = nuevo
+        fase = 'conciliacion'
+        client.login()
+        referencia = intento.payload['Comments'].replace("'", "''")
+        encontrados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Conciliación de ingreso SBH').get('value', [])
+        if len(encontrados) > 1:
+            raise ValueError('Hay varios ingresos con la referencia. Requiere conciliación manual.')
+        if intento.docentry:
+            docentry = intento.docentry
+        elif encontrados:
+            docentry = encontrados[0]['DocEntry']
+        elif not nuevo:
+            raise ValueError('Resultado SAP incierto: no se encontró el ingreso. Conciliar antes de permitir otro POST.')
+        else:
+            draft_id = int(intento.preparacion['borrador_docentry'])
+            draft = client.get_json(f'Drafts({draft_id})', 'Borrador previo al cierre SBH')
+            if draft.get('DocumentStatus') != 'bost_Open':
+                raise ValueError('El borrador ya no está abierto. Conciliar antes de reintentar.')
+            if any(batch.get('U_FolioSerna') for line in draft.get('DocumentLines', [])
+                   for batch in line.get('BatchNumbers', [])):
+                raise ValueError('El borrador contiene un folio Sernapesca manual; no se modificará.')
+            lineas_borrador = draft.get('DocumentLines') or []
+            linea_final = intento.payload['DocumentLines'][0]
+            if (len(lineas_borrador) != 1 or any(
+                lineas_borrador[0].get(campo) != linea_final.get(campo)
+                for campo in ('ItemCode', 'BaseEntry', 'BaseLine', 'WarehouseCode')
+            )):
+                raise ValueError('La línea del borrador ya no coincide con el pedido confirmado.')
+            from apps.home.services.sbh_transporte import CAMPOS_SAP
+            for campo in CAMPOS_SAP:
+                if campo in intento.payload and draft.get(campo) != intento.payload[campo]:
+                    raise ValueError('Los datos de transporte difieren del borrador confirmado: ' + campo + '. Concilie antes del cierre.')
+            actualizacion = deepcopy(intento.payload)
+            actualizacion.pop('Series', None)
+            fase = 'patch_borrador'
+            parche = client.patch_json(f'Drafts({draft_id})', actualizacion,
+                'Peso real y lotes al cierre SBH', headers={'B1S-ReplaceCollectionsOnPatch': 'true'})
+            patch_http = parche.get('status_code')
+            fase = 'conversion_borrador'
+            respuesta = client.post_json('DraftsService_SaveDraftToDocument',
+                {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
+                allow_no_content=True)
+            conversion_http = respuesta['status_code']
+            fase = 'verificacion_ingreso'
+            creados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Recuperar ingreso convertido').get('value', [])
+            if len(creados) != 1:
+                raise ValueError('Conversión respondida; ingreso pendiente de conciliación. No repetir POST.')
+            docentry = creados[0]['DocEntry']
+        documento = client.get_json(f'PurchaseDeliveryNotes({int(docentry)})', 'Verificación del ingreso definitivo SBH')
+        sui_comun = None
+        if intento.payload['DocumentLines'][0].get('BatchNumbers'):
+            detalle_sui = apertura.detalle_con_sui_comun(citacion, apertura.cargar(citacion), obligatorio=True)
+            sui_comun = detalle_sui['sui_comun']
+        # El payload enviado es historico; se valida contra el SUI operativo comun
+        # sin reescribir ese payload ni su intento anterior.
+        errores = verificar(documento, intento.payload, sui_comun=sui_comun)
+        if errores:
+            raise ValueError('Ingreso creado, verificación pendiente: ' + '; '.join(errores))
+        draft_id = intento.preparacion.get('borrador_docentry')
+        if draft_id:
+            _verificar_vinculo_conversion(draft_id, docentry, intento.payload['Comments'])
+        advertencias = diferencias_elaboracion(documento, intento.payload)
+        preparacion = {**intento.preparacion, 'verificacion_fechas': {
+            'docentry': docentry, 'verificadas': not advertencias,
+            'diferencias': advertencias, 'fecha_iso': timezone.now().isoformat(),
+        }}
+        INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(
+            estado='CONFIRMADO', docentry=docentry, respuesta=documento,
+            preparacion=preparacion, error='',
+        )
+        return {'success': True, 'docentry': docentry,
+                'advertencias_fechas': advertencias}
+    except Exception as exc:
+        mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        # Una validación local o un reintento de solo lectura no reclasifica el envío anterior.
+        if envio_iniciado:
+            respuesta_http = exc.response if isinstance(exc, HTTPError) else None
+            codigo_http = respuesta_http.status_code if respuesta_http is not None else None
+            error_sap = {}
+            if respuesta_http is not None:
+                try:
+                    error_sap = respuesta_http.json().get('error') or {}
+                except (ValueError, AttributeError):
+                    pass
+            codigo_sap = error_sap.get('code') if isinstance(error_sap, dict) else None
+            rechazo = (fase in ('patch_borrador', 'conversion_borrador')
+                       and codigo_http in (400, 401, 403, 404, 422) and codigo_sap is not None)
+            with transaction.atomic():
+                registro = INGRESO_SAP_SBH.objects.select_for_update().get(pk=intento.pk)
+                if registro.estado == 'ENVIANDO':
+                    prep = dict(registro.preparacion)
+                    historial = list(prep.get('historial_cierre') or [])
+                    historial.append({
+                        'fecha_iso': timezone.now().isoformat(), 'usuario_id': usuario.pk,
+                        'uuid': str(registro.clave), 'borrador_docentry': prep.get('borrador_docentry'),
+                        'fase': fase, 'patch_http': patch_http, 'http': codigo_http if codigo_http is not None else conversion_http,
+                        'codigo_sap': codigo_sap, 'error': mensaje, 'payload': registro.payload,
+                        'resultado': 'RECHAZADO' if rechazo else 'INCIERTO',
+                    })
+                    prep['historial_cierre'] = historial
+                    if rechazo:
+                        prep.pop('lotes_cierre', None)
+                    registro.preparacion = prep
+                    registro.estado = 'ERROR' if rechazo else 'INCIERTO'
+                    registro.error = mensaje
+                    registro.save(update_fields=['estado', 'error', 'preparacion', 'actualizado'])
+        return {'success': False, 'message': mensaje}
+    finally:
+        client.logout()

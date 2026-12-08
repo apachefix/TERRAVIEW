@@ -1078,7 +1078,7 @@ class ProsesaUpdatePreviewParityTests(SimpleTestCase):
             '800103',
         )
         self.assertTrue(resultado['success'])
-        client.patch_draft.assert_called_once_with(3535, preview['payload'])
+        client.patch_draft.assert_called_once_with(3535, preview['payload'], replace_collections=False)
         client.post_draft.assert_not_called()
         registrar_log.assert_called_once()
 

@@ -13,6 +13,24 @@ register = template.Library()
 
 
 @register.filter
+def puede_control_sernapesca(usuario, empresa_id):
+    from apps.home.services.trazabilidad_sernapesca import puede_mantener
+    return str(empresa_id or '') == '2' and puede_mantener(usuario)
+
+
+@register.filter
+def puede_muestreo_patio(usuario, empresa_id):
+    from apps.home.services.muestreo_patio import puede_calidad
+    return puede_calidad(usuario, empresa_id)
+
+
+@register.filter
+def puede_consultar_muestreo_patio(usuario, empresa_id):
+    from apps.home.services.muestreo_patio import puede_consultar
+    return puede_consultar(usuario, empresa_id)
+
+
+@register.filter
 def puede_ver_traslado_bodegas(usuario, empresa_id):
     return str(empresa_id or '') == '1' and traslado_bodegas.usuario_puede_ver(usuario)
 

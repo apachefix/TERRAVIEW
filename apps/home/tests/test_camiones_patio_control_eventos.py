@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from apps.home import views
 from apps.home.models import (
-    CALENDARIO, CAMION_PATIO, CITACION, EMPRESA, OPERACION_PLANTA_LOG,
+    CALENDARIO, CAMION_PATIO, CITACION, EMPRESA, MUESTREO_PATIO, OPERACION_PLANTA_LOG,
     PLANIFICACION, SECUENCIA, SYSLOGGER,
 )
 
@@ -97,6 +97,85 @@ class ControlPatioEventosTests(TestCase):
         self.assertTrue(camion['estado_operacional_fecha'])
         self.assertEqual(camion['citacion_id'], self.camiones[2].CI_NID_id)
         self.assertEqual(antes['zonas'], despues['zonas'])
+
+    def test_sbh_muestreo_solo_en_camion_vigente_y_durante_toma(self):
+        camion = self.camiones[2]
+        camion.US_ASOCIA_ID = self.user
+        camion.CPA_FFECHAASOCIACION = timezone.now() - timedelta(minutes=5)
+        camion.save(update_fields=['US_ASOCIA_ID', 'CPA_FFECHAASOCIACION'])
+        otro = CAMION_PATIO.objects.create(
+            EP_NID=self.empresas[2], CI_NID=camion.CI_NID,
+            CPA_CPATENTE='PAT222', CPA_CNOMBRE_CONDUCTOR='Otro conductor',
+            CPA_CTIPO_DOCUMENTO='GD', CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            US_GUARDIA_ID=self.user, US_ASOCIA_ID=self.user,
+            CPA_FFECHAASOCIACION=timezone.now(),
+        )
+        toma_anterior = MUESTREO_PATIO.objects.create(
+            EP_NID=self.empresas[2], CI_NID=camion.CI_NID, CPA_NID=camion,
+            patente='PAT211', inicio=timezone.now() - timedelta(minutes=3),
+        )
+        toma_actual = MUESTREO_PATIO.objects.create(
+            EP_NID=self.empresas[2], CI_NID=camion.CI_NID, CPA_NID=otro,
+            patente='PAT222',
+        )
+        pendiente = self.data(2)
+        pendientes = {c['id']: c for c in pendiente['camiones']}
+        self.assertFalse(pendientes[camion.pk]['muestreo_en_curso'])
+        self.assertFalse(pendientes[otro.pk]['muestreo_en_curso'])
+
+        toma_actual.inicio = timezone.now() - timedelta(seconds=80)
+        toma_actual.save(update_fields=['inicio'])
+        self.llamar(2)
+        activa = self.data(2)
+        activos = {c['id']: c for c in activa['camiones']}
+        self.assertFalse(activos[camion.pk]['muestreo_en_curso'])
+        self.assertTrue(activos[otro.pk]['muestreo_en_curso'])
+        self.assertEqual(activos[otro.pk]['estado_operacional'], 'llamado_planta')
+        self.assertEqual(activos[otro.pk]['x'], pendientes[otro.pk]['x'])
+        self.assertEqual(activos[otro.pk]['y'], pendientes[otro.pk]['y'])
+        self.assertEqual(activa['zonas'], pendiente['zonas'])
+
+        toma_actual.termino = timezone.now()
+        toma_actual.save(update_fields=['termino'])
+        finalizada = self.data(2)
+        self.assertFalse(any(c['muestreo_en_curso'] for c in finalizada['camiones']))
+        self.assertEqual(finalizada['zonas'], pendiente['zonas'])
+        self.assertTrue(MUESTREO_PATIO.objects.filter(pk=toma_anterior.pk).exists())
+        self.assertFalse(self.data(1)['camiones'][0]['muestreo_en_curso'])
+
+    def test_finalizar_toma_no_infiere_resultado_de_calidad(self):
+        camion = self.camiones[2]
+        camion.US_ASOCIA_ID = self.user
+        camion.CPA_FFECHAASOCIACION = timezone.now() - timedelta(minutes=4)
+        camion.save(update_fields=['US_ASOCIA_ID', 'CPA_FFECHAASOCIACION'])
+        camion.CI_NID.CI_BMUESTREO_PATIO = True
+        camion.CI_NID.save(update_fields=['CI_BMUESTREO_PATIO'])
+        toma = MUESTREO_PATIO.objects.create(
+            EP_NID=self.empresas[2], CI_NID=camion.CI_NID, CPA_NID=camion,
+            patente=camion.CPA_CPATENTE, comentario='Todo ok', inicio=timezone.now() - timedelta(minutes=2),
+            usuario_inicio=self.user, termino=timezone.now(), usuario_termino=self.user,
+        )
+        fila = self.data(2)['camiones'][0]
+        self.assertEqual(fila['estado_muestreo'], 'En espera de aprobación')
+        self.assertEqual(fila['decision_calidad'], '')
+        esperados = ['Toma finalizada', 'En espera de aprobación']
+        self.assertEqual([e['evento'] for e in fila['historial'][-2:]], esperados)
+        self.assertEqual(fila['historial'][-1]['fecha'], fila['historial'][-2]['fecha'])
+        self.assertEqual(fila['historial'][-1]['usuario'], self.user.username)
+        self.assertEqual(self.data(2)['camiones'][0]['historial'], fila['historial'])
+        for resultado, etiqueta in [('APROBADO', 'Calidad aprobada'), ('RECHAZADO', 'Calidad rechazada')]:
+            with self.subTest(resultado=resultado):
+                toma.resultado = resultado
+                toma.usuario_resultado = self.user
+                toma.fecha_resultado = timezone.now()
+                toma.save(update_fields=['resultado', 'usuario_resultado', 'fecha_resultado'])
+                fila = self.data(2)['camiones'][0]
+                self.assertEqual(fila['estado_muestreo'], etiqueta)
+                self.assertEqual([e['evento'] for e in fila['historial'][-3:]], esperados + [etiqueta])
+                self.assertEqual(self.data(2)['camiones'][0]['historial'], fila['historial'])
+                self.assertEqual(fila['decision_calidad'], etiqueta)
+                self.assertEqual(fila['historial'][-1]['evento'], etiqueta)
+                self.assertEqual(fila['historial'][-1]['usuario'], self.user.username)
 
     def test_terramar_usa_evento_asistente_bodega(self):
         self.llamar(1)

@@ -1,0 +1,11 @@
+{% if calidad_patio_estanque.aplica %}
+<div class="alert {% if calidad_patio_estanque.aprobada %}alert-success{% else %}alert-warning{% endif %} mb-3" id="calidad-patio-estanque" role="status">
+    {% if calidad_patio_estanque.aprobada %}
+    <strong>Calidad aprobada en patio</strong>
+    <div>Resultado: {{ calidad_patio_estanque.resultado }} · Responsable: {{ calidad_patio_estanque.responsable }} · Fecha: {{ calidad_patio_estanque.fecha|date:"d/m/Y H:i" }}</div>
+    {% else %}
+    <strong>Calidad en patio</strong>
+    <div>{{ calidad_patio_estanque.motivo }}</div>
+    {% endif %}
+</div>
+{% endif %}

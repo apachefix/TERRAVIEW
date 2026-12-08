@@ -5,16 +5,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
+from django.conf import settings
 
 from apps.home import views
 
 
 class TicketPesajeRutasCompartidasTests(SimpleTestCase):
-    ruta_compartida = r'\\10.98.100.26\tickets'
+    ruta_compartida = settings.TICKET_PESAJE_SHARED_PATH
     fecha_actual = date(2026, 10, 21)
 
     def test_existe_una_sola_fuente_de_verdad_para_la_unc(self):
-        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, self.ruta_compartida)
+        self.assertEqual(views.TICKET_PESAJE_SHARED_PATH, settings.TICKET_PESAJE_SHARED_PATH)
 
     @override_settings(QA_PESAJE=True)
     def test_com_ent_intenta_unc_y_continua_al_fallback_local_si_falla(self):

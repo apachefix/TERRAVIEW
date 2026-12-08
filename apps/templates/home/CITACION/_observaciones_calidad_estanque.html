@@ -1,0 +1,14 @@
+{% if observaciones_calidad_planta.aplica %}
+<div class="observaciones-calidad-planta card border-light my-3"><div class="card-body">
+    <label for="observaciones-calidad-{{ paso.orden }}"><strong>Observaciones de Calidad</strong></label>
+    {% if solo_lectura %}
+    <div class="observacion-calidad-lectura" style="white-space:pre-wrap">{{ observaciones_calidad_planta.observacion|default:"Sin observaciones registradas." }}</div>
+    {% else %}
+    <textarea id="observaciones-calidad-{{ paso.orden }}" class="form-control observacion-calidad-planta" rows="4" {% if not observaciones_calidad_planta.puede_guardar %}readonly{% endif %}>{{ observaciones_calidad_planta.observacion|default:"" }}</textarea>
+    {% if observaciones_calidad_planta.puede_guardar %}
+    <button type="button" class="btn btn-outline-primary mt-2 btn-guardar-observacion-calidad">Guardar observación</button>
+    {% endif %}
+    {% endif %}
+    <small class="d-block mt-2 observacion-calidad-autor" aria-live="polite">{% if observaciones_calidad_planta.usuario %}{{ observaciones_calidad_planta.usuario }} · {{ observaciones_calidad_planta.fecha_hora }}{% endif %}</small>
+</div></div>
+{% endif %}

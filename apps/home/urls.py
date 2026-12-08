@@ -11,6 +11,10 @@ from apps.home import tarifa_ajuste_views
 from apps.home import traslado_bodegas
 from apps.home import transferencia_sbh_views
 from apps.home.api_calidad import resultado_calidad_integracion_api
+from apps.home import muestreo_patio_views
+from apps.home import apertura_lote_views
+from apps.home import control_sernapesca_views
+from apps.home import ingreso_sap_sbh_views
 from django.contrib.auth.views import login_required
 from django.conf import settings
 from django.conf.urls.static import static
@@ -19,6 +23,11 @@ from django.conf.urls.static import static
 
 
 urlpatterns = [
+    path('pla-citacion/<int:pk>/ingreso-sbh/<str:accion>/', login_required(ingreso_sap_sbh_views.accion), name='ingreso_sbh_accion'),
+    path('operacion-planta/<int:pk>/ingreso-sbh-cierre/<str:accion>/', login_required(ingreso_sap_sbh_views.preparar_cierre), name='ingreso_sbh_preparar_cierre'),
+    path('control-sernapesca/', login_required(control_sernapesca_views.control), name='control_sernapesca'),
+    path('ingreso-camion/calidad/', login_required(muestreo_patio_views.bandeja), name='muestreo_patio_bandeja'),
+    path('ingreso-camion/calidad/<int:pk>/accion/', login_required(muestreo_patio_views.accion), name='muestreo_patio_accion'),
     path('api/sap/recepcion-transferencia/guia/', login_required(transferencia_sbh_views.consultar_guia), name='transferencia_sbh_guia'),
     path('operacion-planta/<int:pk>/transferencia-sbh/<str:tipo>/<str:accion>/', login_required(transferencia_sbh_views.documento), name='transferencia_sbh_documento'),
 
@@ -99,6 +108,7 @@ urlpatterns = [
     path('pla-citacion-ingreso-camion/<int:pk>/', login_required(views.PLANIFICACION_CITACION_INGRESO_CAMION), name='pla_citacion_ingreso_camion'),
     path('pla-citacion-avanzar-asistente/<int:pk>/', login_required(views.AVANZAR_INGRESO_CAMION_ASISTENTE), name='pla_citacion_avanzar_asistente'),
     path('pla-citacion-revision-asistente/<int:pk>/', login_required(views.PLANIFICACION_CITACION_REVISION_ASISTENTE), name='pla_citacion_revision_asistente'),
+    path('planificacion/<int:plan_id>/citacion/<int:pk>/apertura-lote/', login_required(apertura_lote_views.ventana), name='sbh_apertura_lote'),
     path('pla-citacion-editar-ingreso-asistente/<int:pk>/', login_required(views.PLANIFICACION_CITACION_EDITAR_INGRESO_ASISTENTE), name='pla_citacion_editar_ingreso_asistente'),
     path('pla-citacion-guardar-ruta-asistente/<int:pk>/', login_required(views.GUARDAR_RUTA_CAMION_ASISTENTE), name='pla_citacion_guardar_ruta_asistente'),
     path('pla-citacion-guardar-documento-despacho-sbh/<int:pk>/', login_required(views.GUARDAR_DATOS_DOCUMENTO_DESPACHO_SBH), name='pla_citacion_guardar_documento_despacho_sbh'),

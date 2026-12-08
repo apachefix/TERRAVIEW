@@ -78,6 +78,7 @@ from .sap_di_proforma import (
     sapConnect,
     validate_sap_di_company,
 )
+from apps.integrations.sap_b1.sap_config import SapConfigError
 from .general_sql_server import *
 from .general_postgres import QueryParam
 from .services.proforma_mensual import (
@@ -327,6 +328,9 @@ import os
 import uuid
 import calendar
 import json
+from apps.home.services import muestreo_patio as mp
+from apps.home.services import sbh_ruta_calidad
+from apps.home.services import ingreso_sap_sbh as ingreso_sbh
 import openpyxl
 import pandas as pd
 import requests
@@ -1325,6 +1329,16 @@ def responsables_revision_despacho_terramar_bodega_externa(
 
 def presentacion_destino_revision_preoperacional(citacion):
     """Etiquetas del listado; no decide ni ejecuta transiciones."""
+    if mp.derivacion_aplica(citacion):
+        return {
+            'codigo_responsable': 'CALIDAD',
+            'responsable_actual_label': 'Asistente Recepción',
+            'siguiente_responsable_label': 'Calidad',
+            'destino_revision_display': 'Calidad',
+            'accion_revision_display': 'Enviar a Calidad para muestreo',
+            'accion_validacion_revision_display': 'Validar y enviar a Calidad para muestreo',
+            'responsable_revision_actual_display': 'Asistente Recepción',
+        }
     if es_flujo_preoperacional_terramar(citacion):
         responsable_actual = (
             'Asistente de Despacho'
@@ -1345,8 +1359,24 @@ def presentacion_destino_revision_preoperacional(citacion):
         'siguiente_responsable_label': 'Asistente_C_D',
         'destino_revision_display': 'Asistente_C_D',
         'accion_revision_display': 'Enviar a Asistente_C_D',
+        'accion_validacion_revision_display': 'Validar y enviar a Asistente_C_D',
         'responsable_revision_actual_display': 'Asistente Recepción',
     }
+
+
+def presentacion_envio_revision_registrada(citacion, evento):
+    """La tarjeta posterior al envío usa el evento persistido, no el indicador de Planificación."""
+    if not evento or evento.LOG_COPERACION != mp.EVENTO_DERIVACION:
+        return {'envio_revision_a_calidad': False, 'estado_muestreo_envio': ''}
+    camion = mp.camion_actual(citacion)
+    if not camion:
+        estado = 'Pendiente de asociación'
+    else:
+        toma = mp.toma_actual(citacion, camion)
+        estado = (('Aprobado en patio' if toma.resultado == 'APROBADO' else 'Rechazado en patio' if toma.resultado == 'RECHAZADO' else 'Pendiente de resultado') if toma and toma.termino and es_flujo_recepcion_estanque_sbh(citacion) else
+                  'Finalizada' if toma and toma.termino else
+                  'En curso' if toma and toma.inicio else 'Pendiente de toma')
+    return {'envio_revision_a_calidad': True, 'estado_muestreo_envio': estado}
 
 
 def es_flujo_preoperacional_terramar(citacion):
@@ -2378,6 +2408,15 @@ def CREAR_PLANIFICACION_CITACION(request):
                         'message': mensaje_tipo_recepcion,
                     }, status=400)
                 item['tipo_origen_recepcion'] = tipo_recepcion_sbh
+                if flujo_recepcion_sbh == 'INGRESO_MERCADERIA':
+                    # La secuencia viene del catálogo validado, nunca del código
+                    # ni de una marca residual enviados por el navegador.
+                    item['_muestreo_patio'] = None
+                    if mp.secuencia_en_alcance(item['_secuencia_codigo']):
+                        try:
+                            item['_muestreo_patio'] = mp.normalizar_respuesta(item.get('muestreo_patio'))
+                        except ValueError as exc:
+                            return JsonResponse({'success': False, 'message': str(exc)}, status=400)
                 almacen_destino = str(item.get('almacen_destino') or '').strip()
                 estanque_destino = str(item.get('estanque_destino') or '').strip()
                 if not almacen_destino or not estanque_destino:
@@ -2510,6 +2549,7 @@ def CREAR_PLANIFICACION_CITACION(request):
         for indice_citacion, item in enumerate(citaciones_data, start=1):
             if str(item.get('tipo_operacion', tipo_operacion) or '').strip().upper() != CIT_RECEPCION:
                 continue
+            item.pop('_apertura_lote_verificada', None)
             if es_recepcion_terramar or es_recepcion_transferencia_sbh:
                 continue
             if item.get('_secuencia_codigo') == SECUENCIA_RECEPCION_PROSESA_PISO_2:
@@ -2560,6 +2600,10 @@ def CREAR_PLANIFICACION_CITACION(request):
             item['docentry'] = item['sap_opor_id']
             item['pedido'] = str(linea_sap.get('DocNum') or item.get('pedido') or '')
             item['line_num'] = linea_sap['LineNum']
+            if (Empresa == ID_ACEITES_SBH and flujo_recepcion_sbh == 'INGRESO_MERCADERIA'
+                    and not str(item.get('_secuencia_codigo') or '').startswith('RECEPCION_NEW_JERSEY_')):
+                from apps.home.sap_di_api import _requiere_apertura_lote
+                item['_apertura_lote_verificada'] = _requiere_apertura_lote(linea_sap)
         if empresa_es_terramar_chile(Empresa):
             for item in citaciones_data:
                 if (
@@ -2978,6 +3022,7 @@ def CREAR_PLANIFICACION_CITACION(request):
                 CI_NCUPO=siguiente_numero_cupo + i,
                 CI_CTIPO=item.get('tipo_operacion', tipo_operacion),
                 CI_CTIPO_FLETE=item.get('tipo_carga', ''),
+                CI_BMUESTREO_PATIO=(item.get('_muestreo_patio') if Empresa == 2 and tipo_item_citacion == CIT_RECEPCION and flujo_recepcion_sbh == 'INGRESO_MERCADERIA' else None),
                 CI_CESTADO='Despacho Programado' if tipo_item_citacion == 'DESPACHO' else 'Insumo Programado',
                 CI_CCOMENTARIO='' if tipo_item_citacion == 'DESPACHO' else item.get('observacion', ''),
                 CI_BHABILITADO=True,
@@ -3020,7 +3065,9 @@ def CREAR_PLANIFICACION_CITACION(request):
                 citacion,
                 {**item, 'proveedor_sap': proveedor_sap},
                 usuario=usuario,
-                origen_default='planificacion'
+                origen_default='planificacion',
+                apertura_verificada=(item['_apertura_lote_verificada']
+                                    if '_apertura_lote_verificada' in item else ...),
             )
             operacion_new_jersey = crear_operacion_new_jersey_proceso_1(
                 citacion,
@@ -3949,6 +3996,7 @@ def usuario_puede_ver_control_camion_patio_empresa(user, empresa_id):
         usuario_puede_ver_control_camion_patio(user)
         or usuario_es_asistente_despacho_empresa(user, empresa_id)
         or tb.usuario_puede_consultar_control_camion(user, empresa_id)
+        or mp.puede_calidad(user, empresa_id)
     )
 
 
@@ -5507,6 +5555,7 @@ def _serializar_camion_patio(camion):
         'telefono_codigo_pais': telefono_precarga['country_code'],
         'telefono_completo': telefono_precarga['full_number'],
         'transportista': datos_precarga['transportista'],
+        'rut_transportista': camion.CPA_CRUT_TRANSPORTISTA or '',
         'proveedor': camion.CPA_CPROVEEDOR_DECLARADO or '',
         'insumo_declarado_guia': camion.CPA_CINSUMO_DECLARADO_GUIA or '',
         'tipo_recepcion': camion.CPA_CTIPO_RECEPCION or '',
@@ -5837,6 +5886,87 @@ def excluir_camiones_patio_ingresados_planta(queryset, empresa_id):
     )
 
 
+def _con_planificacion_control_patio(queryset, empresa_id):
+    queryset = queryset.select_related('CON_NID', 'CI_NID__detalle_operacional', 'CI_NID__SC_NID', 'CI_NID__PL_NID').prefetch_related(
+        Prefetch('CI_NID__citacion_item_set', queryset=CITACION_ITEM.objects.select_related('IT_NID').order_by('pk'),
+                 to_attr='items_control_patio'),
+        Prefetch('CI_NID__detalle_despacho', queryset=CITACION_DESPACHO_DETALLE.objects.only(
+            'CI_NID', 'CDD_CSAP_NOMBRE_PRODUCTO', 'CDD_CDESTINO', 'CDD_CCONDUCTOR', 'CDD_CBODEGA')),
+    )
+    if empresa_id == ID_ACEITES_SBH:
+        estanque = DATO_OPERACION.objects.filter(
+            EP_NID_id=empresa_id, CI_NID_id=OuterRef('CI_NID_id'), SC_NID_id=OuterRef('CI_NID__SC_NID_id'),
+            CAMP_NID__CA_CCODIGO='ETA3_ESTANQUE',
+        ).order_by('-id')
+        reserva = ESTANQUE_RESERVA.objects.filter(
+            EP_NID_id=empresa_id, CI_NID_id=OuterRef('CI_NID_id'), ER_CESTADO=ESTANQUE_RESERVA.ESTADO_OCUPADO,
+        ).order_by('-ER_FFECHA_ASIGNACION', '-id')
+        preparacion = DATO_OPERACION.objects.filter(
+            EP_NID_id=empresa_id, CI_NID_id=OuterRef('CI_NID_id'),
+            CAMP_NID__CA_CCODIGO=CAMPO_PREPARACION_DESCARGA,
+        ).order_by('-id')
+        return queryset.annotate(preparacion_descarga=Subquery(preparacion.values('DO_CVALOR')[:1]), estanque_actual=Subquery(estanque.values('DO_CVALOR')[:1]),
+                                 estanque_reservado=Subquery(reserva.values('ER_CESTANQUE')[:1]))
+    return queryset.select_related('CI_NID__CON_NID', 'CI_NID__detalle_recepcion_terramar__CON_NID',
+                                   'CI_NID__detalle_traslado_bodega__TBU_DESTINO_NID')
+
+
+def _datos_ingreso_control_patio(camion):
+    return {
+        'conductor': str(camion.CPA_CNOMBRE_CONDUCTOR or '').strip()
+                     or _nombre_conductor_patio(camion.CON_NID) or 'Sin informacion',
+        'transportista': str(camion.CPA_CTRANSPORTISTA_DECLARADO or '').strip() or 'Sin informacion',
+    }
+
+
+def _datos_citacion_control_patio(camion):
+    citacion = camion.CI_NID
+    if not citacion or citacion.EP_NID_id != camion.EP_NID_id:
+        return {}
+    detalle = _detalle_operacional_citacion(citacion)
+    despacho = _detalle_despacho_citacion_patio(citacion)
+    insumo = getattr(despacho, 'CDD_CSAP_NOMBRE_PRODUCTO', '') or getattr(detalle, 'CDO_CINSUMO', '')
+    if not insumo:
+        insumo = ', '.join(dict.fromkeys(i.IT_NID.IT_CNOMBRE for i in citacion.items_control_patio
+                                         if i.IT_NID_id and i.IT_NID.IT_CNOMBRE))
+    comunes = {
+        'planificacion_id': citacion.PL_NID_id or 'Sin registrar',
+        'tipo_operacion': citacion.CI_CTIPO or getattr(citacion.PL_NID, 'PL_CTIPOCUPO', '') or 'Sin registrar',
+        'secuencia_operacional': getattr(citacion.SC_NID, 'SE_CNOMBRE', '') or 'Sin registrar',
+    }
+    if camion.EP_NID_id == ID_ACEITES_SBH:
+        try:
+            preparacion = json.loads(camion.preparacion_descarga or '{}')
+        except (TypeError, ValueError):
+            preparacion = {}
+        if not isinstance(preparacion, dict):
+            preparacion = {}
+        destino = (_texto_operacional_listado(preparacion.get('estanque_destino'))
+                   or _texto_operacional_listado(camion.estanque_actual)
+                   or _texto_operacional_listado(getattr(detalle, 'CDO_CESTANQUE_DESTINO', ''))
+                   or camion.estanque_reservado or getattr(despacho, 'CDD_CDESTINO', '')
+                   or getattr(detalle, 'CDO_CALMACEN_DESTINO', ''))
+        if _tipo_citacion_patio(citacion) == CIT_DESPACHO:
+            destino = getattr(despacho, 'CDD_CDESTINO', '') or destino
+        return {
+            **comunes,
+            'insumo_citacion': insumo or 'Sin registrar', 'destino_citacion': destino or 'Sin registrar',
+        }
+    recepcion = _detalle_recepcion_terramar_citacion_patio(citacion)
+    traslado = getattr(citacion, 'detalle_traslado_bodega', None)
+    conductor = (getattr(traslado, 'TBD_CCONDUCTOR', '') or getattr(despacho, 'CDD_CCONDUCTOR', '')
+                 or getattr(recepcion, 'RTD_CCONDUCTOR', '')
+                 or _nombre_conductor_patio(getattr(recepcion, 'CON_NID', None) or citacion.CON_NID)
+                 or camion.CPA_CNOMBRE_CONDUCTOR)
+    return {
+        **comunes,
+        'conductor_citacion': conductor,
+        'insumo_citacion': getattr(traslado, 'TBD_CINSUMO', '') or insumo or 'Sin registrar',
+        'bodega_destino': (getattr(traslado, 'destino_nombre', '') or getattr(recepcion, 'RTD_CBODEGA', '')
+                           or getattr(despacho, 'CDD_CBODEGA', '') or getattr(detalle, 'CDO_CALMACEN_DESTINO', '') or 'Sin registrar'),
+    }
+
+
 def _camiones_patio_en_control_queryset(empresa_id):
     queryset = CAMION_PATIO.objects.select_related(
         'CI_NID',
@@ -5955,7 +6085,7 @@ def _datos_evento_control_patio(camion, eventos):
     }
 
 
-def _serializar_camion_control_patio(camion, indice_zona, zona, ahora=None, eventos=None):
+def _serializar_camion_control_patio(camion, indice_zona, zona, ahora=None, eventos=None, muestreo_en_curso=False):
     ahora = ahora or timezone.now()
     llegada = camion.CPA_FFECHALLEGADA or camion.CPA_FFECHACREACION or ahora
     if timezone.is_naive(llegada):
@@ -5981,8 +6111,7 @@ def _serializar_camion_control_patio(camion, indice_zona, zona, ahora=None, even
         'hora_llegada_iso': llegada_local.isoformat(),
         'tiempo_segundos': segundos,
         'tiempo_patio': _formatear_tiempo_patio(segundos),
-        'transportista': camion.CPA_CTRANSPORTISTA_DECLARADO or 'Sin informacion',
-        'conductor': camion.CPA_CNOMBRE_CONDUCTOR or 'Sin informacion',
+        **_datos_ingreso_control_patio(camion),
         'telefono': split_legacy_phone(camion.CPA_CCODIGO_PAIS_TELEFONO, camion.CPA_CTELEFONO_CONDUCTOR)['local_number'],
         'telefono_codigo_pais': split_legacy_phone(camion.CPA_CCODIGO_PAIS_TELEFONO, camion.CPA_CTELEFONO_CONDUCTOR)['country_code'],
         'telefono_completo': split_legacy_phone(camion.CPA_CCODIGO_PAIS_TELEFONO, camion.CPA_CTELEFONO_CONDUCTOR)['full_number'],
@@ -6002,13 +6131,61 @@ def _serializar_camion_control_patio(camion, indice_zona, zona, ahora=None, even
         'x': round(slot['x'], 2),
         'y': round(slot['y'], 2),
         'rotacion': slot['rotacion'],
+        'muestreo_en_curso': muestreo_en_curso,
         **_datos_evento_control_patio(camion, eventos or {}),
+        **_datos_citacion_control_patio(camion),
     }
 
 
+def _historial_muestreo_control_patio(camiones):
+    """Eventos de la asociación vigente; una derivación anterior no pasa al reemplazo."""
+    historial = {}
+    citas = {c.CI_NID_id for c in camiones if c.CI_NID_id}
+    actuales = {}
+    for cita, camion_id in CAMION_PATIO.objects.filter(
+        EP_NID_id=2, CI_NID_id__in=citas, CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+        US_ASOCIA_ID__isnull=False, CPA_FFECHAASOCIACION__isnull=False,
+    ).order_by('-CPA_FFECHAASOCIACION', '-id').values_list('CI_NID_id', 'id'):
+        actuales.setdefault(cita, camion_id)
+    derivaciones = {}
+    for log in SYSLOGGER.objects.filter(
+        EP_NID_id=2, LOG_COPERACION=mp.EVENTO_DERIVACION,
+        LOG_CADD1__in=[str(pk) for pk in citas], LOG_FFECHAREGISTRO__isnull=False,
+    ).select_related('US_NID').order_by('LOG_FFECHAREGISTRO', 'pk'):
+        derivaciones.setdefault(log.LOG_CADD1, []).append(log)
+    tomas = {
+        (t.CI_NID_id, t.CPA_NID_id, t.patente): t
+        for t in MUESTREO_PATIO.objects.filter(
+            EP_NID_id=2, CPA_NID_id__in=actuales.values(), CI_NID_id__in=citas,
+        ).select_related('usuario_inicio', 'usuario_termino', 'usuario_resultado')
+    }
+    for camion in camiones:
+        if actuales.get(camion.CI_NID_id) != camion.pk:
+            continue
+        eventos = []
+        solicitud = next((log for log in derivaciones.get(str(camion.CI_NID_id), ())
+                          if log.LOG_FFECHAREGISTRO >= camion.CPA_FFECHAASOCIACION), None)
+        if solicitud:
+            eventos.append(('En espera de muestreo', solicitud.LOG_FFECHAREGISTRO, solicitud.US_NID))
+        toma = tomas.get((camion.CI_NID_id, camion.pk, mp.patente_actual(camion)))
+        if toma and toma.inicio:
+            eventos.append(('En muestreo', toma.inicio, toma.usuario_inicio))
+        if toma and toma.termino:
+            eventos.append(('Toma finalizada', toma.termino, toma.usuario_termino))
+            if mp.derivacion_aplica(camion.CI_NID):
+                eventos.append(('En espera de aprobación', toma.termino, toma.usuario_termino))
+        decision = None
+        if toma and toma.resultado in ('APROBADO', 'RECHAZADO'):
+            etiqueta = 'Calidad aprobada' if toma.resultado == 'APROBADO' else 'Calidad rechazada'
+            decision = (etiqueta, toma.fecha_resultado, toma.usuario_resultado)
+        historial[camion.pk] = eventos, decision
+    return historial
+
+
 def _serializar_camiones_control_patio(empresa_id):
-    camiones = list(_camiones_patio_en_control_queryset(empresa_id))
+    camiones = list(_con_planificacion_control_patio(_camiones_patio_en_control_queryset(empresa_id), empresa_id))
     eventos = _eventos_operacionales_control_patio(camiones)
+    muestras = _historial_muestreo_control_patio(camiones) if empresa_id == 2 and camiones else {}
     ahora = timezone.now()
     indices_por_zona = {}
     data = []
@@ -6016,7 +6193,28 @@ def _serializar_camiones_control_patio(empresa_id):
         zona = _zona_patio_control_camion(camion)
         indice_zona = indices_por_zona.get(zona, 0)
         indices_por_zona[zona] = indice_zona + 1
-        data.append(_serializar_camion_control_patio(camion, indice_zona, zona, ahora, eventos))
+        muestreo, decision = muestras.get(camion.pk, ([], None))
+        estado_muestra = decision[0] if decision else (muestreo[-1][0] if muestreo else '')
+        fila = _serializar_camion_control_patio(
+            camion, indice_zona, zona, ahora, eventos,
+            muestreo_en_curso=estado_muestra == 'En muestreo',
+        )
+        historial = [('Ingreso en patio', camion.CPA_FFECHALLEGADA, camion.US_GUARDIA_ID),
+                     ('Asociación a citación', camion.CPA_FFECHAASOCIACION, camion.US_ASOCIA_ID)]
+        historial.extend(muestreo)
+        if decision:
+            historial.append(decision)
+        fila['decision_calidad'] = decision[0] if decision else ''
+        evento = eventos.get(camion.CI_NID_id)
+        if evento and evento['fecha']:
+            historial.append((evento['etiqueta'], evento['fecha'], evento['usuario']))
+        fila.update(cupo=indice_zona + 1, estado_muestreo=estado_muestra, historial=[
+            {'evento': nombre, 'fecha': timezone.localtime(fecha).strftime('%d/%m/%Y %H:%M:%S'),
+             'usuario': str(usuario or '')}
+            for nombre, fecha, usuario in sorted(
+                (e for e in historial if e[1]), key=lambda e: e[1])
+        ])
+        data.append(fila)
     return data
 
 
@@ -6030,18 +6228,21 @@ def _salidas_autorizadas_control_patio(empresa_id):
         EP_NID_id=empresa_id, CI_NID_id=OuterRef('CI_NID_id'),
         OPL_CPASO='Confirmar Salida', OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
     )
-    camiones = list(CAMION_PATIO.objects.select_related('CI_NID').filter(
+    queryset = CAMION_PATIO.objects.filter(
         EP_NID_id=empresa_id, CPA_CESTADO__in=CAMION_PATIO.ESTADOS_ACTIVOS,
         CI_NID__isnull=False, CI_NID__CI_BARCHIVADO=False,
     ).annotate(_salida=Exists(salida), _confirmado=Exists(confirmado)).filter(
         _salida=True, _confirmado=False,
-    ).exclude(pk__in=_camiones_patio_en_control_queryset(empresa_id).values('pk')))
+    ).exclude(pk__in=_camiones_patio_en_control_queryset(empresa_id).values('pk'))
+    camiones = list(_con_planificacion_control_patio(queryset, empresa_id))
     eventos = _eventos_operacionales_control_patio(camiones)
     return [dict(
         id=camion.pk, patente=camion.CPA_CPATENTE or '',
         citacion_id=camion.CI_NID_id, numero_citacion=camion.CI_NID_id,
         estado_visible=_estado_visible_camion_patio(camion),
+        **_datos_ingreso_control_patio(camion),
         **_datos_evento_control_patio(camion, eventos),
+        **_datos_citacion_control_patio(camion),
     ) for camion in camiones if eventos.get(camion.CI_NID_id, {}).get('codigo') == 'salida_autorizada']
 
 
@@ -6480,10 +6681,12 @@ def _validar_documentos_compartidos_recepcion_sbh(
     tipo_recepcion,
     sui,
     fecha_vencimiento_producto,
+    *,
+    exigir_sui=True,
 ):
     if tipo_recepcion not in TIPOS_RECEPCION_CAMION_PATIO_SBH_HISTORICOS:
         return
-    if tipo_recepcion in {'IMPORTACION', 'EXTRANJERO'} and not str(sui or '').strip():
+    if exigir_sui and tipo_recepcion in {'IMPORTACION', 'EXTRANJERO'} and not str(sui or '').strip():
         raise ValueError('Debe ingresar SUI.')
     if not str(fecha_vencimiento_producto or '').strip():
         raise ValueError('Debe ingresar fecha de vencimiento.')
@@ -6536,6 +6739,18 @@ def _sincronizar_bodega_recepcion_terramar(citacion, bodega, usuario=None):
 def _render_camiones_patio_registrar(request, empresa_id, form_data=None, status=200):
     if form_data is None and empresa_id == 2 and request.GET.get('operacion') == 'TRANSFERENCIA':
         form_data = {'es_despacho': 'TRANSFERENCIA', 'transporte_a_cargo': 'TERRAMAR'}
+    if empresa_id == 2 and form_data and (form_data.get('transporte_a_cargo') == 'TERRAMAR'
+            or (form_data.get('es_despacho') not in ('1','TRANSFERENCIA') and form_data.get('transportista_id'))):
+        form_data = form_data.copy()
+        seleccionado = str(form_data.get('transportista_id') or '')
+        maestro = (queryset_transportistas_validos_ingreso_camion(2, estrictamente_empresa=True)
+                   .filter(pk=seleccionado).first()) if seleccionado.isdigit() else None
+        rut_maestro = str(getattr(maestro, 'SN_CRUT', '') or '').strip()
+        form_data['rut_transportista_maestro'] = rut_maestro
+        if rut_maestro:
+            form_data['rut_transportista'] = rut_maestro
+        if maestro:
+            form_data['transportista'] = maestro.SN_CRAZONSOCIAL
     camiones_pendientes = CAMION_PATIO.objects.filter(
         EP_NID_id=empresa_id,
         CPA_CESTADO=CAMION_PATIO.ESTADO_PENDIENTE_ASOCIACION,
@@ -6889,6 +7104,20 @@ def CAMIONES_PATIO_REGISTRAR(request):
                 ).strip()
             )
         )
+        transportista_sbh = None
+        if Empresa == ID_ACEITES_SBH and (transporte_a_cargo == 'TERRAMAR' or (
+                not es_despacho and not es_transferencia and request.POST.get('transportista_id'))):
+            transportista_id = str(request.POST.get('transportista_id') or '').strip()
+            if not transportista_id.isdigit():
+                messages.error(request, 'Debe seleccionar un transportista válido de SBH.')
+                return _render_camiones_patio_registrar(request, Empresa, request.POST, status=400)
+            transportista_sbh = queryset_transportistas_validos_ingreso_camion(
+                Empresa, estrictamente_empresa=True,
+            ).filter(pk=transportista_id).first()
+            if not transportista_sbh:
+                messages.error(request, 'El transportista seleccionado no pertenece al maestro habilitado de SBH.')
+                return _render_camiones_patio_registrar(request, Empresa, request.POST, status=400)
+            transportista = transportista_sbh.SN_CRAZONSOCIAL
         if (
             transporte_cliente
             and not es_despacho
@@ -6901,18 +7130,15 @@ def CAMIONES_PATIO_REGISTRAR(request):
             return _render_camiones_patio_registrar(
                 request, Empresa, request.POST, status=400,
             )
-        if Empresa == ID_ACEITES_SBH and transporte_a_cargo == 'TERRAMAR':
-            transportista_id = str(request.POST.get('transportista_id') or '').strip()
-            if not transportista_id.isdigit():
-                messages.error(request, 'Debe seleccionar un transportista válido de SBH.')
+        rut_transportista = None
+        if Empresa == ID_ACEITES_SBH and not es_despacho and not es_transferencia:
+            from apps.home.services.sbh_transporte import resolver_rut_ingreso
+            try:
+                rut_transportista = resolver_rut_ingreso(request.POST.get('rut_transportista'),
+                    transportista_sbh)
+            except ValueError as exc:
+                messages.error(request, str(exc))
                 return _render_camiones_patio_registrar(request, Empresa, request.POST, status=400)
-            transportista_sbh = queryset_transportistas_validos_ingreso_camion(
-                Empresa, estrictamente_empresa=True,
-            ).filter(pk=transportista_id).first()
-            if not transportista_sbh:
-                messages.error(request, 'El transportista seleccionado no pertenece al maestro habilitado de SBH.')
-                return _render_camiones_patio_registrar(request, Empresa, request.POST, status=400)
-            transportista = transportista_sbh.SN_CRAZONSOCIAL
         conductor_maestro = None
         if not conductor_manual:
             conductor_id = str(request.POST.get('conductor_id') or '').strip()
@@ -6974,6 +7200,7 @@ def CAMIONES_PATIO_REGISTRAR(request):
                     tipo_recepcion,
                     sui,
                     fecha_vencimiento_producto,
+                    exigir_sui=False,
                 )
             except ValueError as exc:
                 messages.error(request, str(exc))
@@ -7093,6 +7320,8 @@ def CAMIONES_PATIO_REGISTRAR(request):
                 CPA_CTELEFONO_CONDUCTOR=telefono_conductor,
                 CPA_CCODIGO_PAIS_TELEFONO=telefono_codigo_pais,
                 CPA_CTRANSPORTISTA_DECLARADO=transportista,
+                CPA_CRUT_TRANSPORTISTA=rut_transportista,
+                CPA_CPATENTE_RAMPLA=(str(request.POST.get('patente_rampla') or '').strip().upper() or None) if rut_transportista else None,
                 CPA_CPROVEEDOR_DECLARADO=proveedor,
                 CPA_CINSUMO_DECLARADO_GUIA=insumo_declarado_guia,
                 CPA_CTIPO_RECEPCION=tipo_recepcion,
@@ -7254,6 +7483,11 @@ def CAMIONES_PATIO_MAPA(request):
 
 
 def CAMIONES_PATIO_CONTROL(request):
+    empresas = [(pk, nombre) for pk, nombre in ((2, 'Aceites SBH'), (1, 'Terramar Harinas'))
+                if _usuario_tiene_acceso_empresa(request.user, pk)
+                and usuario_puede_ver_control_camion_patio_empresa(request.user, pk)]
+    if not obtener_empresa_request_id(request) and empresas:
+        return redirect(f"{reverse('camiones_patio_control')}?_empresa_id={empresas[0][0]}")
     Empresa = Verificar_empresa(request)
     if Empresa is None:
         messages.error(request, 'Debe seleccionar una empresa.')
@@ -7269,7 +7503,7 @@ def CAMIONES_PATIO_CONTROL(request):
         'salidas_autorizadas_control': salidas_autorizadas,
         'zonas_control': zonas,
         'empresa_activa_id': Empresa,
-        'patio_base_image': _generar_base_control_patio(),
+        'empresas_control': empresas,
         'total_camiones_control': len(camiones),
         'total_pendientes_control': sum(1 for camion in camiones if camion['estado'] == CAMION_PATIO.ESTADO_PENDIENTE_ASOCIACION),
         'total_asociados_control': sum(1 for camion in camiones if camion['estado'] == CAMION_PATIO.ESTADO_ASOCIADO_CITACION),
@@ -7279,7 +7513,11 @@ def CAMIONES_PATIO_CONTROL(request):
 
 
 def CAMIONES_PATIO_CONTROL_DATA(request):
-    Empresa = Verificar_empresa(request)
+    Empresa = obtener_empresa_request_id(request)
+    if Empresa is None:
+        Empresa = Verificar_empresa(request)
+    elif not _usuario_tiene_acceso_empresa(request.user, Empresa):
+        return JsonResponse({'success': False, 'message': 'Sin acceso a la empresa.'}, status=403)
     if Empresa is None:
         return JsonResponse({'success': False, 'message': 'Debe seleccionar una empresa.'}, status=400)
     if not usuario_puede_ver_control_camion_patio_empresa(request.user, Empresa):
@@ -7289,6 +7527,7 @@ def CAMIONES_PATIO_CONTROL_DATA(request):
     zonas = _estadisticas_zonas_control(camiones)
     return JsonResponse({
         'success': True,
+        'empresa_id': Empresa,
         'camiones': camiones,
         'salidas_autorizadas': salidas_autorizadas,
         'zonas': zonas,
@@ -7683,7 +7922,7 @@ def _normalizar_datos_edicion_camion_patio(post, camion):
         'transporte_a_cargo': transporte_a_cargo,
         'CPA_CTRANSPORTISTA_DECLARADO': (
             valor('transportista', 'CPA_CTRANSPORTISTA_DECLARADO')
-            if es_despacho_sbh or transporte_a_cargo == 'TERRAMAR'
+            if es_despacho_sbh or transporte_a_cargo == 'TERRAMAR' or _es_camion_recepcion_sbh_patio(camion)
             else 'CLIENTE'
         ),
         'CPA_CNOMBRE_CONDUCTOR': valor('conductor', 'CPA_CNOMBRE_CONDUCTOR'),
@@ -7698,6 +7937,18 @@ def _normalizar_datos_edicion_camion_patio(post, camion):
         'CPA_COBSERVACION': valor('observacion', 'CPA_COBSERVACION'),
     }
     if _es_camion_recepcion_sbh_patio(camion):
+        from apps.home.services.sbh_transporte import resolver_rut_ingreso
+        cambia_transporte = (transporte_a_cargo != camion.transporte_a_cargo
+            or datos['CPA_CTRANSPORTISTA_DECLARADO'] != str(camion.CPA_CTRANSPORTISTA_DECLARADO or '').strip())
+        maestro = None
+        transportista_id = str(post.get('transportista_id') or '')
+        if transporte_a_cargo == 'TERRAMAR' and transportista_id:
+            maestro = (queryset_transportistas_validos_ingreso_camion(2, estrictamente_empresa=True)
+                       .filter(pk=transportista_id).first()) if transportista_id.isdigit() else None
+            if not maestro:
+                raise ValueError('Debe seleccionar un transportista válido de SBH.')
+        datos['CPA_CRUT_TRANSPORTISTA'] = resolver_rut_ingreso(
+            post.get('rut_transportista', '' if cambia_transporte else camion.CPA_CRUT_TRANSPORTISTA), maestro)
         tipo_recepcion_post = str(post.get('tipo_recepcion') or '').strip()
         tipo_recepcion = _normalizar_tipo_recepcion_camion_patio_sbh(
             tipo_recepcion_post or camion.CPA_CTIPO_RECEPCION,
@@ -7803,6 +8054,8 @@ def _normalizar_datos_edicion_camion_patio(post, camion):
     return datos
 
 def _actualizar_datos_operacionales_desde_camion_patio(camion, citacion, usuario):
+    if camion.CPA_CRUT_TRANSPORTISTA:
+        guardar_dato_operacion_codigo(citacion, 'ING_RUT_TRANSPORTISTA', camion.CPA_CRUT_TRANSPORTISTA, usuario, etiqueta='RUT transportista del viaje')
     datos_operacion = [
         ('ING_PATENTE', camion.CPA_CPATENTE, 'Patente'),
         ('ING_NOMBRE_CONDUCTOR', camion.CPA_CNOMBRE_CONDUCTOR, 'Nombre conductor'),
@@ -8239,6 +8492,8 @@ def CAMIONES_PATIO_PENDIENTES_CITACION(request, pk):
 
 def _copiar_datos_camion_patio_a_citacion(camion, citacion, usuario):
     datos_guardados = []
+    if camion.CPA_CRUT_TRANSPORTISTA:
+        datos_guardados.append(guardar_dato_operacion_codigo(citacion, 'ING_RUT_TRANSPORTISTA', camion.CPA_CRUT_TRANSPORTISTA, usuario, etiqueta='RUT transportista del viaje'))
     _sincronizar_bodega_recepcion_terramar(
         citacion,
         getattr(camion, 'CPA_CBODEGA', ''),
@@ -8617,6 +8872,7 @@ def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, orig
     log_avanza_existe = SYSLOGGER.objects.filter(LOG_COPERACION=operacion_avance, LOG_CADD1=str(citacion.id)).exists()
     if (camion_verificado.CPA_CESTADO != CAMION_PATIO.ESTADO_ASOCIADO_CITACION or camion_verificado.CI_NID_id != citacion.id or not log_asociacion.id or not log_ingreso_existe or not log_avanza_existe or not datos_guardados):
         raise RuntimeError('La asociación no superó la verificación de persistencia en BD.')
+    mp.asegurar_disponibilidad(citacion, usuario)
     return {'datos_guardados': datos_guardados, 'adjuntos_guardados': adjuntos_guardados, 'log_asociacion': log_asociacion, 'siguiente_etapa': siguiente_etapa}
 
 def CAMION_PATIO_ASOCIAR(request, pk):
@@ -9064,6 +9320,7 @@ def AJAX_TRANSPORTISTAS_INGRESO_CAMION(request):
             'id': razon_social,
             'text': f'{razon_social} ({rut_visual})' if rut_visual else razon_social,
             'rut': rut_visual or None,
+            'nombre': razon_social,
             'socionegocio_id': transportista.id,
         })
 
@@ -9821,10 +10078,16 @@ def validar_estanque_recepcion_persistido(citacion, datos=None):
             or ('almacen' in datos and normalizar_almacen_planificacion(datos.get('almacen')) != almacen)
         ):
             return estanque, 'El destino fue modificado. Debe guardar el estanque antes de continuar.'
-        if not obtener_dato_estanque_operacional(citacion) and str(
-            datos.get('documentos_revisados') or ''
-        ).lower() not in {'1', 'true', 'on', 'si', 'sí'}:
-            return estanque, 'Debe confirmar que revisó los documentos antes de continuar.'
+        documentos_enviados = str(datos.get('documentos_revisados') or '').lower() in {
+            '1', 'true', 'on', 'si', 'sí',
+        }
+        if not obtener_dato_estanque_operacional(citacion) and not documentos_enviados:
+            confirmacion_patio = (
+            ingreso_sbh.aplica(citacion)
+                and ingreso_sbh.confirmacion_documental_vigente(citacion)
+            )
+            if not confirmacion_patio:
+                return estanque, 'Debe confirmar que revisó los documentos antes de continuar.'
     return estanque, ''
 
 
@@ -10881,6 +11144,26 @@ def datos_adicionales_calidad_recepcion_sbh(
     }
 
 
+def datos_muestreo_patio_resumen(citacion):
+    """Estado físico del vínculo actual; no representa aprobación de Calidad."""
+    if getattr(getattr(citacion, 'SC_NID', None), 'SE_CCODIGO', '') == SECUENCIA_RECEPCION_PROSESA_PISO_2:
+        return 'No aplica', 'No aplica'
+    respuesta = getattr(citacion, 'CI_BMUESTREO_PATIO', None)
+    if respuesta is None:
+        return 'Sin información', 'Sin información'
+    if respuesta is False:
+        return 'No', 'No aplica'
+    if mp.derivacion_aplica(citacion) and not mp.derivada(citacion):
+        return 'Sí', 'Pendiente de derivación a Calidad'
+    camion = mp.camion_actual(citacion)
+    if not camion:
+        return 'Sí', 'Pendiente de asociación'
+    toma = mp.toma_actual(citacion, camion)
+    estado = ('Finalizada' if toma and toma.termino else
+              'En curso' if toma and toma.inicio else 'Pendiente de toma')
+    return 'Sí', estado
+
+
 def datos_operacionales_resumen_planificacion(citacion, detalle_operacional, datos_operacion=None):
     datos_operacion = datos_operacion or {}
     snapshot_recepcion_sbh = datos_snapshot_recepcion_sbh_presentacion(
@@ -10889,6 +11172,15 @@ def datos_operacionales_resumen_planificacion(citacion, detalle_operacional, dat
         datos_operacion,
     )
     if snapshot_recepcion_sbh is not None:
+        if not es_flujo_recepcion_transferencia_sbh(citacion):
+            muestreo, estado = datos_muestreo_patio_resumen(citacion)
+            snapshot_recepcion_sbh['¿Requiere muestreo en patio de camiones?'] = muestreo
+            snapshot_recepcion_sbh['Estado de la muestra en patio'] = estado
+            from apps.home.services import apertura_lote
+            apertura = apertura_lote.requisito(citacion, detalle_operacional)
+            snapshot_recepcion_sbh['¿Requiere Apertura de Lote?'] = (
+                'Sí' if apertura is True else 'No' if apertura is False else 'No verificado'
+            )
         return [
             {'label': etiqueta, 'value': valor}
             for etiqueta, valor in snapshot_recepcion_sbh.items()
@@ -10927,7 +11219,8 @@ def datos_operacionales_resumen_planificacion(citacion, detalle_operacional, dat
     ]
 
 
-def guardar_detalle_operacional_citacion(citacion, data, usuario=None, origen_default='planificacion'):
+def guardar_detalle_operacional_citacion(citacion, data, usuario=None, origen_default='planificacion',
+                                         apertura_verificada=...):
     proveedor_sap = (
         data.get('proveedor_sap')
         or data.get('proveedor_nombre')
@@ -10935,6 +11228,9 @@ def guardar_detalle_operacional_citacion(citacion, data, usuario=None, origen_de
         or ''
     )
     es_recepcion_sbh = citacion.EP_NID_id == 2 and str(citacion.CI_CTIPO or '').upper() == CIT_RECEPCION
+    identidad_anterior = (CITACION_DETALLE_OPERACIONAL.objects.filter(CI_NID=citacion)
+                          .values('CDO_CCODIGO_SAP', 'CDO_CDOCENTRY', 'CDO_CPEDIDO_SAP').first()
+                          if es_recepcion_sbh and getattr(citacion, 'pk', None) else None)
     if es_citacion_despacho(citacion):
         contenedor = ''
         bl = ''
@@ -10985,6 +11281,19 @@ def guardar_detalle_operacional_citacion(citacion, data, usuario=None, origen_de
             data.get('tipo_origen_recepcion') or ''
         ).strip().upper()
         detalle.save(update_fields=['CDO_CTIPO_RECEPCION'])
+    if es_recepcion_sbh and (apertura_verificada is not ... or identidad_anterior is not None):
+        identidad_actual = (detalle.CDO_CCODIGO_SAP, detalle.CDO_CDOCENTRY, detalle.CDO_CPEDIDO_SAP)
+        identidad_previa = ((identidad_anterior['CDO_CCODIGO_SAP'], identidad_anterior['CDO_CDOCENTRY'],
+                            identidad_anterior['CDO_CPEDIDO_SAP']) if identidad_anterior else None)
+        if apertura_verificada is not ...:
+            requisito_guardado = apertura_verificada
+        elif identidad_previa != identidad_actual:
+            requisito_guardado = None
+        else:
+            requisito_guardado = detalle.CDO_BREQUIERE_APERTURA_LOTE
+        if detalle.CDO_BREQUIERE_APERTURA_LOTE is not requisito_guardado:
+            detalle.CDO_BREQUIERE_APERTURA_LOTE = requisito_guardado
+            detalle.save(update_fields=['CDO_BREQUIERE_APERTURA_LOTE'])
     return detalle
 
 
@@ -11037,6 +11346,7 @@ def detalle_operacional_dict(citacion):
         'origen': detalle.CDO_CORIGEN,
         'inf_24hrs': detalle.CDO_CINF_24HRS,
         'codigo': detalle.CDO_CCODIGO_SAP,
+        'requiere_apertura_lote': detalle.CDO_BREQUIERE_APERTURA_LOTE,
         'insumo': detalle.CDO_CINSUMO,
         'pedido': detalle.CDO_CPEDIDO_SAP,
         'sap_opor_id': detalle.CDO_CSAP_OPOR_ID,
@@ -11420,6 +11730,7 @@ def PLANIFICACION_CITACION_RESUMEN(request, pk):
                 }
                 for item in detalle_operacional_resumen
             ],
+            'es_ingreso_mercaderia_sbh': citacion.EP_NID_id == 2 and not es_flujo_recepcion_transferencia_sbh(citacion),
             'ingreso_camion': [
                 {'label': 'Numero guia', 'value': dato_operacion('CI_CNUMERODOCUMENTO') or citacion.CI_CNUMERODOCUMENTO},
                 {'label': 'BL', 'value': dato_operacion('ING_BL') or detalle_operacional.get('bl', '')},
@@ -13216,7 +13527,11 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             ET_NID=citacion.ETAPA_ACTUAL,
             EL_FFECHAFIN=None
         ).exists()
-        aprobado_asistente = citacion.CI_CESTADO == CIT_TERMINADO or not etapa_abierta or bool(detalle_actual and detalle_actual.SE_NPASO > 2)
+        derivacion_calidad_muestreo = mp.derivacion_aplica(citacion)
+        derivado_calidad_muestreo = derivacion_calidad_muestreo and mp.derivada(citacion)
+        aprobado_asistente = (citacion.CI_CESTADO == CIT_TERMINADO or not etapa_abierta
+                              or bool(detalle_actual and detalle_actual.SE_NPASO > 2)
+                              or derivado_calidad_muestreo)
         responsables_revision = responsables_revision_despacho_terramar_bodega_externa(
             citacion,
             aprobado_asistente=aprobado_asistente,
@@ -13307,6 +13622,8 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             'responsable_actual_label': presentacion_revision['responsable_actual_label'],
             'siguiente_responsable_label': presentacion_revision['siguiente_responsable_label'],
             'accion_revision_display': presentacion_revision['accion_revision_display'],
+            'derivar_calidad_muestreo': derivacion_calidad_muestreo,
+            'derivado_calidad_muestreo': derivado_calidad_muestreo,
             'responsable_preoperacional_label': presentacion_revision['siguiente_responsable_label'],
             'mostrar_responsable_preoperacional': (
                 not es_despacho_terramar_bodega_externa
@@ -13370,10 +13687,13 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                     )
                 )
                 and not aprobado_asistente
+                and (not derivacion_calidad_muestreo or usuario_es_asistente_recepcion(request.user))
                 and bool(contexto_ingreso['camion'])
             ),
             'datos_edicion_asistente': {
                 'es_sbh': Empresa == ID_ACEITES_SBH,
+                'es_estanque_sbh': ingreso_sbh.aplica(citacion),
+                'rut_transportista': getattr(contexto_ingreso['camion'], 'CPA_CRUT_TRANSPORTISTA', '') or '',
                 'transporte_a_cargo': contexto_ingreso['transporte_a_cargo'],
                 'transportista': contexto_ingreso['camion'].CPA_CTRANSPORTISTA_DECLARADO if contexto_ingreso['camion'] else '',
                 'transportista_id': transportista_actual.id if transportista_actual else '',
@@ -13539,6 +13859,27 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             }
             payload['datos_operacionales'] = {}
 
+        from apps.home.services import apertura_lote
+        if apertura_lote.aplica(citacion):
+            requerida = apertura_lote.requisito(citacion, detalle_operacional)
+            muestreo, estado_muestra = datos_muestreo_patio_resumen(citacion)
+            payload['apertura_lote'] = {
+                'resumen': apertura_lote.resumen(citacion),
+                'detalle_url': reverse('sbh_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2',
+                'muestreo': muestreo or 'Sin información',
+                'estado_muestra': estado_muestra or 'Sin información',
+                'requerida': 'Sí' if requerida is True else 'No' if requerida is False else 'Sin información',
+                'url': (
+                    reverse('sbh_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2'
+                    if requerida is True and apertura_lote.puede_editar(request.user, citacion) else ''
+                ),
+            }
+            payload['validacion_asistente'].update({
+                '¿Requiere muestreo en patio de camiones?': muestreo or 'Sin información',
+                'Estado de la muestra en patio': estado_muestra or 'Sin información',
+                '¿Requiere apertura de lote? (consultado en SAP)': payload['apertura_lote']['requerida'],
+            })
+
         registrar_log_camion_no_planificado(
             request.user,
             citacion.EP_NID,
@@ -13601,6 +13942,9 @@ def PLANIFICACION_CITACION_EDITAR_INGRESO_ASISTENTE(request, pk):
                 if not transportista:
                     raise ValueError('El transportista seleccionado no pertenece a la empresa activa.')
                 datos['CPA_CTRANSPORTISTA_DECLARADO'] = transportista.SN_CRAZONSOCIAL
+                if ingreso_sbh.aplica(citacion):
+                    from apps.home.services.sbh_transporte import resolver_rut_ingreso
+                    datos['CPA_CRUT_TRANSPORTISTA'] = resolver_rut_ingreso(request.POST.get('rut_transportista'), transportista)
                 if conductor_manual:
                     raise ValueError('Debe registrar el conductor en el maestro antes de continuar con Transporte Terramar.')
                 if not conductor_id.isdigit():
@@ -13634,6 +13978,7 @@ def PLANIFICACION_CITACION_EDITAR_INGRESO_ASISTENTE(request, pk):
                 return JsonResponse({'success': True, 'ok': True, 'message': 'No hay cambios para guardar.', 'requiere_ruta_transportista': requiere_ruta_transportista})
             cambia_transportista = any(campo in cambios for campo in ('transporte_a_cargo', 'CPA_CTRANSPORTISTA_DECLARADO'))
             camion.save(update_fields=cambios + ['CPA_FFECHAACTUALIZACION'])
+            mp.asegurar_disponibilidad(citacion, request.user)
             camion.refresh_from_db()
             _actualizar_datos_operacionales_desde_camion_patio(camion, citacion, request.user)
             if cambia_transportista:
@@ -13773,8 +14118,8 @@ def ruta_transportista_asistente_guardada(citacion, datos_operacion=None):
     )
 
 
-def validar_tarifa_transportista_revision(citacion, tarifa_id, ruta_id=''):
-    transportista_vigente = transportista_vigente_camion_patio(citacion)
+def validar_tarifa_transportista_revision(citacion, tarifa_id, ruta_id='', *, transportista=None):
+    transportista_vigente = transportista or transportista_vigente_camion_patio(citacion)
     if not transportista_vigente:
         return None, 'No fue posible validar el transportista vigente del camión.'
 
@@ -13954,6 +14299,21 @@ def GUARDAR_DATOS_DOCUMENTO_DESPACHO_SBH(request, pk):
         logger.exception('ERROR GUARDAR_DATOS_DOCUMENTO_DESPACHO_SBH citacion_id=%s', pk)
         return JsonResponse({'success': False, 'message': 'No fue posible guardar los datos del documento de despacho.'}, status=500)
 
+def _notificar_muestreo_derivado(citacion, usuario):
+    try:
+        mp.notificar_derivacion(citacion, usuario)
+    except Exception as exc:
+        logger.exception('Fallo aviso de muestreo para citación %s', citacion.pk)
+        try:
+            registrar_log_camion_no_planificado(
+                usuario, citacion.EP_NID, 'DERIVA_CAL_AVISO_ERROR',
+                f'Derivación persistida; aviso pendiente: {type(exc).__name__}: {str(exc)[:300]}',
+                citacion.pk, citacion.ETAPA_ACTUAL.ET_CCODIGO if citacion.ETAPA_ACTUAL else '',
+            )
+        except Exception:
+            logger.exception('Fallo registro del error de aviso para citación %s', citacion.pk)
+
+
 def APROBAR_CAMION_ASISTENTE(request, pk):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -13982,6 +14342,20 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 }, status=403)
             es_prosesa_piso_2_aprobacion = es_recepcion_prosesa_piso_2(citacion)
             es_new_jersey_p3_aprobacion = es_recepcion_new_jersey_p3(citacion)
+            derivar_calidad = mp.derivacion_aplica(citacion)
+            destino_solicitado = str(request.POST.get('destino_revision') or '').strip()
+            if derivar_calidad:
+                if not usuario_es_asistente_recepcion(request.user) or not _usuario_tiene_acceso_empresa(request.user, 2):
+                    return JsonResponse({'success': False, 'message': 'Solo Asistente Recepción de SBH puede derivar a Calidad.'}, status=403)
+                if not mp.camion_actual(citacion):
+                    return JsonResponse({'success': False, 'message': 'Debe asociar un camión vigente antes de derivar a Calidad.'}, status=409)
+                if destino_solicitado != 'calidad_muestreo':
+                    return JsonResponse({'success': False, 'message': 'Esta citación requiere derivación a Calidad para muestreo.'}, status=409)
+                if mp.derivada(citacion):
+                    transaction.on_commit(lambda: _notificar_muestreo_derivado(citacion, request.user))
+                    return JsonResponse({'success': True, 'reused': True, 'message': 'Muestreo en patio pendiente de toma en Calidad.'})
+            elif destino_solicitado == 'calidad_muestreo':
+                return JsonResponse({'success': False, 'message': 'Esta citación no requiere derivación a Calidad.'}, status=409)
             peso_guia_unidad_revision = unidad_peso_guia_revision_recepcion(citacion)
             if peso_guia_unidad_revision and not (usuario_es_asistente_recepcion(request.user) or getattr(request.user, 'is_superuser', False)):
                 return JsonResponse({'success': False, 'message': 'Solo Asistente Recepcion puede validar el peso informado de guia.'}, status=403)
@@ -14028,6 +14402,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 ET_NID=citacion.ETAPA_ACTUAL,
                 EL_FFECHAFIN=None
             ).exists()
+            if derivar_calidad and (not detalle_actual or detalle_actual.SE_NPASO != 2 or not mp.vigente(citacion)):
+                return JsonResponse({'success': False, 'message': 'La citación no está en Validación Asistente Recepción.'}, status=409)
             if citacion.CI_CESTADO == CIT_TERMINADO or not etapa_abierta or (detalle_actual and detalle_actual.SE_NPASO > 2):
                 return JsonResponse({
                     'success': False,
@@ -14164,6 +14540,20 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                     citacion, 'REV_SIGUIENTE_RESPONSABLE', 'ASISTENTE_BODEGA', request.user,
                     etiqueta='Responsable siguiente revisión de camión', etapa=citacion.ETAPA_ACTUAL
                 )
+
+            if derivar_calidad:
+                guardar_dato_operacion_codigo(
+                    citacion, 'REV_SIGUIENTE_RESPONSABLE', 'CALIDAD', request.user,
+                    etiqueta='Responsable siguiente revisión de camión', etapa=citacion.ETAPA_ACTUAL,
+                )
+                registrar_log_camion_no_planificado(
+                    request.user, citacion.EP_NID, mp.EVENTO_DERIVACION,
+                    f'Asistente Recepción {request.user.username} deriva citación #{citacion.pk} a Calidad para muestreo en patio.',
+                    citacion.pk, citacion.ETAPA_ACTUAL.ET_CCODIGO if citacion.ETAPA_ACTUAL else '',
+                    raise_on_error=True,
+                )
+                transaction.on_commit(lambda: _notificar_muestreo_derivado(citacion, request.user))
+                return JsonResponse({'success': True, 'message': 'Muestreo en patio pendiente de toma en Calidad.'})
 
             accion_avance = (
                 'ENVIA_GUARDIA_PORTERIA' if es_prosesa_piso_2_aprobacion
@@ -14420,6 +14810,9 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
         if es_recepcion_prosesa_piso_2(citacion) and not usuario_es_guardia_porteria(request.user):
             return JsonResponse({'success': False, 'message': 'Solo Guardia Porteria confirma el ingreso Piso 2.'}, status=403)
 
+        bloqueo_muestreo = mp.motivo_bloqueo(citacion)
+        if bloqueo_muestreo:
+            return JsonResponse({'success': False, 'message': bloqueo_muestreo}, status=409)
         valores_ingreso = obtener_valores_ingreso_camion(citacion)
         patente = texto_sin_informacion(valores_ingreso.get('patente'))
 
@@ -14698,6 +15091,20 @@ def preview_sap_prosesa_piso1_habilitado():
     return str(os.environ.get('SAP_RECEPCION_PREVIEW_ENABLED') or '').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
+def _resumen_calidad_patio(citacion):
+    if not ingreso_sbh.aplica(citacion):
+        return {}
+    toma = mp.toma_actual(citacion)
+    if not toma:
+        return {}
+    return {'Inicio toma': toma.inicio.isoformat() if toma.inicio else '',
+            'Fin toma': toma.termino.isoformat() if toma.termino else '',
+            'Comentario toma': toma.comentario, 'Resultado': toma.resultado or 'Pendiente de resultado',
+            'Responsable resultado': toma.usuario_resultado.username if toma.usuario_resultado else '',
+            'Fecha resultado': toma.fecha_resultado.isoformat() if toma.fecha_resultado else '',
+            'Observación resultado': toma.observacion_resultado}
+
+
 def PLANIFICACION_CITACION_ESTANQUE(request, pk):
     if request.method not in ['GET', 'POST']:
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -14786,6 +15193,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             and dato_estanque
             and str(dato_estanque.DO_CVALOR or '').strip()
         )
+        if ingreso_sbh.aplica(citacion):
+            estanque_confirmado = ingreso_sbh.presentacion(citacion)['confirmado_estanque']
         valores_ingreso = obtener_valores_ingreso_camion(citacion)
         patente = texto_sin_informacion(valores_ingreso.get('patente'))
 
@@ -14981,6 +15390,9 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             if enviado_siguiente:
                 return JsonResponse({'success': False, 'message': 'Esta citacion ya fue enviada a la siguiente etapa.'}, status=409)
 
+            if ingreso_sbh.rama_patio(citacion) and ingreso_sbh.estado(citacion).get('estado') in ('ENVIANDO', 'INCIERTO', 'CONFIRMADO'):
+                return JsonResponse({'success': False, 'message': 'El ingreso SAP ya fue enviado o requiere conciliación; no se puede cambiar el destino.'}, status=409)
+
             if es_flujo_preoperacional:
                 return JsonResponse({
                     'success': False,
@@ -15167,6 +15579,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 _, error_destino = validar_estanque_recepcion_persistido(citacion)
                 if error_destino:
                     return JsonResponse({'success': False, 'message': error_destino}, status=409)
+                if ingreso_sbh.aplica(citacion):
+                    ingreso_sbh.confirmar(citacion, request.user)
                 return JsonResponse({
                     'success': True,
                     'message': 'Estanque confirmado desde planificación. No se realizaron cambios.',
@@ -15318,6 +15732,9 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     citacion.id,
                     f'{estanque_planificacion} -> {estanque}'
                 )
+            if ingreso_sbh.aplica(citacion):
+                citacion.refresh_from_db()
+                ingreso_sbh.confirmar(citacion, request.user)
             registrar_log_camion_no_planificado(
                 request.user,
                 citacion.EP_NID,
@@ -15480,6 +15897,10 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 else estanque_planificacion if es_recepcion_sbh else estanque_actual
             ),
             'es_recepcion_sbh': es_recepcion_sbh,
+            'bloqueo_muestreo_patio': mp.motivo_bloqueo(citacion),
+            'ingreso_sap_definitivo': ingreso_sbh.estado(citacion),
+            'preparacion_ingreso_sbh': ingreso_sbh.presentacion(citacion),
+            'calidad_patio': _resumen_calidad_patio(citacion),
             'es_recepcion_transferencia_sbh': es_flujo_recepcion_transferencia_sbh(citacion),
             'es_despacho_sbh': es_despacho_sbh,
             'es_flujo_recepcion_estanque_sbh': es_flujo_recepcion_sbh,
@@ -15556,6 +15977,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             ),
             'datos_edicion_asistente': {
                 'transporte_a_cargo': normalizar_modalidad(camion_patio_asociado.transporte_a_cargo) if camion_patio_asociado else '',
+                'es_estanque_sbh': ingreso_sbh.aplica(citacion),
+                'rut_transportista': getattr(camion_patio_asociado, 'CPA_CRUT_TRANSPORTISTA', '') or '',
                 'transportista': camion_patio_asociado.CPA_CTRANSPORTISTA_DECLARADO if camion_patio_asociado else '',
                 'conductor': camion_patio_asociado.CPA_CNOMBRE_CONDUCTOR if camion_patio_asociado else '',
                 'rut_conductor': camion_patio_asociado.CPA_CRUT_CONDUCTOR if camion_patio_asociado else '',
@@ -15927,6 +16350,10 @@ def mensaje_error_aprobacion_calidad(referencia):
 
 
 def crear_borrador_sap_recepcion_interno(citacion, usuario, correlation_id=''):
+    if ingreso_sbh.aplica(citacion):
+        estado = get_goods_receipt_draft_guide_status(citacion)
+        return {'success': bool(estado.get('sent')), 'status': estado, 'reused': True,
+                'validation_error': True, 'message': 'El Borrador SAP se genera desde Asistente_C_D con vista previa confirmada.'}
     if tsbh.es_nuevo(citacion):
         return {'success': False, 'validation_error': True, 'message': 'Transferencia SBH utiliza solicitud tras Calidad y transferencia final; no crea Draft.'}
     estado = get_goods_receipt_draft_guide_status(citacion)
@@ -16388,7 +16815,7 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
     if usa_operacion_estanque_sbh(citacion):
         return JsonResponse({
             'success': False,
-            'message': 'El borrador SAP se crea automáticamente después de aprobar Calidad.',
+            'message': 'Genere el Borrador SAP desde Asistente_C_D después de confirmar estanque y previsualizar.',
         }, status=409)
 
     cantidad_informada_mt = es_recepcion_prosesa_descarga_camion(citacion)
@@ -16618,6 +17045,9 @@ def _avanzar_asistente_cd_bloqueado(
             ).exists()
         ):
             raise TransicionAsistenteCdYaProcesada
+        bloqueo_muestreo = mp.motivo_bloqueo(citacion)
+        if bloqueo_muestreo:
+            raise mp.MuestreoPendiente(bloqueo_muestreo)
         if validar_borradores and not borradores_despacho_creados(citacion):
             raise BorradoresAsistenteCdIncompletos
 
@@ -16682,6 +17112,9 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
         if citacion.CI_CESTADO == CIT_TERMINADO or detalle_actual.SE_NPASO > 3 or SYSLOGGER.objects.filter(LOG_COPERACION='ENVIA_CD_NEXT', LOG_CADD1=str(citacion.id)).exists():
             return JsonResponse({'success': False, 'message': 'Esta citacion ya fue enviada a la siguiente etapa.'}, status=409)
 
+        bloqueo_muestreo = mp.motivo_bloqueo(citacion)
+        if bloqueo_muestreo:
+            return JsonResponse({'success': False, 'message': bloqueo_muestreo}, status=409)
         es_despacho = es_citacion_despacho(citacion)
         tipo_citacion_actual = str(citacion.CI_CTIPO or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '') or '').upper()
         es_recepcion = tipo_citacion_actual == CIT_RECEPCION
@@ -16842,6 +17275,15 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
                 else f'Estanque asignado: {estanque_asignado}'
             )
         )
+        if ingreso_sbh.aplica(citacion) and mp.derivacion_aplica(citacion):
+            toma = mp.toma_actual(citacion)
+            if not toma or toma.resultado != 'APROBADO':
+                return JsonResponse({'success': False, 'message': 'Calidad debe aprobar la muestra vigente.'}, status=409)
+        if ingreso_sbh.requiere_calidad_planta(citacion):
+            if not ingreso_sbh.confirmacion_documental_vigente(citacion):
+                return JsonResponse({'success': False, 'message': 'Confirme el estanque y los documentos antes de enviar a Guardia.'}, status=409)
+        elif ingreso_sbh.aplica(citacion) and not get_goods_receipt_draft_guide_status(citacion).get('sent'):
+            return JsonResponse({'success': False, 'message': 'Genere y verifique el Borrador SAP antes de enviar a Guardia.'}, status=409)
         try:
             citacion, etapa_origen, etapa_destino, notificaciones_resueltas = (
                 _avanzar_asistente_cd_bloqueado(
@@ -16852,6 +17294,8 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
                     validar_borradores=es_carga_operacional,
                 )
             )
+        except mp.MuestreoPendiente as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=409)
         except TransicionAsistenteCdYaProcesada:
             return JsonResponse({
                 'success': False,
@@ -18307,6 +18751,7 @@ def obtener_pasos_operacion_citacion(citacion):
             return nombre_flujo, pasos_despacho_operacion_activos(pasos_despacho)
 
     def pasos_recepcion_sin_borrador_sap(pasos):
+        pasos = sbh_ruta_calidad.pasos(citacion, pasos)
         if tipo_citacion == CIT_RECEPCION and RECEPCION_BORRADOR_SAP_TEMPORALMENTE_DESACTIVADO:
             return [paso for paso in pasos if paso[0] != PASO_BORRADOR_SAP]
         return pasos
@@ -18391,13 +18836,16 @@ def pasos_completados_visibles_despacho_terramar(citacion, completados):
 
 
 def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completados=None, *, resultado_calidad=_CALIDAD_NO_PRECARGADA):
+    patio_aprobado = sbh_ruta_calidad.estado(citacion)['aprobada']
+    if patio_aprobado:
+        pasos_config = [(nombre, perfiles) for nombre, perfiles in pasos_config if nombre not in sbh_ruta_calidad.PASOS_CALIDAD_PLANTA]
     pasos_completados = pasos_completados_visibles_despacho_terramar(citacion, pasos_completados)
     if leer_inspeccion_inicio_carga(citacion).get('resultado') == 'RECHAZADO':
         return PASO_CONFIRMAR_SALIDA
     nombres_pasos = [paso for paso, _ in pasos_config]
     es_flujo_terramar = es_flujo_preoperacional_terramar(citacion)
     boton_desde_etapa_tecnica = (
-        '' if es_flujo_terramar or tsbh.es_nuevo(citacion) or es_recepcion_new_jersey_p1(citacion) or es_recepcion_new_jersey_p2(citacion) or es_recepcion_new_jersey_p3(citacion)
+        '' if patio_aprobado or es_flujo_terramar or tsbh.es_nuevo(citacion) or es_recepcion_new_jersey_p1(citacion) or es_recepcion_new_jersey_p2(citacion) or es_recepcion_new_jersey_p3(citacion)
         else obtener_boton_operacional_desde_etapa_tecnica(citacion)
     )
     tipo_citacion = str(
@@ -18502,7 +18950,7 @@ def construir_estado_pasos_operacion(nombres_pasos, paso_actual, pasos_completad
     return pasos
 
 
-TICKET_PESAJE_SHARED_PATH = r'\\10.98.100.26\tickets'
+TICKET_PESAJE_SHARED_PATH = settings.TICKET_PESAJE_SHARED_PATH
 TICKET_PESAJE_LOCAL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'tickets')
 TICKET_PESAJE_REQUIRED_MESSAGE = 'Debe obtener y guardar el ticket de pesaje antes de continuar.'
 CAMPO_TICKET_MOP_SAL_DESP_TERRAMAR = 'OP_TICKET_MOP_SAL_DESP_TERRAMAR'
@@ -18676,6 +19124,30 @@ def opciones_tipos_ciclo_descarga(nombre_flujo, citacion=None):
     if citacion is not None and es_recepcion_new_jersey_p2(citacion):
         return [{'codigo': 'Descarga Estanque', 'etiqueta': 'Descarga Estanque',
                  'etiqueta_tarjeta': 'Descarga Estanque'}]
+    if citacion is not None and citacion.EP_NID_id == ID_ACEITES_SBH:
+        # La identidad registrada del flujo no depende del lugar de Calidad ni
+        # del nombre operacional (que puede contener un fallback generico).
+        codigo_flujo = str(getattr(citacion.SC_NID, 'SE_CCODIGO', '') or '').strip().upper()
+        tipos_por_flujo = {
+            SECUENCIA_RECEPCION_ESTANQUE_SBH: 'Descarga Estanque',
+            SECUENCIA_RECEPCION_TRANSFERENCIA_SBH: 'Descarga Estanque',
+            'RECEPCION_ESTANQUES_SBH_ALMACENAJE': 'Descarga Estanque',
+            'RECEPCION_CONTENEDOR_DE_PISO_A_ESTANQUE': 'Descarga Estanque',
+            'RECEPCION_TRASVASIJE': TIPO_DESCARGA_INICIO_TRASVASIJE,
+            'RECEPCION_PATIO_LF_CON_CALIDAD': 'Descarga Patio LF',
+            'RECEPCION_PATIO_LF_SIN_CALIDAD': 'Descarga Patio LF',
+            'RECEPCION_BODEGA_EXTERNA': 'Envio Bodega Externa',
+        }
+        tipo_descarga = tipos_por_flujo.get(codigo_flujo)
+        if not tipo_descarga:
+            return []
+        es_trasvasije = tipo_descarga == TIPO_DESCARGA_INICIO_TRASVASIJE
+        return [{
+            'codigo': tipo_descarga,
+            'etiqueta': ETIQUETA_DESCARGA_INICIO_TRASVASIJE if es_trasvasije else tipo_descarga,
+            'etiqueta_tarjeta': 'Trasvasije' if es_trasvasije else tipo_descarga,
+            'predeterminada': True,
+        }]
     flujo_normalizado = normalizar_nombre_flujo_operacion(nombre_flujo)
     if flujo_normalizado in {
         normalizar_nombre_flujo_operacion('RECEPCION_TERRAMAR'),
@@ -19290,6 +19762,8 @@ def _congelar_ticket_entrada_citacion(ruta_pdf, citacion):
 
 
 def _ticket_entrada_historico_bloqueado(citacion, metadata):
+    if _qa_pesaje_habilitado():
+        return False
     if not _es_pesaje_entrada_objetivo(citacion) or not metadata:
         return False
     fecha = _timestamp_metadata_ticket(metadata)
@@ -19517,6 +19991,8 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso):
     timestamp_ticket = _timestamp_metadata_ticket(metadata)
     if not timestamp_ticket:
         return False
+    if _qa_pesaje_habilitado():
+        return True
     if tipo_ticket == 'ENT':
         referencia = _referencia_operacional_ticket_entrada(citacion)
         return abs(timestamp_ticket - referencia) <= ticket_pesaje_service.VENTANA_OPERACIONAL
@@ -20209,8 +20685,10 @@ def _metadata_observacion_etapa(citacion, paso_operacion, observacion, usuario):
     }
 
 
-def _registrar_observacion_etapa(citacion, paso_operacion, observacion, usuario):
+def _registrar_observacion_etapa(citacion, paso_operacion, observacion, usuario, *, conservar_texto=False):
     metadata = _metadata_observacion_etapa(citacion, paso_operacion, observacion, usuario)
+    if conservar_texto:
+        metadata['observacion'] = str(observacion or '')
     campo = _obtener_campo_observacion_etapa(citacion, usuario)
     DATO_OPERACION.objects.create(
         CI_NID=citacion,
@@ -20243,6 +20721,41 @@ def _leer_metadata_observacion_etapa(citacion, paso_operacion):
         if str(metadata.get('paso_operacion') or '').strip() == paso_operacion:
             return metadata
     return None
+
+
+def _aplica_observacion_calidad_planta(citacion):
+    if not ingreso_sbh.requiere_calidad_planta(citacion):
+        return False
+    ciclo = _leer_metadata_ciclo_descarga(citacion) or {}
+    return (ciclo.get('tipo_descarga_codigo') or ciclo.get('tipo_descarga') or 'Descarga Estanque') == 'Descarga Estanque'
+
+
+def _leer_observacion_calidad_planta(citacion):
+    metadata = _leer_metadata_observacion_etapa(citacion, PASO_ANALISIS_CALIDAD)
+    if metadata is not None:
+        return metadata
+    # Los comentarios de aprobaciones anteriores siguen visibles, sin migrarlos.
+    resultado = RESULTADO_CALIDAD_OPERACION.objects.select_related('US_NID').filter(
+        CI_NID=citacion, RCO_CESTADO='APROBADO',
+    ).first()
+    if resultado and resultado.RCO_COBSERVACION:
+        fecha = resultado.RCO_FACTUALIZACION
+        return {
+            'observacion': resultado.RCO_COBSERVACION,
+            'usuario': resultado.US_NID.username if resultado.US_NID else resultado.RCO_CRESPONSABLE_SISTEMA,
+            'fecha_hora': timezone.localtime(fecha).strftime('%d/%m/%Y %H:%M'),
+            'fecha_iso': fecha.isoformat(),
+        }
+    return {}
+
+
+def _guardar_observacion_calidad_planta(citacion, usuario, texto):
+    anterior = _leer_metadata_observacion_etapa(citacion, PASO_ANALISIS_CALIDAD)
+    if anterior is not None and anterior.get('observacion') == texto:
+        return anterior
+    return _registrar_observacion_etapa(
+        citacion, PASO_ANALISIS_CALIDAD, texto, usuario, conservar_texto=True,
+    )
 
 
 def _observacion_etapa_visible(citacion, paso_operacion):
@@ -21355,7 +21868,8 @@ def _inicio_espera_descarga_desde_pesaje(citacion):
 
 
 def _payload_espera_descarga_terramar(citacion, metadata=None):
-    if not es_recepcion_terramar_principal(citacion):
+    patio = sbh_ruta_calidad.estado(citacion)['aplica']
+    if not es_recepcion_terramar_principal(citacion) and not patio:
         return {'aplicable': False, 'iniciada': False, 'finalizada': False,
                 'inicio': '', 'inicio_legible': '', 'fin': '', 'fin_legible': '',
                 'duracion_segundos': None, 'duracion_legible': ''}
@@ -21364,7 +21878,7 @@ def _payload_espera_descarga_terramar(citacion, metadata=None):
     # Compatibility never invents a timestamp: only the actual completed weigh-in log is valid.
     if not inicio:
         inicio = _inicio_espera_descarga_desde_pesaje(citacion)
-    fin = _parse_iso_operacion(metadata.get('fin_espera_descarga'))
+    fin = _parse_iso_operacion(metadata.get('fin_espera_descarga') or (metadata.get('inicio_descarga') if patio else ''))
     delta = ((fin or timezone.now()) - inicio) if inicio else None
     duracion_segundos = max(int(delta.total_seconds()), 0) if delta is not None else None
     if fin and metadata.get('duracion_espera_descarga_segundos') is not None:
@@ -21375,7 +21889,7 @@ def _payload_espera_descarga_terramar(citacion, metadata=None):
     return {
         'aplicable': True, 'iniciada': bool(inicio), 'finalizada': bool(inicio and fin),
         'inicio': inicio.isoformat() if inicio else '',
-        'inicio_legible': timezone.localtime(inicio).strftime('%d/%m/%Y %H:%M') if inicio else '',
+        'inicio_legible': timezone.localtime(inicio).strftime('%d/%m/%Y %H:%M:%S' if patio else '%d/%m/%Y %H:%M') if inicio else '',
         'fin': fin.isoformat() if fin else '',
         'fin_legible': timezone.localtime(fin).strftime('%d/%m/%Y %H:%M') if fin else '',
         'duracion_segundos': duracion_segundos, 'duracion_legible': duracion_legible,
@@ -22636,15 +23150,15 @@ def _perfil_log_ciclo_descarga(citacion, usuario):
     return 'SALA CONTROL'
 
 
-def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga):
-    if es_citacion_recepcion_terramar(citacion):
+def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None):
+    if es_citacion_recepcion_terramar(citacion) or sbh_ruta_calidad.estado(citacion)['aplica']:
         with transaction.atomic():
             citacion = _recargar_citacion_bloqueada_operacion(citacion)
-            return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga)
+            return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga, bomba_descarga)
     return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga)
 
 
-def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga):
+def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None):
     if (es_recepcion_terramar_bodega_externa_operacion(citacion)
             and not usa_ciclo_historico_recepcion_terramar_bodega_externa(citacion)):
         if obtener_paso_activo_operacion(citacion)[0] != PASO_CICLO_DESCARGA:
@@ -22659,6 +23173,8 @@ def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga):
         None,
     )
     if not opcion_seleccionada:
+        if citacion.EP_NID_id == ID_ACEITES_SBH and not opciones:
+            raise ValueError('No hay un tipo de descarga definido de forma inequivoca para el flujo registrado. No se puede iniciar la descarga.')
         raise ValueError('Debe seleccionar un tipo de descarga valido.')
 
     metadata = _leer_metadata_ciclo_descarga(citacion) or {}
@@ -22671,7 +23187,29 @@ def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga):
             raise OperacionPlantaDuplicada('La descarga ya fue iniciada.')
         return metadata
 
+    ruta_patio = sbh_ruta_calidad.estado(citacion)
+    if ruta_patio['aplica']:
+        if not ruta_patio['aprobada']:
+            raise ValueError(ruta_patio['motivo'])
+        inicio_espera_patio = _inicio_espera_descarga_desde_pesaje(citacion)
+        if not inicio_espera_patio:
+            raise ValueError('No existe un Pesaje Entrada completado para iniciar la descarga.')
+        preparacion = _payload_preparacion_descarga(citacion)
+        _registrar_preparacion_descarga(
+            citacion, usuario,
+            preparacion['sitio_descarga'] if sitio_descarga is None else sitio_descarga,
+            preparacion['bomba_descarga'] if bomba_descarga is None else bomba_descarga,
+            preparacion['estanque_destino'], preparacion['observaciones_descarga'],
+        )
     ahora = timezone.now()
+    if ruta_patio['aplica']:
+        duracion_espera = ahora - inicio_espera_patio
+        metadata.update(
+            inicio_espera_descarga=inicio_espera_patio.isoformat(),
+            fin_espera_descarga=ahora.isoformat(),
+            duracion_espera_descarga_segundos=max(int(duracion_espera.total_seconds()), 0),
+            duracion_espera_descarga_legible=_formatear_hh_mm_ss_operacion(duracion_espera),
+        )
     if es_recepcion_terramar_principal(citacion):
         inicio_espera = _parse_iso_operacion(metadata.get('inicio_espera_descarga')) or _inicio_espera_descarga_desde_pesaje(citacion)
         if not inicio_espera:
@@ -23110,6 +23648,30 @@ def _payload_autorizar_salida(citacion):
         'ticket_validacion': {},
         'revision_conformidad': revision,
     }
+
+
+def _fechas_sap_sbh_informativas(ingreso):
+    diferencias = ingreso.get('advertencias_fechas')
+    if ingreso.get('estado') != 'CONFIRMADO' or not ingreso.get('docentry') or not diferencias:
+        return False
+    if settings.DATABASES['default']['NAME'] != 'TERRAVIEW_QA':
+        return False
+    try:
+        if ingreso_sbh.normalize_sap_environment() != 'QA':
+            return False
+        # Una lectura fallida, un lote ausente o una fecha faltante siguen siendo advertencias.
+        return all(
+            not diferencia.get('motivo')
+            and date.fromisoformat(diferencia.get('enviada')) != date.fromisoformat(diferencia.get('grabada'))
+            for diferencia in diferencias
+        )
+    except (SapConfigError, TypeError, ValueError):
+        return False
+
+
+def _payload_ingreso_sbh_cierre(citacion):
+    ingreso = ingreso_sbh.estado(citacion)
+    return {**ingreso, 'fechas_sap_informativas': _fechas_sap_sbh_informativas(ingreso)}
 
 
 def _registrar_autorizar_salida(citacion, usuario, recepcion_conforme, observacion_descarga='', ticket_validacion=None):
@@ -29115,14 +29677,30 @@ def PLANIFICACION_LISTONE(request, pk):
             )
             aprobado_usuario = log_aprobacion_asistente.US_NID.username if log_aprobacion_asistente and log_aprobacion_asistente.US_NID else ''
             aprobado_fecha = log_aprobacion_asistente.LOG_FFECHAREGISTRO if log_aprobacion_asistente else None
+            log_envio_revision = (
+                SYSLOGGER.objects.select_related('US_NID').filter(
+                    EP_NID_id=2,
+                    LOG_COPERACION__in=['APRUEBA_AR', 'ENVIA_CD_DESP_SBH', mp.EVENTO_DERIVACION],
+                    LOG_CADD1=str(row.pk),
+                ).order_by(F('LOG_FFECHAREGISTRO').desc(nulls_last=True), '-pk').first()
+                if row.EP_NID_id == 2 and row.CI_CTIPO == CIT_RECEPCION else None
+            )
+            presentacion_envio_revision = presentacion_envio_revision_registrada(row, log_envio_revision)
 
             trazabilidad_bodega = (
                 _trazabilidad_aprobacion_bodega_terramar(row)
                 if es_asistente_bodega_terramar and aprobado_asistente else None
             )
 
-            if (usuario_es_asistente_cd(request.user) or es_asistente_bodega_terramar) and not aprobado_asistente:
+            if (usuario_es_asistente_cd(request.user) or es_asistente_bodega_terramar) and (
+                not aprobado_asistente or presentacion_envio_revision['envio_revision_a_calidad']
+            ):
                 continue
+            if presentacion_envio_revision['envio_revision_a_calidad']:
+                aprobado_asistente = True
+            if log_envio_revision:
+                aprobado_usuario = log_envio_revision.US_NID.username if log_envio_revision.US_NID else ''
+                aprobado_fecha = log_envio_revision.LOG_FFECHAREGISTRO
 
             dato_estanque = obtener_dato_estanque_operacional(row)
             log_estanque = SYSLOGGER.objects.select_related('US_NID').filter(
@@ -29231,6 +29809,18 @@ def PLANIFICACION_LISTONE(request, pk):
                 row.valor_campo_38,
                 datos_fila_planificacion.get('pedido')
             )
+            responsable_preoperacional_display = (
+                (
+                    'Guardia_Porteria' if SYSLOGGER.objects.filter(
+                        LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
+                        LOG_CADD1=str(row.id),
+                    ).exists() else 'Guardia'
+                ) if es_recepcion_new_jersey_p3(row) else 'Guardia_Porteria'
+                if es_recepcion_prosesa_piso_2(row) else 'Asistente_Bodega'
+                if es_fila_preoperacional_terramar else 'Asistente_C_D'
+            )
+            if presentacion_envio_revision['envio_revision_a_calidad']:
+                responsable_preoperacional_display = 'Calidad para muestreo'
             fila_meta_planificacion = {
                 'es_sugerida': es_citacion_sugerida,
                 'mostrar_alerta_sugerida': mostrar_alerta_sugerida_fila,
@@ -29247,17 +29837,8 @@ def PLANIFICACION_LISTONE(request, pk):
                 'es_guardia_bodega_externa': es_guardia_bodega_externa,
                 'accion_guardia_bodega_externa': accion_guardia_bodega_externa,
                 'es_new_jersey_p3': es_recepcion_new_jersey_p3(row),
-                'responsable_preoperacional_display': (
-                    (
-                        'Guardia_Porteria' if SYSLOGGER.objects.filter(
-                            LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
-                            LOG_CADD1=str(row.id),
-                        ).exists() else 'Guardia'
-                    ) if es_recepcion_new_jersey_p3(row) else 'Guardia_Porteria'
-                    if es_recepcion_prosesa_piso_2(row) else 'Asistente_Bodega'
-                    if es_fila_preoperacional_terramar
-                    else 'Asistente_C_D'
-                ),
+                'responsable_preoperacional_display': responsable_preoperacional_display,
+                **presentacion_envio_revision,
                 **presentacion_destino_revision_preoperacional(row),
             }
 
@@ -33166,6 +33747,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
     paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
     operacion_solo_lectura = operacion_terminada
     modo_consulta_operacion = not usuario_puede_operar_operacion_planta(request.user, Empresa)
+    if not operacion_solo_lectura and not modo_consulta_operacion:
+        if mp.reconocer_en_planta(citacion, request.user):
+            paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
     if not operacion_solo_lectura and not modo_consulta_operacion and paso_actual_visible == PASO_ANALISIS_CALIDAD:
         asegurar_calidad_iniciada(citacion, request.user)
     ultimo_log_por_paso = {}
@@ -33327,6 +33911,19 @@ def OPERACION_PLANTA_CITACION(request, pk):
         )
     inspeccion_inicio_carga = leer_inspeccion_inicio_carga(citacion)
     pasos_no_ejecutados = pasos_no_ejecutados_inspeccion(citacion, inspeccion_inicio_carga)
+    calidad_patio_estanque = sbh_ruta_calidad.estado(citacion)
+    observaciones_calidad_planta = {'aplica': _aplica_observacion_calidad_planta(citacion)}
+    if observaciones_calidad_planta['aplica']:
+        observaciones_calidad_planta.update(_leer_observacion_calidad_planta(citacion))
+        observaciones_calidad_planta['etiqueta_motivo'] = 'Motivo de rechazo (obligatorio al rechazar)'
+        observaciones_calidad_planta['puede_guardar'] = (
+            not operacion_solo_lectura and not modo_consulta_operacion
+            and usuario_puede_paso_operacion(request.user, ['CALIDAD'])
+            and (paso_actual_visible == PASO_ANALISIS_CALIDAD or (
+                paso_actual_visible == PASO_RESULTADO_CALIDAD
+                and RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion, RCO_CESTADO='APROBADO').exists()
+            ))
+        )
     for indice, (nombre_paso, responsables) in enumerate(pasos_config, start=1):
         es_panel_toma_bodega_externa = es_recepcion_bodega_externa and nombre_paso == PASO_TOMA_MUESTRA
         vapor_permitido = bool(
@@ -33487,7 +34084,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         )
         sap_update_recepcion = (
             get_goods_receipt_draft_update_status(citacion)
-            if es_recepcion and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
+            if es_recepcion and not ingreso_sbh.aplica(citacion) and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
             else None
         )
         autorizacion_salida_bodega = (
@@ -33722,6 +34319,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'sap_update_despacho': sap_update_despacho,
             'requiere_update_sap_recepcion': bool(sap_update_recepcion),
             'sap_update_recepcion': sap_update_recepcion,
+            'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'ingreso_sbh_preparacion_cierre': ingreso_sbh.presentacion_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'borrador_sbh_cierre': get_goods_receipt_draft_guide_status(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
             'permite_generar_lote_sap_recepcion': False,
             'sin_lote_sap_recepcion': bool(es_recepcion_estanque_sbh and nombre_paso == PASO_AUTORIZAR_SALIDA),
             'lote_sap_recepcion': lote_sap_recepcion,
@@ -33732,9 +34332,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'autorizacion_salida_bodega': autorizacion_salida_bodega,
             'requiere_ingreso_planta_bodega_externa': bool(ingreso_planta_bodega),
             'ingreso_planta_bodega': ingreso_planta_bodega,
-            'tipos_ciclo_descarga': opciones_tipos_ciclo_descarga(nombre_flujo) if nombre_paso == PASO_CICLO_DESCARGA and not es_recepcion_bodega_externa and not ciclo_externo_terramar_historico else [],
-            'sitios_descarga': [f'Sitio {i}' for i in range(1, 7)] if nombre_paso == PASO_RESULTADO_CALIDAD else [],
-            'bombas_descarga': [f'Bomba {i}' for i in range(1, 7)] if nombre_paso == PASO_RESULTADO_CALIDAD else [],
+            'tipos_ciclo_descarga': opciones_tipos_ciclo_descarga(nombre_flujo, citacion) if nombre_paso == PASO_CICLO_DESCARGA and not es_recepcion_bodega_externa and not ciclo_externo_terramar_historico else [],
+            'sitios_descarga': [f'Sitio {i}' for i in range(1, 7)] if nombre_paso == PASO_RESULTADO_CALIDAD or (nombre_paso == PASO_CICLO_DESCARGA and calidad_patio_estanque['aplica']) else [],
+            'bombas_descarga': [f'Bomba {i}' for i in range(1, 7)] if nombre_paso == PASO_RESULTADO_CALIDAD or (nombre_paso == PASO_CICLO_DESCARGA and calidad_patio_estanque['aplica']) else [],
             'solo_lectura_msg': '' if puede_editar else (
                 f'Solo lectura: este paso corresponde a {rs.NOMBRE_ENCARGADO_BODEGA}'
                 if es_recepcion_servicio and citacion.EP_NID_id == 1
@@ -33797,6 +34397,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'transferencia_sbh_puede_solicitud': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and usuario_puede_paso_operacion(request.user, ['CALIDAD', 'ASISTENTE RECEPCION'])),
         'transferencia_sbh_puede_final': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and paso_actual_visible == PASO_AUTORIZAR_SALIDA and usuario_puede_paso_operacion(request.user, ['ASISTENTE RECEPCION'])),
         'pasos': pasos,
+        'calidad_patio_estanque': calidad_patio_estanque,
+        'observaciones_calidad_planta': observaciones_calidad_planta,
         'calidad_paralela_pendiente': any(
             paso['calidad_paralela']
             and (paso['resultado_calidad'] or {}).get('estado') in {'PENDIENTE', 'RECHAZADO_PENDIENTE_REVISION'}
@@ -35195,6 +35797,17 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         observacion = observacion or ''
 
     with transaction.atomic():
+        if paso == 'Pesaje Entrada' and sbh_ruta_calidad.estado(citacion)['aplica']:
+            citacion = CITACION.objects.select_for_update().select_related('SC_NID','PL_NID').get(pk=citacion.pk)
+            ruta_patio = sbh_ruta_calidad.estado(citacion)
+            if not ruta_patio['aprobada']:
+                return respuesta_error(ruta_patio['motivo'], status=409, citacion_obj=citacion)
+            if obtener_paso_activo_operacion(citacion)[0] != paso:
+                return respuesta_error('Pesaje Entrada ya fue finalizado o ya no es el paso activo.', status=409, citacion_obj=citacion)
+            nombre_flujo, pasos_config = obtener_pasos_operacion_citacion(citacion)
+            observacion = (observacion + '\n' if observacion else '') + (
+                f'Avance a Ciclo Descarga por Calidad aprobada en patio. Muestra #{ruta_patio["muestra_id"]}; '
+                f'responsable: {ruta_patio["responsable"]}; fecha de aprobación: {ruta_patio["fecha"].isoformat()}.')
         if paso == PASO_CONFIRMAR_SALIDA:
             citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
             try:
@@ -35300,6 +35913,8 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     if ds.es_despacho_servicio(citacion):
         ds.transicion(citacion, request.user, paso)
 
+    if mp.reconocer_en_planta(citacion, request.user):
+        logs_completados.add(PASO_TOMA_MUESTRA)
     siguiente_paso = resolver_estado_operacional_visible(
         citacion,
         pasos_config,
@@ -35632,6 +36247,7 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
             envio = sap_tsbh.aprobar_calidad(citacion, request.user, comentario)
             return JsonResponse(envio, status=200 if envio.get('success') else envio.get('http_status', 409))
 
+        ingreso_definitivo = None
         try:
             with transaction.atomic():
                 citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(pk=citacion.pk)
@@ -35640,6 +36256,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
                 registro_actual = RESULTADO_CALIDAD_OPERACION.objects.select_for_update().filter(CI_NID=citacion).first()
                 estado_actual = registro_actual.RCO_CESTADO if registro_actual else RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE
+                if (resultado == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and ingreso_sbh.aplica(citacion)
+                        and ingreso_sbh.estado(citacion).get('estado') in ('ENVIANDO', 'INCIERTO', 'CONFIRMADO')):
+                    return JsonResponse({'success': False, 'message': 'Existe un ingreso SAP registrado o en conciliación; resuelva esa operación antes de rechazar.'}, status=409)
                 if estado_actual == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO or (
                     estado_actual == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO
                     and not (es_recepcion_new_jersey_p2(citacion) and resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO)
@@ -35651,32 +36270,7 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
                 estado_draft = {}
                 referencia_soporte = ''
-                if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and es_flujo_recepcion_estanque_sbh(citacion):
-                    referencia_soporte = generar_referencia_error_calidad_sap(citacion)
-                    envio = crear_borrador_sap_recepcion_interno(
-                        citacion,
-                        request.user,
-                        correlation_id=referencia_soporte,
-                    )
-                    estado_draft = get_goods_receipt_draft_guide_status(citacion)
-                    if not (envio.get('success') and estado_draft.get('sent') and estado_draft.get('docentry')):
-                        if envio.get('validation_error'):
-                            return JsonResponse({
-                                'success': False,
-                                'message': envio.get('message') or 'Faltan datos obligatorios para aprobar.',
-                            }, status=400)
-                        registrar_intento_aprobacion_calidad_sap(
-                            citacion,
-                            request.user,
-                            referencia_soporte,
-                            envio,
-                            estado_draft,
-                        )
-                        return JsonResponse({
-                            'success': False,
-                            'message': mensaje_error_aprobacion_calidad(referencia_soporte),
-                            'reference_code': referencia_soporte,
-                        }, status=502)
+                # El borrador se prepara en Asistente_C_D; Calidad solo decide.
 
                 # Si SAP ya registro el Draft, un fallo del cierre local no debe
                 # revertir su auditoria: el siguiente intento reutilizara DocEntry.
@@ -35692,6 +36286,10 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
                             enviar_draft_post_commit=False,
                         )
                 except Exception:
+                    if ingreso_definitivo:
+                        return JsonResponse({'success': False,
+                            'message': 'Ingreso SAP confirmado; falló el cierre local de Calidad. Reintente para recuperar el mismo ingreso.',
+                            'docentry': ingreso_definitivo.get('docentry')}, status=500)
                     if es_recepcion_new_jersey_p2(citacion):
                         logger.exception('No fue posible cerrar Calidad manual P2 para citacion %s.', citacion.pk)
                         return JsonResponse({
@@ -35716,6 +36314,10 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
                         'message': mensaje_error_aprobacion_calidad(referencia_soporte),
                         'reference_code': referencia_soporte,
                     }, status=500)
+                if _aplica_observacion_calidad_planta(citacion) and 'observaciones_calidad' in request.POST:
+                    texto = str(request.POST.get('observaciones_calidad') or '')
+                    if texto or _leer_metadata_observacion_etapa(citacion, PASO_ANALISIS_CALIDAD) is not None:
+                        _guardar_observacion_calidad_planta(citacion, request.user, texto)
                 metadata = serializar_resultado_calidad(registro)
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=409)
@@ -36620,6 +37222,21 @@ def ajax_operacion_planta_guardar_observacion(request, pk):
     if error_response:
         return error_response
 
+    if 'observaciones_calidad' in request.POST:
+        if not usuario_puede_paso_operacion(request.user, ['CALIDAD']):
+            return JsonResponse({'success': False, 'message': 'Solo CALIDAD puede guardar estas observaciones.'}, status=403)
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            if not _aplica_observacion_calidad_planta(citacion):
+                return JsonResponse({'success': False, 'message': 'Las observaciones no corresponden a esta ruta de Calidad.'}, status=409)
+            paso_actual = obtener_paso_activo_operacion(citacion)[0]
+            aprobada = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion, RCO_CESTADO='APROBADO').exists()
+            if paso_actual != PASO_ANALISIS_CALIDAD and not (paso_actual == PASO_RESULTADO_CALIDAD and aprobada):
+                return JsonResponse({'success': False, 'message': 'Solo puede guardar durante el analisis o mientras Resultado Calidad siga pendiente tras aprobar.'}, status=409)
+            metadata = _guardar_observacion_calidad_planta(citacion, request.user, str(request.POST.get('observaciones_calidad') or ''))
+        return JsonResponse({'success': True, 'observacion': metadata['observacion'],
+                             'usuario': metadata['usuario'], 'fecha': metadata['fecha_hora']})
+
     paso_operacion = str(request.POST.get('paso_operacion') or request.POST.get('paso') or '').strip()
     observacion = str(request.POST.get('observacion') or '').strip()
     if not paso_operacion:
@@ -36888,7 +37505,13 @@ def ajax_operacion_planta_iniciar_ciclo_descarga(request, pk):
             })
 
         tipo_descarga = request.POST.get('tipo_descarga')
-        metadata = _iniciar_ciclo_descarga(citacion, request.user, tipo_descarga)
+        if sbh_ruta_calidad.estado(citacion)['aplica']:
+            metadata = _iniciar_ciclo_descarga(
+                citacion, request.user, tipo_descarga,
+                request.POST.get('sitio_descarga'), request.POST.get('bomba_descarga'),
+            )
+        else:
+            metadata = _iniciar_ciclo_descarga(citacion, request.user, tipo_descarga)
     except PermissionError as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=403)
     except OperacionPlantaDuplicada as e:
@@ -37367,6 +37990,7 @@ def ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3(request, pk):
     resultado = send_stock_transfer_new_jersey_p3_to_sap(citacion, request.user)
     return JsonResponse(resultado, status=200 if resultado.get('success') else 409)
 
+@transaction.non_atomic_requests(using='default')
 def ajax_operacion_planta_autorizar_salida(request, pk):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -37706,7 +38330,13 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
         if not estado_timbrado['completo']:
             return JsonResponse({'success': False, 'message': 'Debe timbrar todos los documentos obligatorios antes de autorizar la salida.'}, status=409)
 
-    if es_flujo_recepcion_estanque_sbh(citacion):
+    envio = {}
+    if ingreso_sbh.aplica(citacion):
+        envio = ingreso_sbh.registrar(citacion, request.user, cierre=True)
+        if not envio.get('success'):
+            return JsonResponse(envio, status=409)
+    estado_ingreso_sbh = ingreso_sbh.estado(citacion) if ingreso_sbh.aplica(citacion) else {}
+    if es_flujo_recepcion_estanque_sbh(citacion) and not estado_ingreso_sbh.get('docentry'):
         draft_status = get_goods_receipt_draft_guide_status(citacion)
         if not draft_status.get('sent') or not draft_status.get('docentry'):
             return JsonResponse({
@@ -37718,6 +38348,7 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
         and not es_recepcion_new_jersey_p1(citacion)
         and not es_recepcion_new_jersey_p3(citacion)
         and not tsbh.es_nuevo(citacion)
+        and not (estado_ingreso_sbh.get('estado') == 'CONFIRMADO')
     ):
         sap_update_status = get_goods_receipt_draft_update_status(citacion)
         if sap_update_status.get('is_error'):
@@ -37756,9 +38387,21 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     except Exception as e:
         return JsonResponse({'success': False, 'message': f'No fue posible autorizar salida: {str(e)}'}, status=500)
 
+    diferencias_fechas = envio.get('advertencias_fechas', [])
+    fechas_informativas = (
+        bool(diferencias_fechas)
+        and envio.get('docentry') == estado_ingreso_sbh.get('docentry')
+        and diferencias_fechas == estado_ingreso_sbh.get('advertencias_fechas')
+        and _fechas_sap_sbh_informativas(estado_ingreso_sbh)
+    )
     return JsonResponse({
         'success': True,
-        'message': 'Salida autorizada. La citacion avanzo a Confirmar Salida.',
+        'message': (
+            'Salida autorizada. La citación avanzó a Confirmar Salida.'
+            if fechas_informativas else 'Salida autorizada. La citacion avanzo a Confirmar Salida.'
+        ),
+        'advertencias_fechas': diferencias_fechas,
+        'fechas_sap_informativas': fechas_informativas,
         'autorizar_salida': metadata,
         'paso': PASO_AUTORIZAR_SALIDA,
         'usuario': request.user.username,
@@ -38172,6 +38815,8 @@ def ajax_operacion_planta_actualizar_sap_recepcion(request, pk):
     citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
     if error_response:
         return error_response
+    if ingreso_sbh.aplica(citacion):
+        return JsonResponse({'success': False, 'message': 'El borrador se completa y convierte únicamente desde Autorizar salida con Pesaje Salida confirmado.'}, status=409)
 
     if str(getattr(citacion, 'CI_CTIPO', '') or '').upper() != CIT_RECEPCION:
         return JsonResponse({
@@ -38647,18 +39292,32 @@ def _nombres_ticket_reemplazados(citacion, tipo_ticket):
 
 
 def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nombres=None):
+    qa = _qa_pesaje_habilitado()
+    diagnostico = {} if qa else None
     candidatos = ticket_pesaje_service.descubrir_candidatos(
         (TICKET_PESAJE_SHARED_PATH, TICKET_PESAJE_LOCAL_PATH),
         patente,
         tipo_ticket,
         excluir_nombres=excluir_nombres,
+        diagnostico=diagnostico,
     )
     logger.info(
         'TICKET_BUSQUEDA citacion=%s patente=%s tipo=%s candidatos=%s',
         citacion.id, _normalizar_patente(patente), tipo_ticket, len(candidatos),
     )
     if not candidatos:
-        return ticket_pesaje_service.ResultadoSeleccion(None, (), None)
+        return ticket_pesaje_service.ResultadoSeleccion(None, (), None, diagnostico)
+
+    def validar_pdf(candidato):
+        return _extraer_datos_ticket_pesaje(
+            candidato.ruta, tipo_ticket,
+            semantica_despacho_sbh=es_despacho_sbh_operacion(citacion),
+            conservar_pesos_brutos=(
+                es_recepcion_prosesa_piso_1(citacion)
+                or es_recepcion_prosesa_piso_2(citacion)
+            ),
+        )
+
     resultado = ticket_pesaje_service.seleccionar_candidato(
         candidatos,
         tipo_ticket,
@@ -38669,6 +39328,8 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             _timestamp_ticket_entrada_citacion(citacion) if tipo_ticket == 'SAL' else None
         ),
         buscar_uso=lambda candidato: _citacion_que_ya_usa_ticket(citacion, candidato),
+        permitir_historicos=qa,
+        validar_pdf=validar_pdf if qa else None,
     )
     ahora = _fecha_ticket_comparable(timezone.now())
     for candidato in candidatos:
@@ -38686,10 +39347,27 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             descarte.candidato.nombre, descarte.candidato.timestamp.isoformat(),
             descarte.motivo, descarte.citacion_asociada or '',
         )
-    return resultado
+    return ticket_pesaje_service.ResultadoSeleccion(
+        resultado.candidato, resultado.descartes, resultado.ultimo_disponible, diagnostico,
+    )
 
 
 def _mensaje_sin_ticket_operacional(resultado, tipo_ticket):
+    if _qa_pesaje_habilitado():
+        diagnostico = resultado.diagnostico or {}
+        if any(d.motivo == 'YA_ASOCIADO_OTRA_CITACION' for d in resultado.descartes):
+            return 'Los tickets encontrados ya están asociados a otra citación. Use otro ticket válido.'
+        if (diagnostico.get('archivos_invalidos') or
+                any(d.motivo == 'PDF_NO_VALIDO' for d in resultado.descartes)):
+            return f'Se encontraron archivos COM_{tipo_ticket} para la patente, pero ningún PDF tiene una lectura válida.'
+        if diagnostico.get('carpetas_inaccesibles'):
+            errores = diagnostico.get('errores_carpetas', [])
+            if any(e['causa'] == 'SIN_ACCESO' for e in errores):
+                return 'La cuenta del servidor no tiene acceso a la carpeta compartida de tickets (permisos o autenticación). No fue posible leer sus PDF.'
+            if any(e['causa'] == 'RUTA_NO_ENCONTRADA' for e in errores):
+                return 'La ruta compartida de tickets no fue encontrada. Revise la ruta UNC configurada en QA y su disponibilidad en la red.'
+            return 'No se pudo acceder a la carpeta compartida de tickets y no se encontró un candidato en las fuentes accesibles. Revise el acceso de la cuenta del servidor.'
+        return f'No se encontró un ticket COM_{tipo_ticket} para esta patente. En QA se permiten tickets históricos sin límite de antigüedad.'
     ultimo = resultado.ultimo_disponible
     if not ultimo:
         return 'No existe todavía un ticket válido reciente. Espere la llegada del nuevo ticket y utilice "Buscar nuevamente".'
@@ -38739,6 +39417,7 @@ def _payload_previsualizacion_ticket(citacion, paso_nombre, patente, candidato, 
         'valid': True,
         'guardado': False,
         'requiere_confirmacion': True,
+        'qa_pesaje': _qa_pesaje_habilitado(),
         'preview_token': token,
         'patente': _normalizar_patente(patente),
         'tipo_ticket': candidato.tipo,
@@ -38840,6 +39519,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
                 'valid': False,
                 'msg': _mensaje_sin_ticket_operacional(resultado, tipo_ticket),
                 'puede_buscar_nuevamente': True,
+                'qa_pesaje': _qa_pesaje_habilitado(),
+                'diagnostico_ticket': resultado.diagnostico if _qa_pesaje_habilitado() else None,
                 'ultimo_ticket_fecha_hora': (
                     ultimo.timestamp.isoformat() if ultimo else ''
                 ),
@@ -47990,13 +48671,24 @@ def _urls_notificaciones_asistente_cd_sbh_para_campana(notificaciones):
 
 
 def CHECK_NOTIFICATIONS(request):
+    empresa_id = None
     try:
-        empresa_id = Verificar_empresa(request)
-        if empresa_id is None:
-            return JsonResponse({
-                'notificaciones': [],
-                'message': 'Empresa no autorizada o no seleccionada.',
-            }, status=403)
+        if request.method != 'GET':
+            response = JsonResponse({'notificaciones': [], 'user_id': request.user.id,
+                                     'empresa_id': None, 'message': 'Metodo no permitido.'}, status=405)
+            response['Allow'] = 'GET'
+            return response
+        try:
+            empresa_id = int(request.GET.get('_empresa_id', ''))
+            if empresa_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return JsonResponse({'notificaciones': [], 'user_id': request.user.id,
+                                 'empresa_id': None, 'message': 'Debe indicar una empresa valida.'}, status=400)
+        # Consultar una barra no selecciona ni repara la empresa de la sesion.
+        if not USERS_EMPRESA.objects.filter(US_NID_id=request.user.id, EP_NID_id=empresa_id).exists():
+            return JsonResponse({'notificaciones': [], 'user_id': request.user.id,
+                                 'empresa_id': empresa_id, 'message': 'Empresa no autorizada.'}, status=403)
         cerrar_notificaciones_guardia_porteria_incorrectas(request.user, empresa_id)
         asegurar_notificaciones_asistente_recepcion_pendientes(request.user, empresa_id)
         asegurar_notificaciones_guardia_porteria_pendientes(request.user, empresa_id)
@@ -48004,13 +48696,15 @@ def CHECK_NOTIFICATIONS(request):
         notificaciones = get_notificaciones(request.user.id, empresa_id)
         if empresa_id == ID_ACEITES_SBH and usuario_es_asistente_cd(request.user):
             notificaciones = _urls_notificaciones_asistente_cd_sbh_para_campana(notificaciones)
-        return JsonResponse({
-            'notificaciones': notificaciones,
-            'user_id': request.user.id,
-            'empresa_id': empresa_id,
-        }, status=200)
-    except Exception as e:
-        print(e)
+        response = JsonResponse({'notificaciones': notificaciones, 'user_id': request.user.id,
+                                 'empresa_id': empresa_id}, status=200)
+        response['Cache-Control'] = 'no-store'
+        return response
+    except Exception:
+        logger.exception('Error consultando notificaciones para usuario %s empresa %s.', request.user.id, empresa_id)
+        return JsonResponse({'notificaciones': [], 'user_id': request.user.id, 'empresa_id': empresa_id,
+                             'message': 'No fue posible consultar las notificaciones.'}, status=500)
+
 
 
 def LIMPIAR_NOTIFICACIONES(request):

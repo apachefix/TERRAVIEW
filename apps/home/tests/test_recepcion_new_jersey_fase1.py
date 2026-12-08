@@ -76,7 +76,7 @@ class RecepcionNewJerseyFase1TestCase(TestCase):
             'codigo_proveedor_sap': self.proveedor.SN_CCODIGO_SAP,
             'proveedor_nombre': self.proveedor.SN_CRAZONSOCIAL,
             'proveedor_sap': self.proveedor.SN_CRAZONSOCIAL,
-            'tipo_carga': 'CONTENEDOR', 'tipo_origen_recepcion': 'NACIONAL',
+            'tipo_carga': 'CONTENEDOR', 'tipo_origen_recepcion': 'NACIONAL', 'muestreo_patio': 'No',
             'codigo': 'ITEM-NJ', 'codigo_sap': 'ITEM-NJ', 'insumo': 'Producto New Jersey',
             'pedido': '4500099', 'sap_opor_id': '7001', 'docentry': '7001',
             'base_line': '2', 'cantidad_disponible': '30',

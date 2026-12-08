@@ -397,6 +397,11 @@ def _crear_borrador_sap_recepcion_interno_post_commit(citacion, usuario):
 def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
     """Revalida y serializa el envío SAP después del commit de Calidad."""
     try:
+        from apps.home.services import ingreso_sap_sbh
+        citacion = CITACION.objects.select_related('SC_NID', 'PL_NID').get(pk=citacion_id)
+        if ingreso_sap_sbh.requiere_calidad_planta(citacion):
+            usuario = get_user_model().objects.filter(pk=usuario_id).first() or _usuario_responsable(citacion, None)
+            return ingreso_sap_sbh.generar_borrador_por_calidad(citacion, usuario)
         with transaction.atomic():
             citacion = CITACION.objects.select_for_update().get(pk=citacion_id)
             if not es_flujo_recepcion_estanque_sbh_calidad(citacion):
@@ -661,9 +666,10 @@ def procesar_resultado_calidad(
     ):
         estado_nuevo = RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION
     estado_anterior = registro.RCO_CESTADO
+    from apps.home.services.ingreso_sap_sbh import requiere_calidad_planta
     if estado_nuevo == estado_anterior:
         from apps.home.transferencia_sbh import es_nuevo
-        if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion)):
+        if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion) or requiere_calidad_planta(citacion)):
             _agendar_borrador_sap_recepcion_aprobada(citacion, usuario)
         return registro, False
     correccion_p2 = (
@@ -765,7 +771,7 @@ def procesar_resultado_calidad(
             citacion, resultado_calidad=registro, fecha=fecha,
         )
     from apps.home.transferencia_sbh import es_nuevo
-    if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion)):
+    if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion) or requiere_calidad_planta(citacion)):
         _agendar_borrador_sap_recepcion_aprobada(citacion, usuario)
     return registro, True
 

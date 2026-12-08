@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from django.template import Context, Template
 from django.template.loader import get_template, render_to_string
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils import timezone
 
 from apps.home import views
@@ -19,7 +19,7 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         cls.source = get_template(
             'home/CITACION/operacion_planta.html'
         ).template.source
-        inicio_revision = '{# La autorizacion dentro de la revision se conserva solo para Recepcion. #}'
+        inicio_revision = '{# Recepcion Estanque SBH autoriza solo tras el paquete documental. #}'
         inicio_final = '{# Despachos no Terramar autorizan desde un bloque final separado. #}'
         fin_final = '{# Fin autorizacion final despacho. #}'
         try:
@@ -51,6 +51,7 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         requiere_final_terramar=False, es_sbh_recepcion=False,
         secuencia='DESPACHO_SBH', es_new_jersey_p1=False,
         es_new_jersey_p3=False, transferencia_sbh_v2=False,
+        es_sbh_estanque=False, conformidad='SI',
     ):
         contexto = Context({
             'es_new_jersey_p1': es_new_jersey_p1,
@@ -68,9 +69,10 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
                 'requiere_autorizar_salida': requiere_autorizar_salida,
                 'requiere_autorizar_salida_despacho_terramar': requiere_final_terramar,
                 'es_sbh_recepcion': es_sbh_recepcion,
+                'ingreso_sbh_preparacion_cierre': {'aplica': True} if es_sbh_estanque else None,
                 'es_new_jersey_p3': es_new_jersey_p3,
                 'autorizar_salida': {
-                    'revision_conformidad': {'recepcion_conforme': 'SI'},
+                    'revision_conformidad': {'recepcion_conforme': conformidad},
                 },
                 'drafts_sap_despacho_operacionales': {
                     'aplicable': False,
@@ -173,7 +175,6 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
     def test_recepcion_no_cambia_su_boton_existente(self):
         casos = (
             (True, 'RECEPCION_TRASVASIJE'),
-            (True, 'RECEPCION_ESTANQUE_SBH'),
             (True, 'RECEPCION_PROSESA_PISO_1'),
             (True, 'RECEPCION_PROSESA_PISO_2'),
             (False, 'RECEPCION_BODEGA_EXTERNA'),
@@ -190,6 +191,33 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
                     secuencia=secuencia,
                 )
                 self.assertIn('btn-autorizar-salida-operacion', html)
+
+    def test_estanque_sbh_tiene_solo_boton_final_tras_documentos(self):
+        for conformidad in ('', 'SI', 'NO'):
+            with self.subTest(conformidad=conformidad):
+                revision = self.render_actions(
+                    es_despacho=False, es_sbh_recepcion=True,
+                    es_sbh_estanque=True, secuencia='RECEPCION_ESTANQUE_SBH',
+                    conformidad=conformidad,
+                )
+                documentos = self.documentos_transferencia_template.render(Context({
+                    'paso': {
+                        'activo': True, 'puede_editar': True,
+                        'requiere_autorizar_salida_terramar': True,
+                        'documentacion_terramar': {
+                            'originales': [], 'tickets': [], 'antecedentes': [],
+                            'timbrado_completo': False,
+                        },
+                    },
+                    'transferencia_sbh_v2': False,
+                }))
+                html = revision + documentos
+                self.assertNotIn('btn-autorizar-salida-operacion', revision)
+                self.assertEqual(html.count('btn-autorizar-salida-terramar'), 1)
+                self.assertLess(html.index('Paquete documental de salida'),
+                                html.index('btn-autorizar-salida-terramar'))
+                self.assertLess(html.index('Observación de autorización'),
+                                html.index('btn-autorizar-salida-terramar'))
 
     def test_transferencia_sbh_tiene_un_solo_boton_final_azul(self):
         html = self.transferencia_template.render(Context({
@@ -271,6 +299,36 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         self.assertIn('op-conforme-option op-conforme-no', self.source)
         self.assertIn('btn-autorizar-salida-despacho-terramar', self.source)
         self.assertIn('btn-timbrar-documentos-terramar', self.source)
+
+    def test_advertencia_sap_muestra_lote_y_fechas(self):
+        inicio = '{% if paso.ingreso_sbh_cierre.advertencias_fechas %}'
+        fragmento = inicio + self.source.split(inicio, 1)[1].split('{% if transferencia_sbh_v2 %}', 1)[0]
+        for informativas, estilo in ((False, 'warning'), (True, 'info')):
+            with self.subTest(informativas=informativas):
+                html = Template(fragmento).render(Context({'paso': {'ingreso_sbh_cierre': {
+                    'fechas_sap_informativas': informativas,
+                    'advertencias_fechas': [{'lote': 'QA-B', 'enviada': '2026-02-01', 'grabada': '2026-01-01'}],
+                }}}))
+                self.assertIn('Lote QA-B: enviada 2026-02-01; grabada en SAP 2026-01-01', html)
+                self.assertIn('alert-' + estilo, html)
+                self.assertEqual('Informaci&oacute;n de fechas SAP' in html, informativas)
+
+    def test_peso_efectivo_visible_con_y_sin_apertura(self):
+        inicio = '{% if paso.ingreso_sbh_preparacion_cierre %}'
+        fin = '{% if paso.requiere_update_sap_recepcion %}'
+        bloque = Template(inicio + self.source.split(inicio, 1)[1].split(fin, 1)[0])
+        for requiere in (False, True):
+            with self.subTest(requiere_apertura=requiere):
+                html = bloque.render(Context({'paso': {
+                    'activo': True, 'puede_editar': True,
+                    'ingreso_sbh_preparacion_cierre': {
+                        'peso_ticket_kg': '20000', 'peso_efectivo_kg': '18000',
+                        'requiere_apertura': requiere,
+                    },
+                }}))
+                self.assertIn('Peso efectivo para SAP: <strong>18000 kg</strong>', html)
+                self.assertEqual('Preparar lotes SAP' in html, requiere)
+                self.assertEqual('Prepare o recalcule los lotes SAP' in html, requiere)
 
     def test_handlers_sin_doble_submit_permanecen(self):
         self.assertEqual(
@@ -608,6 +666,11 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
                 return_value={'sent': True, 'docentry': 3543},
             ),
             patch.object(
+                views.ingreso_sbh,
+                'estado',
+                return_value={'estado': 'CONFIRMADO', 'docentry': 3543},
+            ),
+            patch.object(
                 views.OPERACION_PLANTA_LOG.objects,
                 'filter',
                 return_value=log_queryset,
@@ -620,7 +683,8 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
             patch.object(views.transaction, 'atomic', return_value=nullcontext()),
         )
 
-    def run_final(self, *, documentos_completos=True, draft_actualizado=True):
+    def run_final(self, *, documentos_completos=True, draft_actualizado=True,
+                  ingreso_resultado=None, ingreso_estado=None):
         patches = self.common_patches(
             documentos_completos=documentos_completos,
             draft_actualizado=draft_actualizado,
@@ -637,8 +701,14 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
             for current_patch in patches:
                 stack.enter_context(current_patch)
             registrar_mock = stack.enter_context(registrar)
+            stack.enter_context(patch.object(
+                views.ingreso_sbh, 'registrar',
+                return_value=ingreso_resultado or {'success': True, 'docentry': 3543},
+            ))
+            if ingreso_estado is not None:
+                stack.enter_context(patch.object(views.ingreso_sbh, 'estado', return_value=ingreso_estado))
             response = views.ajax_operacion_planta_autorizar_salida(
-                self.request(),
+                self.request(fechas_sap_informativas='true', qa='true'),
                 self.citacion.id,
             )
         return response, registrar_mock
@@ -688,6 +758,9 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
             views,
             '_registrar_autorizar_salida',
         ) as autorizar, patch.object(
+            views.ingreso_sbh,
+            'registrar',
+        ) as convertir, patch.object(
             views.transaction,
             'atomic',
             return_value=nullcontext(),
@@ -704,6 +777,7 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         guardar.assert_called_once()
         autorizar.assert_not_called()
+        convertir.assert_not_called()
 
     def test_documentacion_pendiente_bloquea_autorizacion(self):
         response, registrar = self.run_final(documentos_completos=False)
@@ -712,11 +786,13 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
         self.assertIn('timbrar todos los documentos', response.content.decode())
         registrar.assert_not_called()
 
-    def test_draft_pendiente_bloquea_autorizacion(self):
-        response, registrar = self.run_final(draft_actualizado=False)
+    def test_ingreso_pendiente_bloquea_autorizacion(self):
+        response, registrar = self.run_final(
+            ingreso_resultado={'success': False, 'message': 'Borrador SAP pendiente'},
+        )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('actualizar el Borrador SAP', response.content.decode())
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('Borrador SAP pendiente', response.content.decode())
         registrar.assert_not_called()
 
     def test_condiciones_completas_autorizan_y_avanzan(self):
@@ -732,3 +808,38 @@ class AutorizarSalidaSbhBackendContractTests(SimpleTestCase):
             'SI',
             'Duracion descarga: 01:04:36',
         )
+
+    def test_autorizacion_confirmada_devuelve_advertencia_de_elaboracion(self):
+        diferencia = {'lote': 'QA-B', 'enviada': '2026-02-01', 'grabada': '2026-01-01'}
+        response, registrar = self.run_final(ingreso_resultado={
+            'success': True, 'docentry': 3543, 'advertencias_fechas': [diferencia],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['advertencias_fechas'], [diferencia])
+        registrar.assert_called_once()
+
+
+    def test_modal_fechas_depende_de_configuracion_y_verificacion_persistida(self):
+        diferencia = {'lote': 'QA-B', 'enviada': '2026-02-01', 'grabada': '2026-01-01'}
+        sin_lectura = {**diferencia, 'grabada': None, 'motivo': 'No fue posible consultar OBTN.'}
+        for ambiente, base, fechas, docentry_registrado, esperado in (
+            ('QA', 'TERRAVIEW_QA', [diferencia], 3543, True),
+            ('PROD', 'TERRAVIEW_QA', [diferencia], 3543, False),
+            ('QA', 'TERRAVIEW_PROD', [diferencia], 3543, False),
+            ('QA', 'TERRAVIEW_QA', [diferencia, sin_lectura], 3543, False),
+            ('QA', 'TERRAVIEW_QA', [diferencia], 3544, False),
+        ):
+            with self.subTest(ambiente=ambiente, base=base, fechas=fechas, docentry=docentry_registrado), \
+                 override_settings(DATABASES={'default': {'NAME': base}}), \
+                 patch.object(views.ingreso_sbh, 'normalize_sap_environment', return_value=ambiente):
+                response, registrar = self.run_final(
+                    ingreso_resultado={'success': True, 'docentry': 3543, 'advertencias_fechas': fechas},
+                    ingreso_estado={'estado': 'CONFIRMADO', 'docentry': docentry_registrado, 'advertencias_fechas': fechas},
+                )
+                self.assertEqual(response.status_code, 200)
+                resultado = json.loads(response.content)
+                self.assertIs(resultado['fechas_sap_informativas'], esperado)
+                self.assertEqual(resultado['advertencias_fechas'], fechas)
+                if esperado:
+                    self.assertEqual(resultado['message'], 'Salida autorizada. La citaci\u00f3n avanz\u00f3 a Confirmar Salida.')
+                registrar.assert_called_once()

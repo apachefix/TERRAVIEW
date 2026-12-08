@@ -1,745 +1,300 @@
 {% extends "layouts/base.html" %}
-
-{% block title %} Control de camion {% endblock %}
-
+{% block title %}Control de Patio{% endblock %}
 {% block stylesheets %}
 <style>
-    .control-header {
-        display: flex;
-        justify-content: space-between;
-        gap: 16px;
-        align-items: flex-end;
-        flex-wrap: wrap;
-        margin-bottom: 16px;
-    }
-    .control-title {
-        font-weight: 800;
-        color: #172033;
-        margin: 0;
-    }
-    .control-subtitle {
-        color: #6b7280;
-        font-size: 13px;
-        margin-top: 4px;
-    }
-    .control-stats {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(104px, 1fr));
-        gap: 10px;
-        min-width: 420px;
-    }
-    .control-stat {
-        border: 1px solid #d8e0ea;
-        border-radius: 8px;
-        padding: 10px 12px;
-        background: #ffffff;
-    }
-    .control-stat strong {
-        display: block;
-        font-size: 21px;
-        line-height: 1;
-        color: #172033;
-    }
-    .control-stat span {
-        color: #667085;
-        font-size: 11px;
-        text-transform: uppercase;
-        font-weight: 700;
-    }
-    .control-legend {
-        display: flex;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 12px;
-        color: #475467;
-        font-size: 12px;
-        font-weight: 700;
-    }
-    .control-legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-    }
-    .control-dot {
-        width: 12px;
-        height: 12px;
-        border-radius: 3px;
-        display: inline-block;
-        border: 1px solid rgba(15, 23, 42, .25);
-    }
-    .control-yard-wrap {
-        position: relative;
-        min-height: 720px;
-        border-radius: 8px;
-        background:
-            linear-gradient(90deg, rgba(148, 163, 184, .11) 1px, transparent 1px),
-            linear-gradient(rgba(148, 163, 184, .10) 1px, transparent 1px),
-            #111827;
-        background-size: 48px 48px;
-        overflow: hidden;
-        border: 1px solid #334155;
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .03), 0 16px 40px rgba(15, 23, 42, .18);
-    }
-    .control-yard-base {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        opacity: .94;
-        pointer-events: none;
-        z-index: 0;
-    }
-    .control-yard-fallback {
-        position: absolute;
-        inset: 5% 4%;
-        border: 2px solid #94a3b8;
-        background:
-            linear-gradient(90deg, rgba(148, 163, 184, .09) 1px, transparent 1px),
-            linear-gradient(rgba(148, 163, 184, .08) 1px, transparent 1px),
-            rgba(23, 32, 51, .92);
-        background-size: 40px 40px;
-        pointer-events: none;
-        z-index: 0;
-    }
-    .control-map-block {
-        position: absolute;
-        border: 1px solid rgba(203, 213, 225, .7);
-        background: rgba(15, 23, 42, .75);
-        color: #e5e7eb;
-        text-align: center;
-        font-size: 11px;
-        font-weight: 800;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        line-height: 1.15;
-        padding: 6px;
-    }
-    .control-map-line {
-        position: absolute;
-        left: 4%;
-        right: 4%;
-        top: 34%;
-        border-top: 1px dotted rgba(203, 213, 225, .65);
-    }
-    .control-map-access {
-        left: 1.8%;
-        top: 40%;
-        width: 8%;
-        height: 22%;
-        color: #dbeafe;
-    }
-    .control-map-gate {
-        left: 22%;
-        top: 42%;
-        width: 10%;
-        height: 14%;
-    }
-    .control-zone-layer {
-        position: absolute;
-        inset: 0;
-        z-index: 1;
-        pointer-events: none;
-    }
-    .control-zone-label {
-        position: absolute;
-        transform: translate(-50%, -50%);
-        min-width: 210px;
-        max-width: 340px;
-        border: 0;
-        background: transparent;
-        color: #e5e7eb;
-        text-align: center;
-        padding: 4px 6px;
-        text-shadow: 0 2px 8px rgba(0, 0, 0, .75);
-    }
-    .control-zone-label strong {
-        display: block;
-        font-size: 13px;
-        line-height: 1.15;
-        letter-spacing: .2px;
-        text-transform: uppercase;
-    }
-    .control-zone-label span {
-        display: block;
-        margin-top: 4px;
-        font-size: 11px;
-        color: #cbd5e1;
-        font-weight: 800;
-        white-space: nowrap;
-    }
-    .control-zone-label.zona-espera_asignacion {
-        left: 29.5%;
-        top: 21.7%;
-        transform: translate(-50%, calc(-50% - 18px));
-        min-width: 420px;
-        max-width: 450px;
-        min-height: 156px;
-        display: flex;
-        flex-direction: column;
-        justify-content: flex-start;
-        padding: 12px 16px;
-        background: rgba(15, 23, 42, .80);
-        border: 1px solid #f59e0b;
-        box-shadow: 0 10px 26px rgba(0, 0, 0, .24);
-        border-color: #f59e0b;
-        color: #fde68a;
-        text-shadow: none;
-    }
-    .control-zone-label.zona-harina {
-        left: 61%;
-        top: 35%;
-        color: #dbeafe;
-    }
-    .control-zone-label.zona-aceite {
-        left: 66%;
-        top: 61%;
-        color: #dcfce7;
-    }
-    .control-zone-label.zona-terrestres {
-        left: 88.2%;
-        top: 54%;
-        min-width: 0;
-        max-width: none;
-        width: 96px;
-        min-height: 190px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        color: #e0f2fe;
-        writing-mode: vertical-rl;
-        text-orientation: mixed;
-    }
-    .control-zone-label.zona-terrestres .zone-title,
-    .control-zone-label.zona-terrestres .zone-meta {
-        margin: 0;
-        white-space: normal;
-    }
-    .control-zone-label.zona-terrestres .zone-meta {
-        font-size: 10px;
-        color: #e0f2fe;
-    }
-    .control-zone-label.zona-no_planificados {
-        left: 38%;
-        top: 61%;
-        min-width: 190px;
-        max-width: 230px;
-        color: #ede9fe;
-    }
-    .control-truck-layer {
-        position: absolute;
-        inset: 0;
-        z-index: 3;
-    }
-    .control-truck {
-        position: absolute;
-        width: 86px;
-        height: 42px;
-        --truck-rotation: 0deg;
-        --truck-offset-x: 0px;
-        --truck-offset-y: 0px;
-        --truck-main: #d97706;
-        --truck-main-dark: #92400e;
-        --truck-glow: rgba(217, 119, 6, .30);
-        transform: translate(calc(-50% + var(--truck-offset-x)), calc(-50% + var(--truck-offset-y))) rotate(var(--truck-rotation));
-        border: 0;
-        color: #f8fafc;
-        background: transparent;
-        box-shadow: none;
-        cursor: pointer;
-        padding: 0;
-        animation: controlTruckBreathe 3.8s ease-in-out infinite;
-        transition: transform 160ms ease, filter 160ms ease;
-    }
-    .control-truck:hover,
-    .control-truck.is-active {
-        transform: translate(calc(-50% + var(--truck-offset-x)), calc(-53% + var(--truck-offset-y))) rotate(var(--truck-rotation));
-        filter: drop-shadow(0 0 10px var(--truck-glow));
-        z-index: 5;
-    }
-    .control-truck.orient-vertical {
-        width: 36px;
-        height: 74px;
-        --truck-offset-x: -1px;
-        --truck-offset-y: 5px;
-    }
-    .control-truck.zona-espera_asignacion,
-    .control-truck.estado-pendiente {
-        --truck-main: #d98b16;
-        --truck-main-dark: #8a4f07;
-        --truck-glow: rgba(245, 158, 11, .42);
-    }
-    .control-truck.zona-espera_asignacion {
-        --truck-offset-y: -18px;
-    }
-    .control-truck.zona-no_planificados {
-        --truck-main: #9f6ef2;
-        --truck-main-dark: #5b21b6;
-        --truck-glow: rgba(167, 139, 250, .38);
-    }
-    .control-truck.zona-aceite {
-        --truck-main: #22a95a;
-        --truck-main-dark: #166534;
-        --truck-glow: rgba(34, 197, 94, .34);
-    }
-    .control-truck.zona-harina {
-        --truck-main: #2f8de8;
-        --truck-main-dark: #1d4ed8;
-        --truck-glow: rgba(96, 165, 250, .34);
-    }
-    .control-truck.zona-terrestres {
-        --truck-main: #22c9dc;
-        --truck-main-dark: #0e7490;
-        --truck-glow: rgba(34, 211, 238, .36);
-    }
-    .control-truck.estado-alerta {
-        --truck-main: #ef4444;
-        --truck-main-dark: #991b1b;
-        --truck-glow: rgba(248, 113, 113, .52);
-    }
-    .control-truck.estado-llamado-planta:not(.estado-alerta) {
-        --truck-main: #f59e0b;
-        --truck-main-dark: #92400e;
-        --truck-glow: rgba(245, 158, 11, .55);
-    }
-    .control-truck.estado-salida-autorizada:not(.estado-alerta) {
-        --truck-main: #22c55e;
-        --truck-main-dark: #166534;
-        --truck-glow: rgba(34, 197, 94, .55);
-    }
-    .control-truck-status {
-        position: absolute;
-        left: 50%; top: 100%;
-        transform: translateX(-50%);
-        padding: 2px 4px;
-        border-radius: 4px;
-        background: #92400e;
-        color: #fff;
-        font-size: 8px;
-        font-weight: 800;
-        white-space: nowrap;
-        z-index: 2;
-    }
-    .control-truck-status.salida-autorizada { background: #166534; }
-    .control-truck-status.traslado-bodegas {
-        background: #1d4ed8;
-        max-width: 180px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .control-salidas-layer {
-        position: absolute;
-        right: 12px; bottom: 12px;
-        z-index: 4;
-        width: min(260px, 30%);
-        max-height: 190px;
-        overflow-y: auto;
-        border: 1px solid #22c55e;
-        border-radius: 8px;
-        background: rgba(15, 23, 42, .94);
-        padding: 8px;
-        color: #dcfce7;
-    }
-    .control-salidas-layer[hidden] { display: none; }
-    .control-salidas-layer strong { display: block; font-size: 11px; margin-bottom: 5px; }
-    .control-salida-card {
-        display: block;
-        width: 100%;
-        text-align: left;
-        border: 1px solid #22c55e;
-        border-radius: 5px;
-        background: #14532d;
-        color: #fff;
-        padding: 4px 6px;
-        margin-top: 4px;
-        font-size: 11px;
-        font-weight: 700;
-    }
-    .control-salida-card span { display: block; font-size: 9px; }
-    .truck-shadow {
-        position: absolute;
-        left: 12px;
-        right: 7px;
-        bottom: -5px;
-        height: 8px;
-        border-radius: 999px;
-        background: rgba(0, 0, 0, .38);
-        filter: blur(4px);
-        opacity: .72;
-    }
-    .truck-svg {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        overflow: visible;
-        filter: drop-shadow(0 7px 10px rgba(0, 0, 0, .30));
-    }
-    .truck-outline {
-        stroke: rgba(255, 255, 255, .64);
-        stroke-width: 1.4;
-        vector-effect: non-scaling-stroke;
-    }
-    .truck-metal {
-        fill: var(--truck-main);
-    }
-    .truck-dark {
-        fill: var(--truck-main-dark);
-    }
-    .truck-glass-svg {
-        fill: rgba(219, 234, 254, .78);
-        stroke: rgba(255, 255, 255, .55);
-        stroke-width: 1;
-    }
-    .truck-wheel-svg {
-        fill: #111827;
-        stroke: rgba(226, 232, 240, .75);
-        stroke-width: 1.2;
-    }
-    .truck-wheel-hub {
-        fill: #e2e8f0;
-    }
-    .truck-shine {
-        fill: rgba(255, 255, 255, .18);
-    }
-    .truck-label-svg {
-        fill: #f8fafc;
-        font-family: Arial, sans-serif;
-        font-weight: 900;
-        letter-spacing: 0;
-        text-anchor: middle;
-        paint-order: stroke;
-        stroke: rgba(15, 23, 42, .42);
-        stroke-width: 2.2px;
-        stroke-linejoin: round;
-    }
-    .truck-time-svg {
-        fill: rgba(248, 250, 252, .90);
-        font-family: Arial, sans-serif;
-        font-weight: 800;
-        letter-spacing: 0;
-        text-anchor: middle;
-        paint-order: stroke;
-        stroke: rgba(15, 23, 42, .36);
-        stroke-width: 1.5px;
-        stroke-linejoin: round;
-    }
-    .truck-cab,
-    .truck-body {
-        position: absolute;
-        top: 7px;
-        bottom: 8px;
-        border: 1px solid rgba(255, 255, 255, .58);
-        box-shadow:
-            inset 0 1px 0 rgba(255, 255, 255, .28),
-            inset 0 -10px 16px rgba(15, 23, 42, .22),
-            0 7px 16px rgba(0, 0, 0, .26);
-    }
-    .truck-cab {
-        left: 3px;
-        width: 22px;
-        border-radius: 8px 4px 4px 8px;
-        background:
-            linear-gradient(135deg, rgba(255, 255, 255, .22), transparent 42%),
-            linear-gradient(180deg, var(--truck-main), var(--truck-main-dark));
-    }
-    .truck-cab:before {
-        content: "";
-        position: absolute;
-        left: 5px;
-        top: 5px;
-        width: 10px;
-        height: 8px;
-        border-radius: 2px;
-        background: rgba(219, 234, 254, .72);
-        border: 1px solid rgba(255, 255, 255, .42);
-    }
-    .truck-body {
-        left: 25px;
-        right: 2px;
-        border-radius: 5px;
-        background: linear-gradient(180deg, var(--truck-main), var(--truck-main-dark));
-        background:
-            linear-gradient(135deg, rgba(255, 255, 255, .20), transparent 36%),
-            linear-gradient(180deg, color-mix(in srgb, var(--truck-main) 88%, #ffffff 12%), var(--truck-main-dark));
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        padding: 2px 7px 2px 6px;
-        overflow: hidden;
-    }
-    .truck-status-dot {
-        position: absolute;
-        top: 3px;
-        right: 4px;
-        width: 7px;
-        height: 7px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, .86);
-        border: 1px solid rgba(15, 23, 42, .26);
-        box-shadow: 0 0 8px var(--truck-glow);
-        z-index: 2;
-    }
-    .truck-wheel {
-        content: "";
-        position: absolute;
-        bottom: 3px;
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        background: radial-gradient(circle at 50% 50%, #f8fafc 0 23%, #111827 25% 64%, #64748b 66%);
-        border: 1px solid rgba(255, 255, 255, .46);
-        z-index: 2;
-    }
-    .truck-wheel-a { left: 12px; }
-    .truck-wheel-b { left: 36px; }
-    .truck-wheel-c { right: 6px; }
-    .truck-label {
-        position: relative;
-        z-index: 2;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        max-width: 100%;
-    }
-    .control-truck-plate {
-        font-weight: 900;
-        font-size: 11px;
-        line-height: 1.05;
-        letter-spacing: 0;
-        white-space: nowrap;
-        text-shadow: 0 1px 2px rgba(0, 0, 0, .48);
-    }
-    .control-truck-time {
-        font-size: 8px;
-        opacity: .94;
-        margin-top: 2px;
-        white-space: nowrap;
-        font-weight: 800;
-        color: rgba(248, 250, 252, .86);
-    }
-    .control-truck.orient-vertical .truck-label {
-        transform: rotate(-90deg);
-        min-width: 52px;
-    }
-    .control-truck.estado-alerta .truck-body,
-    .control-truck.estado-alerta .truck-cab {
-        border-color: rgba(254, 202, 202, .92);
-        box-shadow:
-            inset 0 1px 0 rgba(255, 255, 255, .30),
-            0 0 0 2px rgba(248, 113, 113, .25),
-            0 8px 18px rgba(127, 29, 29, .34);
-    }
-    .control-truck.estado-alerta .truck-outline {
-        stroke: rgba(254, 202, 202, .96);
-        filter: drop-shadow(0 0 5px rgba(248, 113, 113, .55));
-    }
-    .control-tooltip {
-        position: absolute;
-        z-index: 10;
-        min-width: 250px;
-        max-width: 310px;
-        background: rgba(15, 23, 42, .96);
-        color: #f8fafc;
-        border: 1px solid rgba(148, 163, 184, .45);
-        border-radius: 8px;
-        padding: 12px;
-        box-shadow: 0 18px 36px rgba(0, 0, 0, .38);
-        display: none;
-        pointer-events: none;
-        transform: translate(12px, -50%);
-        font-size: 12px;
-    }
-    .control-tooltip strong {
-        display: block;
-        font-size: 16px;
-        margin-bottom: 6px;
-    }
-    .control-tooltip-row {
-        display: grid;
-        grid-template-columns: 96px 1fr;
-        gap: 8px;
-        margin-top: 4px;
-    }
-    .control-tooltip-row span:first-child {
-        color: #94a3b8;
-        font-weight: 700;
-    }
-    .control-empty {
-        position: absolute;
-        z-index: 2;
-        left: 50%;
-        top: 50%;
-        transform: translate(-50%, -50%);
-        color: #cbd5e1;
-        text-align: center;
-        border: 1px solid rgba(203, 213, 225, .25);
-        border-radius: 8px;
-        padding: 18px 22px;
-        background: rgba(15, 23, 42, .72);
-    }
-    .control-detail-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-        gap: 10px;
-    }
-    .control-detail-item {
-        border: 1px solid #e5e7eb;
-        border-radius: 8px;
-        padding: 10px;
-        background: #fbfcfe;
-    }
-    .control-detail-label {
-        font-size: 11px;
-        color: #667085;
-        text-transform: uppercase;
-        font-weight: 800;
-    }
-    .control-detail-value {
-        color: #172033;
-        font-weight: 700;
-        margin-top: 3px;
-        overflow-wrap: anywhere;
-    }
-    @keyframes controlTruckBreathe {
-        0%, 100% { margin-top: 0; filter: drop-shadow(0 5px 8px rgba(0, 0, 0, .22)); }
-        50% { margin-top: -1px; filter: drop-shadow(0 8px 12px var(--truck-glow)); }
-    }
-    @media (max-width: 767px) {
-        .control-stats {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            min-width: 100%;
-        }
-        .control-yard-wrap {
-            min-height: 540px;
-        }
-        .control-truck {
-            width: 74px;
-            min-height: 40px;
-        }
-        .control-zone-label {
-            min-width: 150px;
-            padding: 7px 8px;
-        }
-        .control-zone-label strong {
-            font-size: 10px;
-        }
-        .control-zone-label span {
-            font-size: 9px;
-        }
-    }
+#patio .toolbar {display:flex; align-items:center; gap:1rem; flex-wrap:wrap; margin:1rem 0}
+#patio .toolbar select {background:var(--color-primary-900); color:white; padding:.5rem; border-radius:5px}
+#patio .stage {display:flex; position:relative; background:#111827; border-radius:8px; overflow:hidden}
+#patio .plot {flex:1; min-width:0; overflow:auto}
+#patio svg {width:100%; min-width:810px; display:block}
+#patio aside {width:315px; flex-shrink:0; padding:1rem; background:white; max-height:75vh; overflow:auto}
+#patio aside h4 {font-size:1rem; margin:1rem 0 .4rem}
+#patio .facts,#patio .notice,#patio .age {padding:.5rem; background:#f5f7fa; margin:.4rem 0}
+#patio .notice {border-left:4px solid var(--state)}
+#patio .age {border-left:4px solid #ef4444}
+#patio .truck-data-toggle {
+    display:block; width:100%; margin:.75rem 0; padding:.75rem;
+    text-align:left; color:inherit; background:#f5f7fa; border:1px solid #cbd5e1;
+    border-radius:6px; cursor:pointer;
+}
+#patio .truck-data-toggle strong {display:block; font-weight:700}
+#patio .truck-data-toggle small {display:block; margin-top:.2rem}
+#patio .truck-data-toggle:hover {background:#e9eef5}
+#patio .truck-data-toggle:focus-visible {outline:2px solid var(--color-primary-900); outline-offset:2px}
+#patio .truck {cursor:pointer}
+#patio .halo {opacity:0}
+#patio .selected .halo,#patio .truck:focus-visible .halo {opacity:1}
+#patio .hit .halo {opacity:1; stroke:#eab308}
+#patio .state-glow {pointer-events:none; filter:blur(2px); animation:patio-glow 4.8s ease-in-out infinite}
+@keyframes patio-glow {0%,100%{opacity:.36}50%{opacity:.78}}
+#patio .state-glow.steady {animation:none; opacity:.7}
+#patio .state-glow.breathing {
+    stroke-width:11; filter:blur(2.5px);
+    animation:patio-breathe 2s ease-in-out infinite;
+}
+#patio .state-glow.breathing.waiting {animation-duration:2.6s}
+@keyframes patio-breathe {0%,100%{opacity:.08}50%{opacity:1}}
+#patio .sample-icon {fill:none;stroke:#c4b5fd;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#patio .activity-arc {stroke-dasharray:8 17.133;animation:patio-activity 2.4s linear infinite}
+@keyframes patio-activity {to{stroke-dashoffset:-25.133}}
+#patio .quality-check {color:#166534;font-weight:bold}
+@media(prefers-reduced-motion:reduce){
+    #patio .state-glow,#patio .state-glow.breathing,#patio .activity-arc {animation:none}
+    #patio .state-glow {opacity:.6}
+}
+@media(max-width:1100px){#patio aside {position:absolute; right:0; top:0; bottom:0; max-height:none}}
 </style>
-{% endblock stylesheets %}
-
+{% endblock %}
 {% block content %}
-<section class="pcoded-main-container">
-    <div class="pcoded-content">
-        <div class="page-header">
-            <div class="page-block">
-                <div class="row align-items-center">
-                    <div class="col-md-12">
-                        <div class="page-header-title"><h5 class="m-b-10">Control de cami&oacute;n</h5></div>
-                        <ul class="breadcrumb">
-                            <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
-                            <li class="breadcrumb-item">Ingreso de cami&oacute;n</li>
-                            <li class="breadcrumb-item">Control de cami&oacute;n</li>
-                        </ul>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div class="control-header">
-            <div>
-                <h4 class="control-title">Patio operativo de camiones</h4>
-                <div class="control-subtitle">Camiones vigentes en patio. Los ingresos a planta dejan de ocupar cupos; las salidas autorizadas se muestran aparte hasta el cierre f&iacute;sico.</div>
-            </div>
-            <div class="control-stats">
-                <div class="control-stat"><strong id="controlStatTotal">{{ total_camiones_control }}</strong><span>Total patio</span></div>
-                <div class="control-stat"><strong id="controlStatPendientes">{{ total_pendientes_control }}</strong><span>Sin asignar</span></div>
-                <div class="control-stat"><strong id="controlStatAsociados">{{ total_asociados_control }}</strong><span>Asociados</span></div>
-                <div class="control-stat"><strong id="controlStatAlertas">{{ total_alertas_control }}</strong><span>Alertas</span></div>
-            </div>
-        </div>
-
-        <div class="control-legend">
-            <span class="control-legend-item"><span class="control-dot" style="background:#d97706"></span> Sin asignar</span>
-            <span class="control-legend-item"><span class="control-dot" style="background:#2563eb"></span> Asociado a citaci&oacute;n</span>
-            <span class="control-legend-item"><span class="control-dot" style="background:#eab308"></span> En revisi&oacute;n</span>
-            <span class="control-legend-item"><span class="control-dot" style="background:#ef4444"></span> M&aacute;s de 6 horas</span>
-            <span class="control-legend-item"><span class="control-dot" style="background:#f59e0b"></span> Llamado a planta</span>
-            <span class="control-legend-item"><span class="control-dot" style="background:#22c55e"></span> Salida autorizada</span>
-            <span class="ml-auto text-muted" id="controlActualizado"></span>
-        </div>
-
-        <div class="control-yard-wrap" id="controlYard">
-            {% if patio_base_image %}
-                <img class="control-yard-base" src="{{ patio_base_image }}" alt="">
-            {% else %}
-                <div class="control-yard-fallback">
-                    <div class="control-map-line"></div>
-                    <div class="control-map-block control-map-access">Entrada<br>Salida</div>
-                    <div class="control-map-block control-map-gate">Garita<br>Porter&iacute;a</div>
-                </div>
-            {% endif %}
-            <div class="control-zone-layer" id="controlZoneLayer"></div>
-            <div class="control-truck-layer" id="controlTruckLayer"></div>
-            <div class="control-salidas-layer" id="controlSalidasLayer" hidden></div>
-            <div class="control-tooltip" id="controlTooltip"></div>
-            <div class="control-empty" id="controlEmpty" style="display:none;">
-                <strong>No hay camiones en patio</strong>
-                <div>El plano se actualizar&aacute; cuando Guardia registre un cami&oacute;n.</div>
-            </div>
-        </div>
-    </div>
-</section>
-
-<div class="modal fade" id="controlCamionModal" tabindex="-1" role="dialog" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-scrollable" role="document">
-        <div class="modal-content">
-            <div class="modal-header">
-                <div>
-                    <h5 class="modal-title" id="controlModalTitle">Detalle cami&oacute;n en patio</h5>
-                    <small class="text-muted" id="controlModalSubtitle"></small>
-                </div>
-                <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
-            </div>
-            <div class="modal-body">
-                <div class="control-detail-grid" id="controlModalContent"></div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-dismiss="modal">Cerrar</button>
-                {% if puede_retirar_camion_patio %}<button type="button" class="btn btn-outline-danger" id="btnRetirarControlCamion"><i class="fas fa-sign-out-alt mr-1"></i>Retirar del patio</button>{% endif %}
-            </div>
-        </div>
-    </div>
-</div>
-
+<section class="pcoded-main-container"><main class="pcoded-content" id="patio">
+<h5>Control de cami&oacute;n</h5><h2>Patio operativo de camiones</h2>
+<div class="toolbar">
+<label>Empresa <select id="controlEmpresa">{% for id,nombre in empresas_control %}<option value="{{ id }}" {% if id == empresa_activa_id %}selected{% endif %}>{{ nombre }}</option>{% endfor %}</select></label>
+<span><b id="controlStatTotal">{{ total_camiones_control }}</b> camiones en patio</span>
+<label>Buscar patente <input id="controlBuscar" type="search" placeholder="Buscar en este patio"></label>
+<span id="coincidencias" aria-live="polite"></span><small id="actualizado"></small></div>
+<div class="stage"><div class="plot"><svg id="planoPatio" aria-label="Plano del patio"></svg></div>
+<aside id="detallePatio" hidden><button class="btn btn-sm btn-light float-right" id="cerrarPatio" aria-label="Plegar detalle">×</button>
+<div id="contenidoPatio"></div>
+{% if puede_retirar_camion_patio %}<button id="btnRetirarControlCamion" class="btn btn-outline-danger">Retirar del patio</button>{% endif %}</aside></div>
+<small>Ubicación calculada · <b style="color:#ef4444">◇</b> Más de 6 horas</small>
+<div id="otrosPatio"></div><div id="salidasPatio"></div>
+</main></section>
 {{ camiones_control|json_script:"control-camiones-json" }}
 {{ salidas_autorizadas_control|json_script:"control-salidas-json" }}
 {{ zonas_control|json_script:"control-zonas-json" }}
-{% endblock content %}
-
+{% endblock %}
 {% block javascripts %}
 <script>
-    (function () {
-        var camiones = JSON.parse(document.getElementById('control-camiones-json').textContent || '[]');
-        var salidasAutorizadas = JSON.parse(document.getElementById('control-salidas-json').textContent || '[]');
-        var zonas = JSON.parse(document.getElementById('control-zonas-json').textContent || '[]');
-        var zoneLayer = document.getElementById('controlZoneLayer');
-        var truckLayer = document.getElementById('controlTruckLayer');
-        var salidasLayer = document.getElementById('controlSalidasLayer');
-        var yard = document.getElementById('controlYard');
-        var tooltip = document.getElementById('controlTooltip');
-        var empty = document.getElementById('controlEmpty');
-        var updatedLabel = document.getElementById('controlActualizado');
-        var dataUrl = "{% url 'camiones_patio_control_data' %}?_empresa_id={{ empresa_activa_id }}";
-
-        function getCookie(name) {
+(() => {
+    const byId = id => document.getElementById(id);
+    const read = id => JSON.parse(byId(id).textContent);
+    const empresa = Number('{{ empresa_activa_id }}');
+    const sbh = empresa === 2;
+    const map = byId('planoPatio'), panel = byId('detallePatio'), search = byId('controlBuscar');
+    let camiones = read('control-camiones-json'), zonas = read('control-zonas-json');
+    let salidasAutorizadas = read('control-salidas-json'), selected = null, fetching = false;
+    byId('controlEmpresa').onchange = event => {
+        const url = new URL(location.href);
+        url.searchParams.set('_empresa_id', event.target.value);
+        location.assign(url);
+    };
+    function add(parent, tag, attrs) {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+        parent.append(node);
+        return node;
+    }
+    function rect(parent,x,y,width,height,fill,stroke='none',rx=3) {
+        return add(parent,'rect',{x,y,width,height,rx,fill,stroke});
+    }
+    function txt(parent,x,y,value,size,fill='#fff',weight=400) {
+        const node = add(parent,'text',{x,y,fill,'font-size':size,'font-weight':weight});
+        node.textContent = value;
+        return node;
+    }
+    function state(r) {
+        if (r.estado_operacional === 'llamado_planta') return ['LLAMADO A PLANTA',sbh ? 'Llamado a planta' : 'Llamado','#f59e0b'];
+        if (r.estado_muestreo) {
+            const short = {'En espera de muestreo':'Esperando muestra','En muestreo':'En muestreo','Toma finalizada':'Toma finalizada','En espera de aprobación':'En espera de aprobación','Calidad aprobada':'Calidad aprobada','Calidad rechazada':'Calidad rechazada'};
+            return [r.estado_muestreo,short[r.estado_muestreo],'#6d28d9'];
+        }
+        if (r.estado_operacional === 'salida_autorizada') return ['SALIDA AUTORIZADA','Autorizado','#22c55e'];
+        if (r.estado_operacional) return [r.estado_operacional_visible,'Traslado','#1d4ed8'];
+        if (r.estado === 'PENDIENTE_ASOCIACION') return [r.estado_visible,'Sin asignar','#d97706'];
+        if (r.estado === 'EN_REVISION_RECEPCION') return [r.estado_visible,'En revisión','#eab308'];
+        if (r.estado === 'ASOCIADO_CITACION') return [r.estado_visible,'Asociado','#2563eb'];
+        return [r.estado_visible,r.estado_visible,'#64748b'];
+    }
+    function truck(r,x,y,w) {
+        const [title,short,color] = state(r);
+        const b = add(map,'g',{class:'truck',tabindex:0,role:'button','data-id':r.id,
+            transform:'translate('+x+' '+y+')','aria-label':r.patente+' · '+title});
+        const scale=w/86;const shape=add(b,'g',{transform:'scale('+scale+' 1)'});const outline='M-41 -9 Q-41 -13 -36 -13 H-26 Q-23 -13 -23 -10 V-5 H-20 V-13 Q-20 -15 -17 -15 H38 Q41 -15 41 -12 V6 Q41 9 38 9 H-17 Q-20 9 -20 6 V2 H-23 V5 Q-23 8 -26 8 H-36 Q-41 8 -41 3 Z';
+        const called = r.estado_operacional === 'llamado_planta';
+        const sampling = !called && !!r.estado_muestreo;
+        const waiting = sampling && r.estado_muestreo === 'En espera de muestreo';
+        const active = sampling && r.estado_muestreo === 'En muestreo';
+        const pending = sampling && r.estado_muestreo === 'En espera de aprobación';
+        const finished = sampling && ['Toma finalizada','En espera de aprobación','Calidad aprobada','Calidad rechazada'].includes(r.estado_muestreo);
+        if (!finished) {
+            const glow = add(shape,'path',{d:outline,fill:'none',stroke:color,'stroke-width':7,
+                'stroke-linejoin':'round',class:'state-glow','aria-hidden':'true'});
+            if (called || waiting) glow.classList.add('breathing');
+            if (waiting) glow.classList.add('waiting');
+            if (active || (!called && !waiting && r.estado === 'PENDIENTE_ASOCIACION')) glow.classList.add('steady');
+        }
+        add(shape,'path',{d:outline,fill:'none',stroke:'white','stroke-width':4.5,'stroke-linejoin':'round',class:'halo'});
+        for(const x of [-37,-17,26,34])for(const y of [-15,6])rect(shape,x,y,5,5,'#020617','#64748b',1);
+        rect(shape,-28,-5,16,7,'#94a3b8');add(shape,'path',{d:'M-41 -7 Q-40 -13 -35 -13 H-26 Q-23 -13 -23 -10 V5 Q-23 8 -26 8 H-36 Q-41 7 -41 2 Z',fill:color,stroke:'#cbd5e1'});add(shape,'path',{d:'M-38 -8 L-35 -10 H-32 V5 H-36 L-38 2 Z',fill:'#0f172a',stroke:'#cbd5e1','stroke-width':0.8});
+        rect(shape,-20,-15,61,24,'#172033','#cbd5e1',2);rect(shape,-19,-14,59,3,color,'none',1);
+        const plate=txt(shape,10,3,r.patente,13,'#fff',700);plate.setAttribute('text-anchor','middle');plate.setAttribute('font-family','Consolas,monospace');
+        const left = -w / 2 + 2;
+        if (sampling) {
+            const icon = add(b,'g',{transform:'translate('+(left+5)+' 16)',class:'sample-icon','aria-hidden':'true'});
+            if (waiting || pending) {
+                add(icon,'circle',{r:4.6});
+                add(icon,'path',{d:'M0 -3 V0 L2 1'});
+            } else if (active) {
+                add(icon,'circle',{r:4,opacity:.35});
+                add(icon,'circle',{r:4,class:'activity-arc'});
+            } else if (r.estado_muestreo === 'Calidad rechazada') {
+                add(icon,'path',{d:'M-3 -3 L3 3 M-3 3 L3 -3'});
+            } else if (finished) {
+                add(icon,'path',{d:'M-4 .2 L-1.3 3 L4 -3.2'});
+            }
+        }
+        const label = txt(b,left+(sampling?13:2),19,short,9.5,'white');
+        if ((waiting || pending || r.decision_calidad || called) && w < 115) {
+            label.setAttribute('textLength',w-17);
+            label.setAttribute('lengthAdjust','spacingAndGlyphs');
+        }
+        if (r.tiempo_segundos >= 21600) txt(b,w/2-10,sampling?-15:19,'◇',12,'#ef4444',700);
+        b.onclick = () => openTruck(r);
+        b.onkeydown = e => {if (['Enter',' '].includes(e.key)) {e.preventDefault(); openTruck(r);}};
+    }
+    function drawZone(key,title,x,y,cols,minimumHeight,showEmpty=true) {
+        const rows = camiones.filter(r=>r.zona===key);
+        const capacity = zonas.find(z=>z.zona===key)?.capacidad || 0;
+        const count = Math.max(capacity,...rows.map(r=>r.cupo),0);
+        const height = Math.max(minimumHeight,44+Math.ceil(count/cols)*46);
+        rect(map,x,y,471,height,'#172033','#475569',7);
+        txt(map,x+14,y+25,title,17,'white',650);
+        txt(map,x+336,y+25,capacity ? rows.length+' / '+capacity+' ocupados' : rows.length+' camiones',13,'#cbd5e1');
+        const step = 449/cols;
+        const bySlot = new Map(rows.map(r=>[r.cupo,r]));
+        for (let i=0;i<count;i++) {
+            const cx=x+11+step*(i%cols+.5), cy=y+59+Math.floor(i/cols)*46;
+            const record=bySlot.get(i+1);
+            if (record) truck(record,cx,cy,step-5);
+            else if (showEmpty) {
+                rect(map,cx-(step-5)/2,cy-18,step-5,36,'none','#475569').setAttribute('stroke-dasharray','4 4');
+                txt(map,cx-8,cy+4,String(i+1).padStart(2,'0'),12,'#94a3b8');
+            }
+        }
+        return height;
+    }
+    function listOutside(id,title,records) {
+        const list=byId(id);
+        list.replaceChildren();
+        if (!records.length) return;
+        const heading=document.createElement('h5');
+        heading.textContent=title; list.append(heading);
+        for (const r of records) {
+            const button=document.createElement('button');
+            button.className='btn btn-sm btn-light truck';
+            button.dataset.id=r.id;
+            button.textContent=r.patente+' · '+(r.cupo ? r.zona_visible+' · '+r.cupo : r.estado_operacional_visible);
+            button.onclick=()=>openTruck(r); list.append(button);
+        }
+    }
+    function renderCamiones() {
+        map.replaceChildren();
+        const main=sbh?'aceite':'harina', hidden=sbh?'harina':'aceite';
+        const familyHeight=drawZone(main,sbh?'Aceites SBH':'Terramar Harinas',sbh?511:18,52,5,225);
+        const waitHeight=drawZone('espera_asignacion','Espera de asignación',sbh?18:511,52,4,sbh?180:120,false);
+        const gateY=52+Math.max(familyHeight,waitHeight)+24;
+        const gate=add(map,'g',{transform:'translate(0 '+gateY+')','aria-label':'Entrada / Salida'});
+        add(gate,'path',{d:'M2 -24 V-16 M2 15 V23',stroke:'#94a3b8','stroke-width':4});
+        add(gate,'path',{d:'M2 -7 H61 m-8 -5 8 5 -8 5 M61 8 H2 m8 -5 -8 5 8 5',stroke:'#e2e8f0','stroke-width':2.5,fill:'none'});
+        txt(gate,73,5,'Entrada / Salida',14,'#e2e8f0',650);
+        const y=gateY+30;
+        const h1=drawZone('no_planificados','No Planificados',18,y,4,156);
+        const h2=drawZone('terrestres','Terrestres',511,y,4,156);
+        map.setAttribute('viewBox','0 0 1000 '+(y+Math.max(h1,h2)+18));
+        listOutside('otrosPatio','Otras asignaciones del patio',camiones.filter(r=>r.zona===hidden));
+        listOutside('salidasPatio','En planta · salida autorizada',salidasAutorizadas);
+        byId('controlStatTotal').textContent=camiones.length;
+        const active=[...camiones,...salidasAutorizadas].find(r=>r.id===selected);
+        if (active) openTruck(active); else closePanel(false);
+        highlight();
+    }
+    function highlight() {
+        const needle=search.value.trim().toUpperCase();
+        const matches=new Set([...camiones,...salidasAutorizadas].filter(r=>needle&&r.patente.toUpperCase().includes(needle)).map(r=>r.id));
+        byId('patio').querySelectorAll('.truck').forEach(b=>{
+            const id=Number(b.dataset.id);
+            b.classList.toggle('hit',matches.has(id));
+            b.classList.toggle('selected',id===selected);
+            b.setAttribute('aria-pressed',String(id===selected));
+            if (b.tagName==='BUTTON') b.classList.toggle('btn-warning',matches.has(id));
+        });
+        byId('coincidencias').textContent=needle?matches.size+' coincidencia(s)':'';
+    }
+    search.oninput=highlight;
+    search.onkeydown=e=>{if(e.key==='Enter') byId('patio').querySelector('.truck.hit')?.dispatchEvent(new Event('click'));};
+    function openTruck(r) {
+        const dataOpen = selected === r.id && byId('datosCamion')?.hidden === false;
+        selected=r.id; panel.hidden=false;
+        const [status,,color]=state(r);
+        panel.style.setProperty('--state',color);
+        const content=byId('contenidoPatio');
+        content.replaceChildren();
+        function field(tag,value,cls='') {
+            const node=document.createElement(tag);
+            node.className=cls; node.textContent=value; content.append(node); return node;
+        }
+        field('small',r.citacion_id?'CITACIÓN #'+r.citacion_id:'INGRESO EN PATIO');
+        field('h3',r.patente);
+        field('div',r.cupo ? r.tiempo_patio+' en patio · '+r.zona_visible+' · cupo '+r.cupo+' (ubicación calculada)' : 'En planta','facts');
+        const toggle = field('button','','truck-data-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-controls','datosCamion');
+        const toggleLabel = document.createElement('strong');
+        const hint = document.createElement('small');
+        hint.textContent = r.citacion_id
+            ? 'Conductor, planificación, insumo y destino'
+            : 'Conductor y transportista';
+        toggle.append(toggleLabel,hint);
+        const details = field('div','');
+        details.id = 'datosCamion';
+        function setDataOpen(open) {
+            details.hidden = !open;
+            toggle.setAttribute('aria-expanded',String(open));
+            toggleLabel.textContent = open ? 'Ocultar datos del camión ⌃' : 'Ver datos del camión ⌄';
+        }
+        toggle.onclick = () => setDataOpen(details.hidden);
+        setDataOpen(dataOpen);
+        field('h4','Avisos');
+        const statusNotice = field('div',status,'notice');
+        if (r.decision_calidad === 'Calidad aprobada' && status === r.decision_calidad) {
+            const check = document.createElement('span');
+            check.className = 'quality-check';
+            check.textContent = '✓ ';
+            statusNotice.prepend(check);
+        }
+        if (r.decision_calidad && r.decision_calidad !== status) {
+            const row = field('div',r.decision_calidad,'notice');
+            if (r.decision_calidad === 'Calidad aprobada') {
+                const check = document.createElement('span');
+                check.className = 'quality-check';
+                check.textContent = '✓ ';
+                row.prepend(check);
+            }
+        } else if (r.estado_muestreo === 'Toma finalizada') {
+            field('div','Pendiente de resultado','notice');
+        }
+        if(r.estado_operacional && r.estado_operacional_visible!==status) field('div',r.estado_operacional_visible,'notice');
+        if(r.tiempo_segundos>=21600) field('div','◇ Más de 6 horas','age');
+        field('h4','Historial');
+        const events=r.historial || [{evento:r.estado_operacional_visible,fecha:r.estado_operacional_fecha,usuario:r.estado_operacional_usuario}];
+        events.forEach(e=>{field('b',e.evento);field('div',[e.fecha,e.usuario].filter(Boolean).join(' · '));});
+        const fields={estado_visible:'Estado',estado_operacional_visible:'Estado operacional',insumo_declarado_guia:'Insumo declarado',insumo_sap_planificado:'Insumo planificado',planificacion_visible:'Planificación',guia:'Guía',bl:'BL',lote_contenedor:'Lote/contenedor',transportista:'Transportista',conductor:'Conductor',telefono:'Teléfono',hora_llegada:'Llegada'};
+        if (r.citacion_id) Object.assign(fields, {
+            planificacion_id:'Número de planificación',tipo_operacion:'Tipo de operación',
+            secuencia_operacional:'Flujo',insumo_citacion:'Producto / insumo',
+            ...(sbh ? {destino_citacion:'Estanque / destino operativo'}
+                     : {conductor_citacion:'Conductor planificado',bodega_destino:'Bodega de destino'})
+        });
+        Object.entries(fields).forEach(([key,label])=>{if(r[key]){const row=document.createElement('div');row.textContent=label+' · '+r[key];details.append(row);}});
+        const retirar=byId('btnRetirarControlCamion');
+        if(retirar){retirar.hidden=!r.cupo;retirar.onclick=()=>retirarControlCamion(r);}
+        highlight();
+    }
+    function closePanel(focus=true) {selected=null;panel.hidden=true;highlight();if(focus)search.focus();}
+    byId('cerrarPatio').onclick=()=>closePanel();
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)closePanel();});
+    function getCookie(name) {
             var value = '; ' + document.cookie;
             var parts = value.split('; ' + name + '=');
             if (parts.length === 2) return parts.pop().split(';').shift();
@@ -749,246 +304,6 @@
             return String(value || '').replace(/[&<>"']/g, function (char) {
                 return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char];
             });
-        }
-
-        function formatElapsed(seconds) {
-            seconds = Math.max(0, parseInt(seconds || 0, 10));
-            var hours = Math.floor(seconds / 3600);
-            var minutes = Math.floor((seconds % 3600) / 60);
-            return String(hours).padStart(2, '0') + 'h ' + String(minutes).padStart(2, '0') + 'm';
-        }
-
-        function refreshElapsed() {
-            camiones.forEach(function (camion) {
-                camion.tiempo_segundos = (parseInt(camion.tiempo_segundos || 0, 10) + 60);
-                camion.tiempo_patio = formatElapsed(camion.tiempo_segundos);
-            });
-            document.querySelectorAll('.control-truck').forEach(function (node) {
-                var camion = camiones.find(function (item) { return String(item.id) === String(node.dataset.camionId); });
-                if (camion) {
-                    var time = node.querySelector('.truck-time-svg');
-                    if (time) {
-                        time.textContent = camion.tiempo_patio;
-                    }
-                }
-            });
-        }
-
-        function tooltipHtml(camion) {
-            return [
-                '<strong>' + escapeHtml(camion.patente) + '</strong>',
-                '<div class="control-tooltip-row"><span>Insumo</span><div>' + escapeHtml(camion.insumo_declarado_guia) + '</div></div>',
-                '<div class="control-tooltip-row"><span>SAP</span><div>' + escapeHtml(camion.insumo_sap_planificado) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Zona</span><div>' + escapeHtml(camion.zona_visible) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Planificaci&oacute;n</span><div>' + escapeHtml(camion.planificacion_visible) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Llegada</span><div>' + escapeHtml(camion.hora_llegada) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Tiempo</span><div>' + escapeHtml(camion.tiempo_patio) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Transporte</span><div>' + escapeHtml(camion.transportista) + '</div></div>',
-                '<div class="control-tooltip-row"><span>Conductor</span><div>' + escapeHtml(camion.conductor) + '</div></div>',
-                camion.numero_citacion ? '<div class="control-tooltip-row"><span>Citación</span><div>' + escapeHtml(camion.numero_citacion) + '</div></div>' : '',
-                '<div class="control-tooltip-row"><span>Estado</span><div>' + escapeHtml(camion.estado_visible) + '</div></div>',
-                camion.estado_operacional ? '<div class="control-tooltip-row"><span>Estado operacional</span><div>' + escapeHtml(camion.estado_operacional_visible) + '</div></div>' : '',
-                camion.estado_operacional_fecha ? '<div class="control-tooltip-row"><span>Fecha/hora acci&oacute;n</span><div>' + escapeHtml(camion.estado_operacional_fecha) + '</div></div>' : '',
-                camion.estado_operacional_usuario ? '<div class="control-tooltip-row"><span>Usuario acci&oacute;n</span><div>' + escapeHtml(camion.estado_operacional_usuario) + '</div></div>' : ''
-            ].join('');
-        }
-
-        function positionTooltip(event) {
-            var yardRect = yard.getBoundingClientRect();
-            var left = event.clientX - yardRect.left;
-            var top = event.clientY - yardRect.top;
-            tooltip.style.left = Math.min(left + 10, yardRect.width - 320) + 'px';
-            tooltip.style.top = Math.max(70, top) + 'px';
-        }
-
-        function updateStats() {
-            document.getElementById('controlStatTotal').textContent = camiones.length;
-            document.getElementById('controlStatPendientes').textContent = camiones.filter(function (c) { return c.estado === 'PENDIENTE_ASOCIACION'; }).length;
-            document.getElementById('controlStatAsociados').textContent = camiones.filter(function (c) { return c.estado === 'ASOCIADO_CITACION'; }).length;
-            document.getElementById('controlStatAlertas').textContent = camiones.filter(function (c) { return c.estado_visual === 'alerta'; }).length;
-        }
-
-        function renderZoneLabels() {
-            zoneLayer.innerHTML = '';
-            zonas.forEach(function (zona) {
-                var node = document.createElement('div');
-                node.className = 'control-zone-label zona-' + escapeHtml(zona.zona);
-                node.innerHTML = '<strong class="zone-title">' + escapeHtml(zona.nombre) + '</strong><span class="zone-meta">' + escapeHtml(zona.texto) + '</span>';
-                zoneLayer.appendChild(node);
-            });
-        }
-
-        function truckSvgId(camion, index, suffix) {
-            return 'truck_' + String(camion.id || index).replace(/[^a-zA-Z0-9_-]/g, '') + '_' + index + '_' + suffix;
-        }
-
-        function renderCamionHorizontal(camion, index) {
-            var gradId = truckSvgId(camion, index, 'h_grad');
-            var shineId = truckSvgId(camion, index, 'h_shine');
-            return [
-                '<svg class="truck-svg truck-svg-horizontal" viewBox="0 0 120 54" aria-hidden="true" focusable="false">',
-                    '<defs>',
-                        '<linearGradient id="' + gradId + '" x1="0" y1="0" x2="0" y2="1">',
-                            '<stop offset="0%" stop-color="var(--truck-main)" />',
-                            '<stop offset="100%" stop-color="var(--truck-main-dark)" />',
-                        '</linearGradient>',
-                        '<linearGradient id="' + shineId + '" x1="0" y1="0" x2="1" y2="1">',
-                            '<stop offset="0%" stop-color="rgba(255,255,255,.34)" />',
-                            '<stop offset="55%" stop-color="rgba(255,255,255,0)" />',
-                        '</linearGradient>',
-                    '</defs>',
-                    '<ellipse cx="69" cy="49" rx="47" ry="5" fill="rgba(0,0,0,.34)" />',
-                    '<path class="truck-dark truck-outline" d="M5 28 L12 15 H28 C31 15 33 17 33 20 V40 H12 C8 40 5 36 5 32 Z" />',
-                    '<path class="truck-metal truck-outline" d="M12 15 H28 C31 15 33 17 33 20 V40 H12 C8 40 5 36 5 32 V28 Z" />',
-                    '<rect class="truck-glass-svg" x="14" y="19" width="12" height="9" rx="2" />',
-                    '<path class="truck-shine" d="M9 27 L15 17 H27 C30 17 31 19 31 21 V24 C24 23 17 24 9 27 Z" />',
-                    '<rect class="truck-outline" x="36" y="12" width="80" height="30" rx="6" fill="url(#' + gradId + ')" />',
-                    '<path d="M39 14 H112 V24 C87 20 62 20 39 25 Z" fill="url(#' + shineId + ')" />',
-                    '<rect x="40" y="38" width="72" height="2.5" rx="1.2" fill="rgba(255,255,255,.22)" />',
-                    '<circle class="truck-wheel-svg" cx="21" cy="43" r="6" />',
-                    '<circle class="truck-wheel-hub" cx="21" cy="43" r="2" />',
-                    '<circle class="truck-wheel-svg" cx="55" cy="43" r="6" />',
-                    '<circle class="truck-wheel-hub" cx="55" cy="43" r="2" />',
-                    '<circle class="truck-wheel-svg" cx="101" cy="43" r="6" />',
-                    '<circle class="truck-wheel-hub" cx="101" cy="43" r="2" />',
-                    '<circle cx="111" cy="18" r="3.4" fill="rgba(255,255,255,.86)" stroke="rgba(15,23,42,.26)" stroke-width="1" />',
-                    '<text class="truck-label-svg" x="76" y="28" font-size="15">' + escapeHtml(camion.patente) + '</text>',
-                    '<text class="truck-time-svg" x="76" y="38" font-size="9">' + escapeHtml(camion.tiempo_patio) + '</text>',
-                '</svg>'
-            ].join('');
-        }
-
-        function renderCamionVertical(camion, index) {
-            var gradId = truckSvgId(camion, index, 'v_grad');
-            var shineId = truckSvgId(camion, index, 'v_shine');
-            return [
-                '<svg class="truck-svg truck-svg-vertical" viewBox="0 0 54 120" aria-hidden="true" focusable="false">',
-                    '<defs>',
-                        '<linearGradient id="' + gradId + '" x1="0" y1="0" x2="1" y2="0">',
-                            '<stop offset="0%" stop-color="var(--truck-main-dark)" />',
-                            '<stop offset="55%" stop-color="var(--truck-main)" />',
-                            '<stop offset="100%" stop-color="var(--truck-main-dark)" />',
-                        '</linearGradient>',
-                        '<linearGradient id="' + shineId + '" x1="0" y1="0" x2="1" y2="1">',
-                            '<stop offset="0%" stop-color="rgba(255,255,255,.30)" />',
-                            '<stop offset="60%" stop-color="rgba(255,255,255,0)" />',
-                        '</linearGradient>',
-                    '</defs>',
-                    '<ellipse cx="28" cy="114" rx="16" ry="5" fill="rgba(0,0,0,.30)" />',
-                    '<path class="truck-metal truck-outline" d="M16 5 H38 C41 5 43 8 43 11 V34 H11 V11 C11 8 13 5 16 5 Z" />',
-                    '<rect class="truck-glass-svg" x="18" y="11" width="18" height="10" rx="2" />',
-                    '<path class="truck-shine" d="M14 9 H38 C40 9 41 11 41 13 V20 C32 17 23 18 14 23 Z" />',
-                    '<rect class="truck-outline" x="12" y="37" width="30" height="78" rx="6" fill="url(#' + gradId + ')" />',
-                    '<path d="M14 39 H40 V80 C31 72 22 74 14 84 Z" fill="url(#' + shineId + ')" />',
-                    '<rect x="15" y="108" width="24" height="2.5" rx="1.2" fill="rgba(255,255,255,.22)" />',
-                    '<circle cx="37" cy="45" r="3.1" fill="rgba(255,255,255,.86)" stroke="rgba(15,23,42,.26)" stroke-width="1" />',
-                    '<g transform="rotate(90 27 76)">',
-                        '<text class="truck-label-svg" x="27" y="73" font-size="15">' + escapeHtml(camion.patente) + '</text>',
-                        '<text class="truck-time-svg" x="27" y="84" font-size="9">' + escapeHtml(camion.tiempo_patio) + '</text>',
-                    '</g>',
-                '</svg>'
-            ].join('');
-        }
-
-        function renderCamiones() {
-            truckLayer.innerHTML = '';
-            empty.style.display = camiones.length ? 'none' : 'block';
-            camiones.forEach(function (camion, index) {
-                var node = document.createElement('button');
-                var orientacion = (parseInt(camion.rotacion || 0, 10) === 90) ? 'vertical' : 'horizontal';
-                var esTrasladoBodegas = String(camion.estado_operacional || '').indexOf('traslado_') === 0;
-                node.type = 'button';
-                node.className = 'control-truck estado-' + escapeHtml(camion.estado_visual) + ' zona-' + escapeHtml(camion.zona) + ' orient-' + orientacion
-                    + (camion.estado_operacional === 'llamado_planta' ? ' estado-llamado-planta' : '')
-                    + (camion.estado_operacional === 'salida_autorizada' ? ' estado-salida-autorizada' : '');
-                node.dataset.camionId = camion.id;
-                node.style.left = camion.x + '%';
-                node.style.top = camion.y + '%';
-                node.style.setProperty('--truck-rotation', orientacion === 'vertical' ? '0deg' : (camion.rotacion || 0) + 'deg');
-                node.style.animationDelay = ((index % 7) * 0.25) + 's';
-                node.innerHTML = (orientacion === 'vertical' ? renderCamionVertical(camion, index) : renderCamionHorizontal(camion, index))
-                    + (camion.estado_operacional === 'llamado_planta' ? '<span class="control-truck-status">LLAMADO A PLANTA</span>' : '')
-                    + (camion.estado_operacional === 'salida_autorizada' ? '<span class="control-truck-status salida-autorizada">SALIDA AUTORIZADA</span>' : '')
-                    + (esTrasladoBodegas ? '<span class="control-truck-status traslado-bodegas">' + escapeHtml(camion.estado_operacional_visible) + '</span>' : '');
-                node.addEventListener('mouseenter', function (event) {
-                    tooltip.innerHTML = tooltipHtml(camion);
-                    tooltip.style.display = 'block';
-                    positionTooltip(event);
-                });
-                node.addEventListener('mousemove', positionTooltip);
-                node.addEventListener('mouseleave', function () {
-                    tooltip.style.display = 'none';
-                    node.classList.remove('is-active');
-                });
-                node.addEventListener('click', function () {
-                    openModal(camion);
-                });
-                truckLayer.appendChild(node);
-            });
-            updateStats();
-            renderZoneLabels();
-            renderSalidasAutorizadas();
-        }
-
-        function renderSalidasAutorizadas() {
-            salidasLayer.hidden = !salidasAutorizadas.length;
-            salidasLayer.innerHTML = salidasAutorizadas.length ? '<strong>En planta · salida autorizada</strong>' : '';
-            salidasAutorizadas.forEach(function (camion) {
-                var node = document.createElement('button');
-                node.type = 'button';
-                node.className = 'control-salida-card';
-                node.innerHTML = escapeHtml(camion.patente) + '<span>SALIDA AUTORIZADA · Citaci&oacute;n #' + escapeHtml(camion.citacion_id) + '</span>';
-                node.title = 'Estado operacional: Salida autorizada. ' + (camion.estado_operacional_fecha || '') + ' · ' + (camion.estado_operacional_usuario || '');
-                node.addEventListener('click', function () { openSalidaModal(camion); });
-                salidasLayer.appendChild(node);
-            });
-        }
-
-        function openSalidaModal(camion) {
-            document.getElementById('controlModalTitle').textContent = 'Camion ' + camion.patente;
-            document.getElementById('controlModalSubtitle').textContent = camion.estado_operacional_visible;
-            document.getElementById('controlModalContent').innerHTML = [
-                detailItem('Patente', camion.patente),
-                detailItem('Citacion', camion.citacion_id),
-                detailItem('Estado operacional', camion.estado_operacional_visible),
-                detailItem('Fecha/hora accion', camion.estado_operacional_fecha),
-                detailItem('Usuario accion', camion.estado_operacional_usuario)
-            ].join('');
-            var retirar = document.getElementById('btnRetirarControlCamion');
-            if (retirar) retirar.style.display = 'none';
-            $('#controlCamionModal').modal('show');
-        }
-
-        function detailItem(label, value) {
-            return '<div class="control-detail-item"><div class="control-detail-label">' + escapeHtml(label) + '</div><div class="control-detail-value">' + escapeHtml(value || 'Sin informacion') + '</div></div>';
-        }
-
-        function openModal(camion) {
-            document.getElementById('controlModalTitle').textContent = 'Camion ' + camion.patente;
-            document.getElementById('controlModalSubtitle').textContent = camion.estado_visible;
-            document.getElementById('controlModalContent').innerHTML = [
-                detailItem('Patente', camion.patente),
-                detailItem('Insumo declarado en guia', camion.insumo_declarado_guia),
-                detailItem('Insumo SAP planificado', camion.insumo_sap_planificado),
-                detailItem('Zona patio', camion.zona_visible),
-                detailItem('Planificacion', camion.planificacion_visible),
-                detailItem('Guia', camion.guia),
-                detailItem('BL', camion.bl),
-                detailItem('Lote/contenedor', camion.lote_contenedor),
-                detailItem('Transportista', camion.transportista),
-                detailItem('Conductor', camion.conductor),
-                detailItem('Telefono', camion.telefono),
-                detailItem('Hora llegada', camion.hora_llegada),
-                detailItem('Tiempo en patio', camion.tiempo_patio),
-                detailItem('Estado', camion.estado_visible),
-                camion.estado_operacional ? detailItem('Estado operacional', camion.estado_operacional_visible) : '',
-                camion.estado_operacional_fecha ? detailItem('Fecha/hora accion', camion.estado_operacional_fecha) : '',
-                camion.estado_operacional_usuario ? detailItem('Usuario accion', camion.estado_operacional_usuario) : '',
-                camion.numero_citacion ? detailItem('Citación', camion.numero_citacion) : ''
-            ].join('');
-            $('#controlCamionModal').modal('show');
-            var retirar = document.getElementById('btnRetirarControlCamion');
-            if (retirar) { retirar.style.display = ''; retirar.onclick = function () { retirarControlCamion(camion); }; }
         }
 
         function retirarControlCamion(camion) {
@@ -1024,32 +339,32 @@
             }).then(function (data) {
                 if (!data) return;
                 camiones = camiones.filter(function (item) { return String(item.id) !== String(camion.id); });
-                $('#controlCamionModal').modal('hide');
+                closePanel();
                 renderCamiones();
                 Swal.fire({icon: 'success', title: 'Retirado', text: data.message || 'Camion retirado del patio.', timer: 1800, showConfirmButton: false});
             }).catch(function (error) {
                 if (error && error.message) Swal.fire({icon: 'error', title: 'No fue posible retirar', text: error.message});
             });
         }
-        function fetchCamiones() {
-            fetch(dataUrl, {headers: {'X-Requested-With': 'XMLHttpRequest'}})
-                .then(function (response) { return response.json(); })
-                .then(function (data) {
-                    if (!data.success) {
-                        return;
-                    }
-                    camiones = data.camiones || [];
-                    salidasAutorizadas = data.salidas_autorizadas || [];
-                    zonas = data.zonas || [];
-                    updatedLabel.textContent = 'Actualizado ' + (data.actualizado || '');
-                    renderCamiones();
-                })
-                .catch(function () {});
-        }
-
-        renderCamiones();
-        setInterval(refreshElapsed, 60000);
-        setInterval(fetchCamiones, 45000);
-    })();
+    async function fetchCamiones() {
+        if(fetching) return;
+        fetching=true;
+        const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),15000);
+        try {
+            const response=await fetch("{% url 'camiones_patio_control_data' %}?_empresa_id={{ empresa_activa_id }}",{signal:abort.signal});
+            if(!response.ok) throw Error();
+            const data=await response.json();
+            if(!data.success || data.empresa_id!==empresa) throw Error();
+            camiones=data.camiones;
+            zonas=data.zonas;
+            salidasAutorizadas = data.salidas_autorizadas || [];
+            renderCamiones();
+            byId('actualizado').textContent='Actualizado '+data.actualizado;
+        } catch {byId('actualizado').textContent='Actualización pendiente';}
+        finally {clearTimeout(timer);fetching=false;}
+    }
+    renderCamiones();
+    setInterval(fetchCamiones, 45000);
+})();
 </script>
-{% endblock javascripts %}
+{% endblock %}

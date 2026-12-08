@@ -1984,7 +1984,7 @@
                                                                         <span class="badge badge-success">Enviado a {{ object.47.responsable_preoperacional_display|default:'Asistente_C_D' }}</span>
                                                                         <div>Fecha: {% if object.20 %}{{ object.20|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.19|default:'No registrado' }}</div>
-                                                                        <div>Etapa: {{ object.5 }}</div>
+                                                                        {% if object.47.envio_revision_a_calidad %}<div>Muestreo: {{ object.47.estado_muestreo_envio }}</div>{% else %}<div>Etapa: {{ object.5 }}</div>{% endif %}
                                                                     </div>
                                                                     </div>
                                                                 {% elif request.user.is_superuser and object.18 %}
@@ -2003,7 +2003,7 @@
                                                                         <span class="badge badge-success">Enviado a {{ object.47.responsable_preoperacional_display|default:'Asistente_C_D' }}</span>
                                                                         <div>Fecha: {% if object.20 %}{{ object.20|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {{ object.19|default:'No registrado' }}</div>
-                                                                        <div>Etapa: {{ object.5 }}</div>
+                                                                        {% if object.47.envio_revision_a_calidad %}<div>Muestreo: {{ object.47.estado_muestreo_envio }}</div>{% else %}<div>Etapa: {{ object.5 }}</div>{% endif %}
                                                                     </div>
                                                                 {% elif request.user|es_asistente_recepcion and object.15 or es_asistente_despacho_ingreso and object.15 %}
                                                                     <div class="accion-log-asociacion">
@@ -2012,7 +2012,7 @@
                                                                                 class="btn btn-success btn-sm js-avanzar-asistente"
                                                                                 data-citacion="{{ object.0 }}"
                                                                                 onclick="openRevisionAsistenteModal({{ object.0 }})"
-                                                                                title="{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}Validar y enviar a Asistente_C_D{% endif %}">
+                                                                                title="{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}{{ object.47.accion_validacion_revision_display|default:'Validar y enviar a Asistente_C_D' }}{% endif %}">
                                                                             <i class="fas fa-arrow-right"></i>
                                                                         </button>
                                                                     </div>
@@ -2021,7 +2021,7 @@
                                                                         {% if object.42 %}<div>Patente patio: {{ object.43|default:'No registrada' }}</div>{% endif %}
                                                                         <div>Fecha: {% if object.45 %}{{ object.45|date:'d/m/Y H:i' }}{% elif object.17 %}{{ object.17|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {% if object.44 %}{{ object.44 }}{% else %}{{ object.16|default:'No registrado' }}{% endif %}</div>
-                                                                        <div>{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}Validar y enviar a Asistente_C_D{% endif %}</div>
+                                                                        <div>{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}{{ object.47.accion_validacion_revision_display|default:'Validar y enviar a Asistente_C_D' }}{% endif %}</div>
                                                                     </div>
                                                                     </div>
                                                                 {% elif request.user.is_superuser and object.15 %}
@@ -2029,7 +2029,7 @@
                                                                         <button type="button" class="btn btn-success btn-sm js-avanzar-asistente"
                                                                                 data-citacion="{{ object.0 }}"
                                                                                 onclick="openRevisionAsistenteModal({{ object.0 }})"
-                                                                                title="{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}Validar y enviar a Asistente_C_D{% endif %}">
+                                                                                title="{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}{{ object.47.accion_validacion_revision_display|default:'Validar y enviar a Asistente_C_D' }}{% endif %}">
                                                                             <i class="fas fa-arrow-right"></i>
                                                                         </button>
                                                                     </div>
@@ -2038,7 +2038,7 @@
                                                                         {% if object.42 %}<div>Patente patio: {{ object.43|default:'No registrada' }}</div>{% endif %}
                                                                         <div>Fecha: {% if object.45 %}{{ object.45|date:'d/m/Y H:i' }}{% elif object.17 %}{{ object.17|date:'d/m/Y H:i' }}{% else %}No registrada{% endif %}</div>
                                                                         <div>Usuario: {% if object.44 %}{{ object.44 }}{% else %}{{ object.16|default:'No registrado' }}{% endif %}</div>
-                                                                        <div>{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}Validar y enviar a Asistente_C_D{% endif %}</div>
+                                                                        <div>{% if object.47.es_new_jersey_p3 %}Aprobar y enviar a Guardia{% else %}{{ object.47.accion_validacion_revision_display|default:'Validar y enviar a Asistente_C_D' }}{% endif %}</div>
                                                                     </div>
                                                                 {% elif request.user|es_asistente_preoperacional_empresa:request.session.empresa_id and object.24 and not object.47.es_new_jersey_p3 %}
                                                                     <button type="button" class="btn btn-outline-primary btn-sm" onclick="openEstanqueCamionModal({{ object.0 }})" title="Ver proceso enviado">
@@ -3189,6 +3189,7 @@
             <div class="modal-body">
                 <div id="estanque_camion_alert" class="alert alert-info" style="display:none;"></div>
                 <div id="estanque_camion_contenido"></div>
+                <div id="ingreso_patio_panel" class="revision-section" hidden></div>
                 <div class="revision-section" id="estanque_camion_form_section">
                     <h6>Asignación de estanque</h6>
                     <div id="estanque_camion_bloqueo" class="alert alert-warning" style="display:none;"></div>
@@ -3216,12 +3217,15 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-dismiss="modal">Cerrar</button>
                 <button type="button" class="btn btn-primary" id="btn_guardar_estanque" onclick="guardarEstanqueCamion()">Guardar estanque</button>
+                <button type="button" class="btn btn-outline-info" id="btn_patio_preview" onclick="accionIngresoPatio('preview')" style="display:none;">Previsualizar SAP</button>
+                <button type="button" class="btn btn-success" id="btn_patio_ingreso" onclick="accionIngresoPatio('borrador')" style="display:none;">Generar borrador SAP</button>
                 <button type="button" class="btn btn-outline-info" id="btn_preview_borrador_sap_despacho_carga" onclick="cargaSbh.preview()" style="display:none;">Previsualizar Borrador SAP</button>
                 <button type="button" class="btn btn-outline-primary" id="btn_generar_lote_sap_prosesa_piso1" onclick="generarLoteSapProsesaPiso1()" style="display:none;">Generar lote SAP</button>
                 <button type="button" class="btn btn-outline-primary" id="btn_generar_lote_sap_new_jersey_p1" onclick="generarLoteSapNewJerseyP1()" style="display:none;">Generar lote SAP</button>
                 <button type="button" class="btn btn-outline-info" id="btn_preview_borrador_sap_recepcion" onclick="previsualizarBorradorSapRecepcion()" style="display:none;">Previsualizar Borrador SAP</button>
                 <button type="button" class="btn btn-outline-success btn-sm" id="btn_crear_borrador_sap_recepcion" onclick="crearBorradorSapRecepcion()" style="display:none;">Crear Borrador SAP</button>
                 <button type="button" class="btn btn-outline-success" id="btn_crear_borrador_sap_despacho" onclick="crearBorradorSapDespacho()" style="display:none;">Crear Borrador SAP</button>
+                <span class="text-warning mr-auto" id="muestreo_patio_bloqueo" role="alert" style="display:none;"></span>
                 <button type="button" class="btn btn-success" id="btn_enviar_estanque" onclick="enviarEstanqueSiguienteEtapa()">Enviar siguiente etapa</button>
             </div>
         </div>
@@ -3405,6 +3409,7 @@
     let ingresoCamionCitacionId = null;
     let revisionAsistenteCitacionId = null;
     let estanqueCamionCitacionId = null;
+    let bloqueoMuestreoPatio = '';
     let estanqueCamionTipo = '';
     let estanqueCamionAlmacenOriginal = '';
     let estanqueCamionAlmacenOriginalTexto = '';
@@ -3414,6 +3419,63 @@
     let estanqueCamionPuedeEditar = false;
     let estanqueCamionGuardando = false;
     let estanqueCamionConfirmado = false;
+    let ingresoPatio = {};
+    let ingresoPatioOcupado = false;
+
+    function renderIngresoPatio() {
+        const p = ingresoPatio;
+        if (!p.aplica) return;
+        const confirmado = p.estado === 'CONFIRMADO';
+        const trasCalidad = !!p.borrador_tras_calidad;
+        const conciliando = ['ENVIANDO', 'INCIERTO'].includes(p.estado);
+        const editable = estanqueCamionPuedeEditar && !ingresoPatioOcupado;
+        $('#btn_patio_preview').toggle(!!p.preview_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
+        $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.preview_enabled)))
+            .text('Generar borrador SAP');
+        $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && p.confirmado_estanque)));
+        $('#btn_guardar_estanque').prop('disabled', !editable || !!p.confirmado_estanque || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
+        const rows = (p.candidatos || []).map(b => '<tr>' + ['BatchNumber','Quantity','ManufacturingDate','ExpiryDate','U_SUI','U_ItemSerna'].map(k => '<td>' + escapeHtml(b[k]) + '</td>').join('') + '</tr>').join('');
+        $('#ingreso_patio_panel').prop('hidden', false).html(
+            '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : p.confirmado_estanque ? (trasCalidad ? 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.' : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
+            + '<p><strong>RUT del transportista:</strong> ' + escapeHtml(p.rut_transportista || 'Sin registrar') + '</p>'
+            + (!p.preview_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La previsualización SAP QA está deshabilitada.</p>' : '')
+            + (p.error ? '<p class="text-danger" role="alert">' + escapeHtml(p.error) + '</p>' : '')
+            + (rows ? '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Lote candidato</th><th>Cantidad</th><th>Elaboración</th><th>Vencimiento</th><th>SUI / reporte</th><th>Producto Sernapesca</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '')
+            + (p.preview_json ? '<details open><summary>JSON del borrador que se enviará</summary><pre class="border p-2" style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.preview_json, null, 2)) + '</pre></details>' : '')
+            + (Object.keys(p.request_json || {}).length ? '<details><summary>JSON del borrador enviado</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.request_json, null, 2)) + '</pre></details><details><summary>Respuesta del Borrador SAP · DocEntry ' + escapeHtml(p.docentry || '') + '</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.response_json, null, 2)) + '</pre></details>' : '')
+        );
+    }
+
+    function accionIngresoPatio(accion) {
+        if (ingresoPatioOcupado || !ingresoPatio.aplica) return;
+        const citacionId = estanqueCamionCitacionId;
+        const ejecutar = function() {
+            ingresoPatioOcupado = true;
+            renderIngresoPatio();
+            $.ajax({url: `/pla-citacion/${citacionId}/ingreso-sbh/${accion}/`, type: 'POST',
+                headers: {'X-CSRFToken': '{{ csrf_token }}'}, data: {preview_token: ingresoPatio.preview_token || '',
+                    estanque: $('#estanque_operacional').val(), almacen: estanqueCamionAlmacenOriginal,
+                    peso_guia: $('#recepcion_peso_informado').val()},
+                success: function(r) {
+                    if (estanqueCamionCitacionId !== citacionId) return;
+                    if (r.preparacion) ingresoPatio = r.preparacion;
+                    if (!r.success) Swal.fire({icon:'warning', title:'Ingreso SAP', text:r.message});
+                },
+                error: function(xhr) {
+                    if (estanqueCamionCitacionId !== citacionId) return;
+                    const r = xhr.responseJSON || {};
+                    if (r.preparacion) ingresoPatio = r.preparacion;
+                    else ingresoPatio.preview_token = '';
+                    ingresoPatio.error = r.message || 'No fue posible completar la acción. Vuelva a abrir para consultar el estado.';
+                    Swal.fire({icon:'warning', title:'Ingreso SAP', text:ingresoPatio.error});
+                }, complete: function() { ingresoPatioOcupado = false; renderIngresoPatio(); }
+            });
+        };
+        if (accion === 'borrador') {
+            Swal.fire({icon:'question', title:'Generar borrador SAP QA', text:'Se registrará el borrador sin lotes con el JSON revisado. ¿Desea continuar?', showCancelButton:true, confirmButtonText:'Generar borrador', cancelButtonText:'Cancelar'})
+                .then(r => { if (r.isConfirmed) ejecutar(); });
+        } else ejecutar();
+    }
     let estanqueCamionEsRecepcionTerramar = false;
     let estanqueCamionEsRecepcionEstanqueSbh = false;
     let estanqueCamionEsDespachoSbh = false;
@@ -3433,6 +3495,7 @@
     let revisionRequiereConfirmacionDatos = false;
     let revisionRequiereTiposDocumentoDespacho = false;
     let revisionAprobadoAsistente = false;
+    let revisionDerivarCalidadMuestreo = false;
     let revisionPuedeEditar = false;
     let revisionDatosEdicionActiva = false;
     let revisionDatosOrigen = 'revision';
@@ -5751,6 +5814,23 @@
         });
     }
 
+    function citationSummaryReceptionItems(items) {
+        const labels = ['¿Requiere muestreo en patio de camiones?', 'Estado de la muestra en patio', '¿Requiere Apertura de Lote?'];
+        const source = items || [];
+        const fields = labels.map(function (label) {
+            const item = source.find(function (row) { return row && row.label === label; });
+            const value = item && item.value;
+            return { label: label, note: label === labels[2] ? 'Consultado en SAP' : '',
+                value: value === false ? 'No' : value === true ? 'Sí' :
+                value === null || value === undefined || String(value).trim() === '' ?
+                    (label === labels[2] ? 'No verificado' : 'Sin información') : value };
+        });
+        const rows = source.filter(function (row) { return row && labels.indexOf(row.label) === -1; });
+        const pedidoIndex = rows.findIndex(function (row) { return row.label === 'Pedido SAP'; });
+        rows.splice(pedidoIndex < 0 ? rows.length : pedidoIndex + 1, 0, ...fields);
+        return rows;
+    }
+
     function renderCitationSummarySection(title, items) {
         const rows = (items || []).filter(function (item) {
             return item && item.value !== null && item.value !== undefined && String(item.value).trim() !== '';
@@ -5769,6 +5849,7 @@
                             <div class="col-md-4 mb-3">
                                 <div class="text-muted small text-uppercase">${escapeHtml(item.label)}</div>
                                 <div>${escapeHtml(item.value)}</div>
+                                ${item.note ? `<small class="text-muted">${escapeHtml(item.note)}</small>` : ''}
                             </div>
                         `;
                     }).join('')}
@@ -5881,6 +5962,11 @@
 
                 const data = response.data || {};
                 const titulos = data.titulos || {};
+                {% if planificacion.EP_NID_id == 2 and planificacion.PL_CTIPOCUPO == 'RECEPCION' %}
+                if (data.es_ingreso_mercaderia_sbh) {
+                    data.datos_operacionales = citationSummaryReceptionItems(data.datos_operacionales);
+                }
+                {% endif %}
                 const html = [
                     renderCitationSummarySection(titulos.planificacion || 'Datos planificación', data.planificacion),
                     renderCitationSummarySection(titulos.citacion || 'Datos citación', data.citacion),
@@ -6346,6 +6432,7 @@
                 <div class="row">
                     <div class="form-group col-md-6"><label for="revision_transporte_a_cargo">Transporte a cargo de</label><select class="form-control" id="revision_transporte_a_cargo" required ${disabled}><option value="" ${!['TERRAMAR', 'CLIENTE'].includes(modalidadTransporte) ? 'selected' : ''}>Seleccione...</option><option value="TERRAMAR" ${modalidadTransporte === 'TERRAMAR' ? 'selected' : ''}>Terramar</option><option value="CLIENTE" ${modalidadTransporte === 'CLIENTE' ? 'selected' : ''}>Cliente</option></select></div>
                     ${camposDocumentales}
+                    ${valores.es_estanque_sbh ? input('revision_rut_transportista', 'RUT del transportista', valores.rut_transportista, revisionDatosOrigen === 'estanque' ? 'readonly' : '') : ''}
                     ${valores.es_sbh ? renderCamposTransporteRevision(valores, opcionesPaisTelefono) : `${input('revision_transportista', 'Empresa transporte', valores.transportista)}${input('revision_conductor', 'Nombre conductor', valores.conductor)}${input('revision_rut_conductor', 'RUT conductor', valores.rut_conductor)}<div class="form-group col-md-4"><label for="revision_telefono_codigo_pais">Codigo de pais</label><select class="form-control" id="revision_telefono_codigo_pais">${opcionesPaisTelefono}</select></div>${input('revision_telefono_conductor', 'Tel\u00e9fono conductor', valores.telefono_conductor)}`}
                     ${input('revision_patente', 'Patente', valores.patente, readonly + ' style="text-transform:uppercase"', 'revision-campo-patente')}
                     ${input('revision_numero_guia', 'N\u00famero gu\u00eda/documento', valores.numero_guia)}
@@ -6376,6 +6463,7 @@
             transporte_a_cargo: modalActivo.find('#revision_transporte_a_cargo').val(),
             transportista: modalActivo.find('#revision_transportista').val(),
             transportista_id: modalActivo.find('#revision_transportista_id').val() || '',
+            rut_transportista: modalActivo.find('#revision_rut_transportista').val(),
             conductor: modalActivo.find('#revision_conductor').val(),
             conductor_id: modalActivo.find('#revision_conductor_id').val() || '',
             conductor_manual: modalActivo.find('#revision_conductor_manual').is(':checked') ? '1' : '',
@@ -6587,6 +6675,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         });
     }
     function renderRevisionValidacion(data, esDespacho) {
+        const pesoEstanqueMt = !!data.es_flujo_recepcion_estanque_sbh;
+        // El backend conserva el peso de guia en kg, incluidos los historicos.
+        const pesoVisible = pesoEstanqueMt && data.peso_informado_guia
+            ? String(Number(String(data.peso_informado_guia).replace(',', '.')) / 1000).replace('.', ',')
+            : (data.peso_informado_guia || '');
         const campos = data.campos_validacion || {};
         const rutas = (data.rutas_transportista && data.rutas_transportista.options) || [];
         const rutaMensaje = data.rutas_transportista ? data.rutas_transportista.message : '';
@@ -6599,7 +6692,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             </div>`;
         }).join('') : '';
         return `
-            <div class="revision-section">
+            <div class="revision-section" id="revision_validacion_seccion" tabindex="-1">
                 <h6>Validación Asistente Recepción</h6>
                 <div class="row" id="revision_validacion_campos">
                     ${esDespacho ? '' : `
@@ -6614,10 +6707,26 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                     </div>
                     ${data.requiere_peso_informado_guia ? `
                     <div class="form-group col-md-6">
-                        <label for="revision_peso_informado_guia">${data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)'} <span class="text-danger">*</span></label>
-                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" value="${escapeHtml(data.peso_informado_guia || '')}" ${movimientos.length > 1 ? 'readonly' : ''} required>
+                        <label for="revision_peso_informado_guia">${pesoEstanqueMt ? 'Peso informado de guía (MT)' : (data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)')} <span class="text-danger">*</span></label>
+                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" data-estanque-mt="${pesoEstanqueMt}" value="${escapeHtml(pesoVisible)}" ${movimientos.length > 1 ? 'readonly' : ''} required>
                     </div>
                     ` : ''}
+                    ${data.apertura_lote ? `
+                    <div class="form-group col-md-6">
+                        <label>¿Requiere muestreo en patio de camiones?</label>
+                        <div class="form-control-plaintext">${escapeHtml(data.apertura_lote.muestreo)}</div>
+                    </div>
+                    <div class="form-group col-md-6">
+                        <label>Estado de la muestra en patio</label>
+                        <div class="form-control-plaintext">${escapeHtml(data.apertura_lote.estado_muestra)}</div>
+                    </div>
+                    <div class="form-group col-md-6">
+                        <label>¿Requiere apertura de lote? <small>(consultado en SAP)</small></label>
+                        <div class="form-control-plaintext">${escapeHtml(data.apertura_lote.requerida)}</div>
+                        ${data.apertura_lote.url ? `<a class="btn btn-outline-primary mt-2" href="${escapeHtml(data.apertura_lote.url)}">Apertura de lote</a>` : ''}
+                        ${data.apertura_lote.requerida === 'Sí' ? `<p class="mt-2 mb-1">${escapeHtml(data.apertura_lote.resumen.estado)} · ${escapeHtml(data.apertura_lote.resumen.grupos)} grupos</p>
+                        <a href="${escapeHtml(data.apertura_lote.detalle_url)}">Ver detalle</a>` : ''}
+                    </div>` : ''}
                     ${pesosPorMovimiento}
                     ${data.requiere_ruta_transportista ? renderRevisionRutaTransportistaCampo(rutas, rutaMensaje) : ''}
                 </div>
@@ -6637,6 +6746,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         revisionRequiereConfirmacionDatos = false;
         revisionRequiereTiposDocumentoDespacho = false;
         revisionAprobadoAsistente = false;
+        revisionDerivarCalidadMuestreo = false;
         revisionPuedeEditar = false;
         revisionRutasTransportista = [];
         $('#ModalRevisionAsistente').removeClass('revision-guardia-resumida');
@@ -6667,6 +6777,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 revisionEsSbh = !!(response.datos_edicion_asistente && response.datos_edicion_asistente.es_sbh);
                 revisionPuedeEditar = puedeEditarRevision;
                 revisionAprobadoAsistente = !!response.aprobado_asistente;
+                revisionDerivarCalidadMuestreo = !!response.derivar_calidad_muestreo;
                 revisionRequiereConfirmacionDatos = !!response.requiere_confirmacion_datos;
                 revisionRequiereTiposDocumentoDespacho = !!response.requiere_tipos_documento_despacho;
                 revisionCondicionEntregaPermiteRuta = String(response.condicion_entrega || '').toUpperCase() !== 'CLIENTE';
@@ -6710,6 +6821,18 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 }
 
                 $('#revision_asistente_contenido').html(html || '<div class="text-muted">Sin información registrada.</div>');
+                const regresoRevision = new URLSearchParams(window.location.search);
+                if (regresoRevision.get('revision_citacion') === String(citacionId)) {
+                    const seccion = document.getElementById('revision_validacion_seccion');
+                    if (seccion) {
+                        seccion.scrollIntoView({block: 'start'});
+                        seccion.focus({preventScroll: true});
+                    }
+                    const regresoUrl = new URL(window.location.href);
+                    regresoUrl.searchParams.delete('revision_citacion');
+                    regresoUrl.searchParams.delete('revision_seccion');
+                    history.replaceState(null, '', regresoUrl);
+                }
                 if (!esVistaGuardia) {
                     inicializarSelectoresRevisionIngreso();
                 }
@@ -6724,7 +6847,10 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 actualizarEstadoAprobacionRevision();
 
                 if (response.aprobado_asistente) {
-                    $('#revision_asistente_alert').show().text(`Esta citación ya fue aprobada por ${response.responsable_aprobacion || 'Asistente Recepción'}.`);
+                    const tomaFinalizada = response.apertura_lote && response.apertura_lote.estado_muestra === 'Finalizada';
+                    $('#revision_asistente_alert').show().text(response.derivado_calidad_muestreo
+                        ? (tomaFinalizada ? 'La toma de muestra quedó registrada en Calidad.' : 'Esta citación ya fue derivada a Calidad y está pendiente de toma.')
+                        : `Esta citación ya fue aprobada por ${response.responsable_aprobacion || 'Asistente Recepción'}.`);
                 }
 
                 if (response.guardia_puede_enviar_porteria || response.guardia_porteria_puede_autorizar) {
@@ -6794,10 +6920,13 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         const boton = $('#btn_revision_aprobar');
         const textoOriginalBoton = boton.text();
         boton.prop('disabled', true).text('Procesando...');
+        const pesoParaGuardar = $('#revision_peso_informado_guia').attr('data-estanque-mt') === 'true'
+            ? String(pesoInformadoNumero * 1000) : pesoInformadoGuia;
         const dataAprobacion = {
+            destino_revision: revisionDerivarCalidadMuestreo ? 'calidad_muestreo' : '',
             lote_contenedor: $('#revision_lote_contenedor').val(),
             datos_validados: revisionRequiereConfirmacionDatos ? 'true' : '',
-            peso_informado_guia: revisionRequierePesoInformadoGuia ? pesoInformadoGuia : '',
+            peso_informado_guia: revisionRequierePesoInformadoGuia ? pesoParaGuardar : '',
             tipo_despacho: tiposDocumento.tipo_despacho,
             tipo_traslado: tiposDocumento.tipo_traslado
         };
@@ -6815,7 +6944,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             data: dataAprobacion,
             headers: { 'X-CSRFToken': '{{ csrf_token }}' },
             success: function (response) {
-                Swal.fire({ icon: 'success', title: 'Aprobado', text: response.message || 'Camión aprobado correctamente.' }).then(function () { location.reload(); });
+                Swal.fire({ icon: 'success', title: revisionDerivarCalidadMuestreo ? 'Enviado a Calidad' : 'Aprobado', text: response.message || 'Camión aprobado correctamente.' }).then(function () { location.reload(); });
             },
             error: function (xhr) {
                 const message = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : 'No fue posible aprobar la citación.';
@@ -7769,7 +7898,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             : 'No hay documentos adjuntos disponibles.';
         const almacenCodigo = datos.almacen_codigo || '';
         const almacenTexto = datos.almacen || almacenCodigo || 'No registrado';
-        const unidadPeso = datos.peso_unidad || 'kg';
+        const pesoEstanqueMt = !!datos.es_flujo_recepcion_estanque_sbh;
+        const unidadPeso = pesoEstanqueMt ? 'MT' : (datos.peso_unidad || 'kg');
+        const pesoVisible = pesoEstanqueMt && (datos.peso_unidad || 'kg').toLowerCase() === 'kg' && datos.peso_informado_guia
+            ? String(Number(String(datos.peso_informado_guia).replace(',', '.')) / 1000).replace('.', ',')
+            : (datos.peso_informado_guia || '');
         const esProsesaCamion = !!datos.es_recepcion_prosesa_descarga_camion;
         const esProsesaPiso1 = !!datos.es_recepcion_prosesa_contenedor_piso_1;
         const esNewJerseyP1 = !!datos.es_recepcion_new_jersey_p1;
@@ -7831,8 +7964,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 <small class="form-text text-muted">Genere y guarde el lote antes de previsualizar el Ingreso SAP.</small>
             </div>` : ''}
             <div class="form-group">
-                <label for="recepcion_peso_informado">${etiquetaCantidad} ${datos.peso_capturado_en_revision ? '' : '<span class="text-danger">*</span>'}</label>
-                <input type="text" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(datos.peso_informado_guia || '')}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
+                <label for="${pesoEstanqueMt ? 'recepcion_peso_informado_mt' : 'recepcion_peso_informado'}">${etiquetaCantidad} ${datos.peso_capturado_en_revision ? '' : '<span class="text-danger">*</span>'}</label>
+                ${pesoEstanqueMt ? `<input type="text" inputmode="decimal" class="form-control" id="recepcion_peso_informado_mt" value="${escapeHtml(pesoVisible)}" readonly>` : ''}
+                <input type="${pesoEstanqueMt ? 'hidden' : 'text'}" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(datos.peso_informado_guia || '')}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
                 <small class="form-text text-muted">${ayudaCantidad}</small>
             </div>
             ${datos.es_recepcion_sbh ? '' : `<div class="form-group">
@@ -7993,14 +8127,14 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             $('#btn_guardar_estanque')
                 .prop('disabled', listo || !acdDespachoPuedeEditar || !loteSapSeleccionadoValido())
                 .text('Guardar');
-            $('#btn_enviar_estanque').prop('disabled', !listo);
+            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !listo);
             return;
         }
         $('#btn_crear_borrador_sap_despacho')
             .toggle(estanqueCamionTipo === 'DESPACHO')
             .prop('disabled', !puedeEditar || !datosGuardados || creado)
             .text(creado ? 'Borrador SAP creado' : 'Crear Borrador SAP');
-        $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !datosGuardados || !creado);
+        $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !datosGuardados || !creado);
         if (creado) {
             $('#sap_despacho_draft_panel').html(renderSapDespachoDraftPanel(estado)).show();
         } else {
@@ -8161,7 +8295,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         if (estanqueCamionEsRecepcionEstanqueSbh) {
             $('#btn_crear_borrador_sap_recepcion').hide().prop('disabled', true);
             $('#sap_recepcion_draft_panel').empty().hide();
-            $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !estanqueGuardado || !pesoGuardado);
+            if (ingresoPatio.aplica) { renderIngresoPatio(); return; }
+            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !pesoGuardado);
             return;
         }
         if (estanqueCamionEsRecepcionProsesaPiso1) {
@@ -8169,7 +8304,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 .show()
                 .prop('disabled', !puedeEditar || !estanqueGuardado || creado)
                 .text(creado ? 'Ingreso SAP creado' : 'Crear Ingreso SAP');
-            $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !estanqueGuardado || !creado);
+            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !creado);
             $('#sap_recepcion_draft_panel').html(renderSapRecepcionDraftPanel(estado, resultado)).show();
             return;
         }
@@ -8180,7 +8315,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 .show()
                 .prop('disabled', !puedeEditar || !estanqueGuardado || creado || !!estado.outcome_unknown)
                 .text(creado ? 'Ingreso SAP creado' : 'Crear Ingreso SAP');
-            $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !estanqueGuardado || !creado);
+            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !creado);
             $('#sap_recepcion_draft_panel').html(renderSapRecepcionDraftPanel(estado, resultado)).show();
             return;
         }
@@ -8188,7 +8323,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             .toggle(estanqueCamionTipo === 'RECEPCION')
             .prop('disabled', !puedeEditar || !estanqueGuardado || !pesoGuardado || creado)
             .text(creado ? 'Borrador SAP creado' : 'Crear Borrador SAP');
-        $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !estanqueGuardado || !pesoGuardado || !creado);
+        $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !pesoGuardado || !creado);
         if (estanqueCamionTipo === 'RECEPCION') {
             $('#sap_recepcion_draft_panel').html(renderSapRecepcionDraftPanel(estado, resultado)).show();
         } else {
@@ -8490,6 +8625,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     function openEstanqueCamionModal(citacionId) {
+        ingresoPatio = {};
+        $('#btn_patio_lotes, #btn_patio_preview, #btn_patio_ingreso').hide();
+        $('#ingreso_patio_panel').prop('hidden', true).empty();
+        bloqueoMuestreoPatio = '';
+        $('#muestreo_patio_bloqueo').hide().text('');
         cargaSbh.reset();
         revisionDatosOrigen = 'estanque';
         revisionAsistenteCitacionId = citacionId;
@@ -8545,6 +8685,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     return;
                 }
 
+                bloqueoMuestreoPatio = response.bloqueo_muestreo_patio || '';
+                ingresoPatio = response.preparacion_ingreso_sbh || {};
+                if ((response.ingreso_sap_definitivo || {}).error) {
+                    $('#estanque_camion_alert').show().text(response.ingreso_sap_definitivo.error);
+                }
+                $('#muestreo_patio_bloqueo').toggle(!!bloqueoMuestreoPatio).text(bloqueoMuestreoPatio);
                 const opciones = response.opciones_estanque || [];
                 revisionPaisesTelefono = (response.datos_edicion_asistente && response.datos_edicion_asistente.paises_telefono) || [];
                 revisionEsSbh = !!(response.datos_edicion_asistente && response.datos_edicion_asistente.es_sbh);
@@ -8601,6 +8747,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     || (!esDespacho && !esTrasvasije && !opciones.length ? 'No hay estanques configurados para el almacén definido en la planificación.' : '');
 
                 const html = [
+                    renderRevisionSection('Calidad en patio', response.calidad_patio),
+                    renderRevisionSection('Ingreso SAP definitivo', response.ingreso_sap_definitivo),
                     renderRevisionSection('Datos planificación', response.planificacion),
                     renderRevisionSection('Datos citación', response.citacion),
                     response.es_recepcion_sbh ? renderRevisionSection('Datos SAP / operacionales', response.datos_operacionales) : '',
@@ -8636,7 +8784,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     ].join('');
                     $('#estanque_camion_contenido').html(terramarHtml || '<div class="text-muted">Sin información registrada.</div>');
                     $('#solicitud_ingreso_descarga').off('change.terramar').on('change.terramar', function () {
-                        $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !this.checked);
+                        $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !this.checked);
                     });
                     if (response.enviado_siguiente) {
                         $('#estanque_camion_alert').show().text('Esta citación ya fue enviada a Guardia.');
@@ -8764,7 +8912,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 if (esRecepcion) {
                     actualizarEstadoSapRecepcionDraft(response.sap_recepcion_draft || {}, estanqueCamionEsRecepcionNewJerseyP1 ? !!response.estanque_guardado_operacional : !!response.estanque_actual, puedeEditar, response);
                 } else {
-                    $('#btn_enviar_estanque').prop('disabled', !puedeEditar || !response.estanque_actual);
+                    $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !response.estanque_actual);
                     $('#btn_crear_borrador_sap_recepcion').hide().prop('disabled', true);
                     $('#sap_recepcion_draft_panel').empty().hide();
                 }
@@ -8792,6 +8940,13 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             .text(mensaje || '')
             .toggle(!!mensaje);
     }
+
+    $(function () {
+        const regreso = new URLSearchParams(window.location.search).get('revision_citacion');
+        if (regreso && /^\d+$/.test(regreso)) {
+            openRevisionAsistenteModal(Number(regreso));
+        }
+    });
 
     function abrirRevisionAsistenteConSap(citacionId) {
         openRevisionAsistenteModal(citacionId);
@@ -9888,6 +10043,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                             $('#estanque_operacional, #btn_editar_estanque_planificacion, #btn_editar_datos_recepcion')
                                 .prop('disabled', true);
                         }
+                        if (ingresoPatio.aplica) { openEstanqueCamionModal(estanqueCamionCitacionId); return; }
                         actualizarEstadoSapRecepcionDraft(response.sap_recepcion_draft || {}, true, true, response);
                         $('#estanque_camion_bloqueo')
                             .removeClass('alert-warning')
@@ -9978,6 +10134,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     function enviarEstanqueSiguienteEtapa() {
+        if (bloqueoMuestreoPatio) {
+            Swal.fire({icon: 'warning', title: 'Muestreo en patio pendiente', text: bloqueoMuestreoPatio});
+            return;
+        }
         if (!estanqueCamionCitacionId) {
             return;
         }

@@ -136,6 +136,7 @@ class SapRecepcionUpdateMarchaBlancaTests(TestCase):
                     }
                 ]
             },
+            replace_collections=False,
         )
         client.login.assert_called_once_with()
         client.logout.assert_called_once_with()

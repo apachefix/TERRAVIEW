@@ -29,6 +29,15 @@ class CitacionArchivadaMiddleware:
                 return self.get_response(request)
             citacion_id = self._citacion_id(request, match, match.kwargs)
             if citacion_id:
+                if match.url_name == 'ingreso_sbh_accion' and match.kwargs.get('accion') == 'borrador':
+                    # El servicio confirma ENVIANDO antes del POST SAP y concilia
+                    # los reintentos. process_view sigue bloqueando archivadas.
+                    return self.get_response(request)
+                if match.url_name == 'ajax_operacion_planta_autorizar_salida':
+                    from apps.home.services import ingreso_sap_sbh
+                    ci = CITACION.objects.select_related('SC_NID').filter(pk=citacion_id).first()
+                    if ci and ingreso_sap_sbh.aplica(ci):
+                        return self.get_response(request)
                 if self._solicitud_transferencia_sbh_fuera_de_atomic(request, match, citacion_id):
                     # El sender reserva ENVIANDO bajo su propio lock y hace POST SAP
                     # solo despues del commit. process_view sigue bloqueando archivadas.

@@ -66,6 +66,7 @@ class ResultadoSeleccion:
     candidato: TicketCandidato | None
     descartes: tuple[TicketDescarte, ...]
     ultimo_disponible: TicketCandidato | None
+    diagnostico: dict | None = None
 
 
 def normalizar_patente(valor):
@@ -164,6 +165,7 @@ def descubrir_candidatos(
     patente,
     tipo,
     excluir_nombres=None,
+    diagnostico=None,
 ):
     """Lista físicamente todas las fuentes y ordena por timestamp descendente."""
 
@@ -180,6 +182,9 @@ def descubrir_candidatos(
         return []
 
     por_nombre = {}
+    if diagnostico is not None:
+        diagnostico.update(carpetas_accesibles=[], carpetas_inaccesibles=[],
+                           errores_carpetas=[], coincidencias=0, archivos_invalidos=0)
 
     for carpeta in carpetas:
         if not carpeta:
@@ -188,12 +193,27 @@ def descubrir_candidatos(
         try:
             nombres = os.listdir(carpeta)
         except OSError as exc:
+            if diagnostico is not None:
+                diagnostico['carpetas_inaccesibles'].append(carpeta)
+                codigo = getattr(exc, 'winerror', None)
+                if isinstance(exc, PermissionError) or codigo in {5, 86, 1219, 1326, 1385}:
+                    causa = 'SIN_ACCESO'
+                elif isinstance(exc, FileNotFoundError) or codigo in {3, 53, 67}:
+                    causa = 'RUTA_NO_ENCONTRADA'
+                else:
+                    causa = 'CARPETA_INACCESIBLE'
+                diagnostico['errores_carpetas'].append({
+                    'causa': causa, 'error_tipo': type(exc).__name__, 'winerror': codigo,
+                })
             logger.warning(
                 'TICKET_BUSQUEDA carpeta=%s error=%s',
                 carpeta,
                 exc,
             )
             continue
+
+        if diagnostico is not None:
+            diagnostico['carpetas_accesibles'].append(carpeta)
 
         for nombre in nombres:
             clave = nombre.casefold()
@@ -214,22 +234,33 @@ def descubrir_candidatos(
 
             timestamp_nombre = timestamp_desde_nombre(nombre)
 
+            if diagnostico is not None:
+                diagnostico['coincidencias'] += 1
+
             if not timestamp_nombre:
+                if diagnostico is not None:
+                    diagnostico['archivos_invalidos'] += 1
                 continue
 
             ruta = os.path.join(carpeta, nombre)
 
             try:
                 if not os.path.isfile(ruta):
+                    if diagnostico is not None:
+                        diagnostico['archivos_invalidos'] += 1
                     continue
 
                 mtime = os.path.getmtime(ruta)
 
             except OSError:
+                if diagnostico is not None:
+                    diagnostico['archivos_invalidos'] += 1
                 continue
 
             try:
                 if os.path.getsize(ruta) <= 0:
+                    if diagnostico is not None:
+                        diagnostico['archivos_invalidos'] += 1
                     continue
 
             except OSError:
@@ -277,6 +308,8 @@ def seleccionar_candidato(
     timestamp_entrada=None,
     buscar_uso=None,
     ventana=VENTANA_OPERACIONAL,
+    permitir_historicos=False,
+    validar_pdf=None,
 ):
     """Aplica las reglas comunes ENT/SAL sin depender del flujo operacional."""
 
@@ -288,7 +321,14 @@ def seleccionar_candidato(
     for candidato in candidatos:
         motivo = ''
 
-        if tipo == 'ENT':
+        if tipo not in {'ENT', 'SAL'} or candidato.tipo != tipo:
+            motivo = 'TIPO_INVALIDO'
+
+        elif permitir_historicos:
+            # QA omite solamente los límites temporales, nunca tipo ni lectura.
+            pass
+
+        elif tipo == 'ENT':
             if not referencia_entrada:
                 motivo = 'SIN_REFERENCIA_OPERACIONAL'
 
@@ -317,6 +357,14 @@ def seleccionar_candidato(
 
             if citacion_asociada:
                 motivo = 'YA_ASOCIADO_OTRA_CITACION'
+
+        if not motivo and validar_pdf:
+            try:
+                validar_pdf(candidato)
+            except Exception as exc:
+                motivo = 'PDF_NO_VALIDO'
+                logger.warning('TICKET_PDF_INVALIDO archivo=%s error_tipo=%s',
+                               candidato.nombre, type(exc).__name__)
 
         if motivo:
             descartes.append(

@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 from requests import HTTPError
@@ -1496,6 +1497,14 @@ def _save_purchase_delivery_note_piso_1_log(
 
 
 def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
+    if es_recepcion_estanque_sbh(citacion):
+        from apps.home.models import INGRESO_SAP_SBH
+        registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+        prep = registro.preparacion if registro else {}
+        if prep.get('borrador_docentry'):
+            return {'sent': prep.get('borrador_estado') == 'CONFIRMADO',
+                    'docentry': prep['borrador_docentry'], 'docnum': prep.get('borrador_docnum'),
+                    'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta')}
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return transferencia_sbh.estado_borrador_transferencia(citacion)
     log = (
@@ -1552,6 +1561,8 @@ def build_goods_receipt_draft_preview(
     *,
     origen_cantidad: str = ORIGEN_CANTIDAD_PESAJE_SALIDA,
     cantidad_informada: Any = None,
+    cantidad_apertura_qa: Any = None,
+    lotes_locales: bool = False,
 ) -> Dict[str, Any]:
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return transferencia_sbh.build_stock_transfer_draft_preview(citacion)
@@ -1582,6 +1593,13 @@ def build_goods_receipt_draft_preview(
         if aplica_documentos_prosesa
         else {}
     )
+    cabecera_transporte_sbh = {}
+    if aplica_documentos_estanque_sbh:
+        from apps.home.services.sbh_transporte import cabecera
+        try:
+            cabecera_transporte_sbh = cabecera(citacion)
+        except ValueError as exc:
+            errors.append(str(exc))
     fechas_documentales: Dict[str, str] = {}
     if aplica_documentos_prosesa or aplica_documentos_estanque_sbh:
         for campo, etiqueta in (
@@ -1600,7 +1618,7 @@ def build_goods_receipt_draft_preview(
                     f"{etiqueta} invalida para SAP: {valor_fecha}. "
                     "Use DDMMAAAA, DD/MM/AAAA, DD-MM-AAAA o AAAA-MM-DD."
                 )
-    if aplica_documentos_estanque_sbh:
+    if aplica_documentos_estanque_sbh and not lotes_locales:
         if (
             _clean_text(datos_documentales.get("tipo_recepcion")).upper() != "NACIONAL"
             and not _clean_text(datos_documentales.get("sui"))
@@ -1609,7 +1627,14 @@ def build_goods_receipt_draft_preview(
         if not _clean_text(datos_documentales.get("fecha_vencimiento")):
             errors.append("No se puede aprobar: falta fecha de vencimiento del producto.")
 
-    if origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA:
+    if cantidad_apertura_qa is not None:
+        from apps.integrations.sap_b1.sap_config import normalize_sap_environment
+        if not aplica_documentos_estanque_sbh or normalize_sap_environment() != 'QA':
+            raise GoodsReceiptDraftError('La cantidad de apertura solo prepara borradores de prueba SBH QA.')
+        origen_cantidad = 'apertura_qa'
+        normaliza_peso_guia_estanque_sbh = False
+        quantity = _as_decimal(cantidad_apertura_qa)
+    elif origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA:
         quantity = _as_decimal(
             cantidad_informada
             if cantidad_informada not in [None, ""]
@@ -1757,6 +1782,8 @@ def build_goods_receipt_draft_preview(
                 "Peso informado en guia encontrado: "
                 f"{_json_safe(quantity)}"
             )
+    elif quantity and origen_cantidad == 'apertura_qa':
+        validations.append(f'Cantidad del detalle de apertura: {_decimal_text(quantity)} en la unidad del pedido SAP.')
     elif quantity and origen_cantidad == ORIGEN_CANTIDAD_DISPONIBLE:
         validations.append(
             "Cantidad disponible encontrada: "
@@ -1925,6 +1952,9 @@ def build_goods_receipt_draft_preview(
         sap_quantity_unit = _clean_text(
             selected_line.get("UoMCode") or selected_line.get("MeasureUnit")
         )
+        if origen_cantidad == 'apertura_qa':
+            source_data.update(quantity_source='detalle_apertura', quantity_unit=sap_quantity_unit,
+                               quantity_semantics='cantidad_filas_en_unidad_pedido')
         peso_guia_kg = None
         if normaliza_peso_guia_estanque_sbh:
             peso_guia_kg = quantity
@@ -1970,6 +2000,8 @@ def build_goods_receipt_draft_preview(
             quantity_label = (
                 "peso informado en guia"
                 if origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA
+                else "detalle de apertura"
+                if origen_cantidad == 'apertura_qa'
                 else (
                     "cantidad disponible"
                     if origen_cantidad == ORIGEN_CANTIDAD_DISPONIBLE
@@ -2145,6 +2177,8 @@ def build_goods_receipt_draft_preview(
                 })
             if aplica_documentos_estanque_sbh and _clean_text(datos_documentales.get("bl")):
                 payload["U_HCO_BL"] = datos_documentales["bl"]
+            if aplica_documentos_estanque_sbh:
+                payload.update(cabecera_transporte_sbh)
 
     if aplica_documentos_estanque_sbh:
         if purchase_order and errors:
@@ -2629,16 +2663,25 @@ def build_goods_receipt_draft_update_preview(
     item_code = draft_status.get("item_code") or ""
     peso_salida = get_exit_weight_from_citation(citacion)
     enviar_lote = _enviar_lote_en_update_draft_recepcion(citacion)
+    apertura_requerida = None
+    if getattr(citacion, 'EP_NID_id', None) == 2:
+        from apps.home.services import apertura_lote
+        if apertura_lote.aplica(citacion):
+            apertura_requerida = apertura_lote.requisito(citacion)
+            if apertura_requerida is True:
+                # La captura local SBH no asigna lotes al borrador.
+                enviar_lote = False
     if es_recepcion_estanque_sbh(citacion):
         lote = ""
     else:
         lote = generar_lote_recepcion_sap(item_code) if enviar_lote else ""
-    return build_goods_receipt_draft_update_with_salida_lote(
+    preview = build_goods_receipt_draft_update_with_salida_lote(
         citacion,
         peso_salida,
         lote,
         enviar_lote=enviar_lote,
     )
+    return preview
 
 
 def _registrar_log_update_sap_recepcion(
@@ -2805,6 +2848,8 @@ def _send_goods_receipt_draft_update_to_sap_locked(
             "status": get_goods_receipt_draft_update_status(citacion),
         }
 
+    apertura_con_lotes = bool(preview.get('ajuste_pesaje'))
+    documento_antes = None
     config = load_config(citacion.EP_NID_id, for_write=True)
     client = SapServiceLayerClient(config)
     status_code: Optional[int] = None
@@ -2816,9 +2861,18 @@ def _send_goods_receipt_draft_update_to_sap_locked(
         )
         print(json.dumps(preview["payload"], indent=2, ensure_ascii=False))
         client.login()
-        sap_response = client.patch_draft(docentry, preview["payload"])
+        if apertura_con_lotes:
+            from apps.home.services import apertura_lote_sap
+            documento_antes = client.get_json(f'Drafts({int(docentry)})', 'Lectura antes de ajustar lotes SBH')
+            preview['payload'] = apertura_lote_sap.preservar_folios_actualizacion(preview['payload'], documento_antes)
+        sap_response = client.patch_draft(docentry, preview["payload"], replace_collections=apertura_con_lotes)
         status_code = sap_response.get("status_code")
         response_payload = sap_response.get("data") or {}
+        if apertura_con_lotes:
+            documento_despues = client.get_json(f'Drafts({int(docentry)})', 'Verificación de pesaje y lotes SBH')
+            diferencias = apertura_lote_sap.diferencias_lectura(documento_despues, preview['payload'], documento_antes)
+            if diferencias:
+                raise ValidationError('SAP no conservó el ajuste: ' + '; '.join(diferencias))
     except HTTPError as exc:
         error_data = _extract_sap_error(exc)
         _registrar_log_update_sap_recepcion(
@@ -2871,6 +2925,19 @@ def _send_goods_receipt_draft_update_to_sap_locked(
             "preview": preview,
             "status": get_goods_receipt_draft_update_status(citacion),
         }
+    except ValidationError as exc:
+        mensaje = ' '.join(exc.messages)
+        _registrar_log_update_sap_recepcion(
+            citacion, user, success=False, payload=preview['payload'], status_code=status_code,
+            sap_error={'error': mensaje}, docentry=docentry,
+            docnum=source.get('draft_docnum') or '', item_code=item_code,
+            lote=lote, peso_salida_kg=source.get('peso_salida_kg'),
+            cantidad_sap=source.get('cantidad_sap'),
+            unidad_sap=source.get('unidad_sap') or UNIDAD_SAP_TONELADA_METRICA,
+            lote_enviado=False, modo_lote=source.get('modo_lote') or MODO_LOTE_MANUAL_SAP,
+        )
+        return {'success': False, 'message': mensaje, 'preview': preview,
+                'status': get_goods_receipt_draft_update_status(citacion)}
     finally:
         client.logout()
 

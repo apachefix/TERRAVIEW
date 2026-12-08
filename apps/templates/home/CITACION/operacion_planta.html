@@ -2614,6 +2614,7 @@
 <div class="pcoded-main-container">
     <div class="pcoded-content" data-operacion-solo-lectura="{% if operacion_solo_lectura or modo_consulta_operacion %}true{% else %}false{% endif %}">
         {% include 'home/CITACION/_transferencia_sbh_sap.html' %}
+        {% include 'home/CITACION/_calidad_patio_estanque.html' %}
         {% if modo_consulta_operacion and not operacion_solo_lectura %}
         <div class="alert alert-info mb-3"><strong>Solo lectura.</strong> Puede consultar las etapas y antecedentes de esta operación, sin ejecutar acciones.</div>
         {% endif %}
@@ -3383,9 +3384,10 @@
                                             </div>
                                             {% endif %}
                                             {% endif %}
+                                            {% include 'home/CITACION/_observaciones_calidad_estanque.html' %}
                                             {% if paso.puede_decidir_calidad %}
                                             <div class="mt-3">
-                                                <label for="calidad-manual-observacion-{{ paso.orden }}">Observaci&oacute;n (obligatoria al rechazar)</label>
+                                                <label for="calidad-manual-observacion-{{ paso.orden }}">{% firstof observaciones_calidad_planta.etiqueta_motivo "Observación (obligatoria al rechazar)" %}</label>
                                                 <textarea id="calidad-manual-observacion-{{ paso.orden }}" class="form-control calidad-manual-observacion" rows="2"></textarea>
                                                 <div class="d-flex flex-wrap mt-2">
                                                     <button type="button" class="btn btn-success mr-2 btn-resultado-calidad" data-resultado="APROBADO">APROBAR</button>
@@ -3467,6 +3469,7 @@
                                     {% endif %}
 
                                     {% if paso.requiere_preparacion_descarga %}
+                                    {% include 'home/CITACION/_observaciones_calidad_estanque.html' with solo_lectura=True %}
                                     <div class="op-lab-panel op-result-dashboard-panel operacion-preparacion-descarga-box"
                                          data-paso="{{ paso.nombre }}">
                                         <div class="op-result-dashboard-section">
@@ -3507,9 +3510,9 @@
                                                                 <strong>{{ paso.revision_resultado_calidad.fecha_hora|default:'Sin fecha' }}</strong>
                                                             </div>
                                                             <div class="op-analysis-comment mt-2">
-                                                                <span>Comentario</span>
+                                                                <span>{% if observaciones_calidad_planta.aplica %}Motivo de rechazo{% else %}Comentario{% endif %}</span>
                                                                 <div class="{% if not paso.revision_resultado_calidad.comentario %}op-dashboard-muted{% endif %}">
-                                                                    {{ paso.revision_resultado_calidad.comentario|default:'Sin comentario de calidad.' }}
+                                                                    {% if observaciones_calidad_planta.aplica %}{% if paso.revision_resultado_calidad.resultado_calidad == 'RECHAZADO' %}{{ paso.revision_resultado_calidad.comentario|default:'Sin motivo de rechazo.'|linebreaksbr }}{% else %}Sin motivo de rechazo.{% endif %}{% else %}{{ paso.revision_resultado_calidad.comentario|default:'Sin comentario de calidad.' }}{% endif %}
                                                                 </div>
                                                             </div>
                                                             <div class="op-analysis-comment mt-2">
@@ -4116,21 +4119,39 @@
                                         <div class="op-cycle-summary-grid">
                                             <div class="op-field-summary-card">
                                                 <div class="op-field-summary-label">Calidad</div>
-                                                <div class="op-field-summary-value {% if not paso.revision_resultado_calidad %}is-muted{% endif %}">
-                                                    {{ paso.revision_resultado_calidad.resultado_calidad|default:'Sin resultado' }}
+                                                <div class="op-field-summary-value {% if not paso.revision_resultado_calidad and not calidad_patio_estanque.aprobada %}is-muted{% endif %}">
+                                                    {% if calidad_patio_estanque.aprobada %}Aprobado{% else %}{{ paso.revision_resultado_calidad.resultado_calidad|default:'Sin resultado' }}{% endif %}
                                                 </div>
                                             </div>
                                             <div class="op-field-summary-card">
                                                 <div class="op-field-summary-label">Sitio descarga</div>
+                                                {% if calidad_patio_estanque.aplica and not paso.ciclo_descarga.iniciada %}
+                                                <select aria-label="Sitio de descarga" class="form-control ciclo-sitio-descarga" {% if not paso.activo or not paso.puede_editar %}disabled{% endif %}>
+                                                    <option value="">Seleccione sitio</option>
+                                                    {% for valor in paso.sitios_descarga %}
+                                                    <option value="{{ valor }}" {% if paso.preparacion_descarga_ciclo.sitio_descarga == valor %}selected{% endif %}>{{ valor }}</option>
+                                                    {% endfor %}
+                                                </select>
+                                                {% else %}
                                                 <div class="op-field-summary-value {% if not paso.preparacion_descarga_ciclo.sitio_descarga %}is-muted{% endif %}">
                                                     {{ paso.preparacion_descarga_ciclo.sitio_descarga|default:'Sin sitio' }}
                                                 </div>
+                                                {% endif %}
                                             </div>
                                             <div class="op-field-summary-card">
                                                 <div class="op-field-summary-label">Bomba</div>
+                                                {% if calidad_patio_estanque.aplica and not paso.ciclo_descarga.iniciada %}
+                                                <select aria-label="Bomba" class="form-control ciclo-bomba-descarga" {% if not paso.activo or not paso.puede_editar %}disabled{% endif %}>
+                                                    <option value="">Seleccione bomba</option>
+                                                    {% for valor in paso.bombas_descarga %}
+                                                    <option value="{{ valor }}" {% if paso.preparacion_descarga_ciclo.bomba_descarga == valor %}selected{% endif %}>{{ valor }}</option>
+                                                    {% endfor %}
+                                                </select>
+                                                {% else %}
                                                 <div class="op-field-summary-value {% if not paso.preparacion_descarga_ciclo.bomba_descarga %}is-muted{% endif %}">
                                                     {{ paso.preparacion_descarga_ciclo.bomba_descarga|default:'Sin bomba' }}
                                                 </div>
+                                                {% endif %}
                                             </div>
                                             <div class="op-field-summary-card">
                                                 <div class="op-field-summary-label">Estanque destino</div>
@@ -4151,7 +4172,7 @@
                                         <div class="op-cycle-options">
                                             {% for opcion_descarga in paso.tipos_ciclo_descarga %}
                                                 <button type="button"
-                                                        class="op-cycle-option {% if paso.ciclo_descarga.tipo_descarga_codigo == opcion_descarga.codigo or paso.es_flujo_terramar %}is-selected{% endif %}"
+                                                        class="op-cycle-option {% if paso.ciclo_descarga.tipo_descarga_codigo == opcion_descarga.codigo or paso.es_flujo_terramar or opcion_descarga.predeterminada and not paso.ciclo_descarga.iniciada %}is-selected{% endif %}"
                                                         data-tipo-descarga="{{ opcion_descarga.codigo }}"
                                                         {% if not paso.activo or not paso.puede_editar or paso.ciclo_descarga.iniciada %}disabled{% endif %}>
                                                     <span class="op-cycle-option-icon">
@@ -4159,10 +4180,16 @@
                                                     </span>
                                                     <span class="op-cycle-option-title">{{ opcion_descarga.etiqueta_tarjeta }}</span>
                                                 </button>
+                                            {% empty %}
+                                                {% if citacion.EP_NID_id == 2 and not paso.ciclo_descarga.iniciada %}
+                                                    <div class="alert alert-warning" role="alert">
+                                                        No hay un tipo de descarga definido de forma inequívoca para el flujo registrado. No se puede iniciar la descarga.
+                                                    </div>
+                                                {% endif %}
                                             {% endfor %}
                                         </div>
 
-                                        {% if paso.es_recepcion_terramar_principal and not paso.ciclo_descarga.iniciada and paso.ciclo_descarga.espera_descarga.iniciada %}
+                                        {% if paso.ciclo_descarga.espera_descarga.aplicable and not paso.ciclo_descarga.iniciada and paso.ciclo_descarga.espera_descarga.iniciada %}
                                             <div class="op-cycle-runtime op-wait-discharge-runtime">
                                                 <div class="op-hourglass descarga-activa">
                                                     <div class="op-hourglass-inner">
@@ -4176,7 +4203,7 @@
                                                     </div>
                                                 </div>
                                                 <div>
-                                                    <div class="op-dashboard-card-title">EN ESPERA DESCARGA</div>
+                                                    <div class="op-dashboard-card-title">{% if calidad_patio_estanque.aplica %}En espera de descarga{% else %}EN ESPERA DESCARGA{% endif %}</div>
                                                     <div class="op-dashboard-muted">Espera previa a descarga</div>
                                                     <div class="op-wait-clock-time"
                                                          data-wait-start="{{ paso.ciclo_descarga.espera_descarga.inicio }}">
@@ -4189,6 +4216,13 @@
                                             </div>
                                         {% endif %}
 
+                                        {% if calidad_patio_estanque.aplica and paso.ciclo_descarga.espera_descarga.finalizada %}
+                                            <div class="op-update-strip">
+                                                Espera de descarga finalizada: {{ paso.ciclo_descarga.espera_descarga.duracion_legible }} |
+                                                Inicio: {{ paso.ciclo_descarga.espera_descarga.inicio_legible }} |
+                                                Fin: {{ paso.ciclo_descarga.inicio_descarga_legible }}
+                                            </div>
+                                        {% endif %}
                                         {% if paso.ciclo_descarga.iniciada %}
                                             <div class="op-cycle-runtime">
                                                 <div class="op-hourglass {% if paso.ciclo_descarga.finalizada %}descarga-finalizada{% else %}descarga-activa{% endif %}">
@@ -4243,7 +4277,7 @@
                                         {% if paso.activo and paso.puede_editar and not paso.ciclo_descarga.finalizada %}
                                             <div class="op-discharge-actions">
                                                 {% if not paso.ciclo_descarga.iniciada %}
-                                                    <button type="button" class="op-glass-button is-secondary btn-iniciar-ciclo-descarga" data-paso="{{ paso.nombre }}" {% if not paso.es_flujo_terramar and not paso.es_new_jersey_p2 or paso.es_new_jersey_p2 and not solicitud_sap_new_jersey_p2.created %}disabled{% endif %}>
+                                                    <button type="button" class="op-glass-button is-secondary btn-iniciar-ciclo-descarga" data-paso="{{ paso.nombre }}" {% if not paso.es_flujo_terramar and not paso.es_new_jersey_p2 and not paso.tipos_ciclo_descarga.0.predeterminada or paso.es_new_jersey_p2 and not solicitud_sap_new_jersey_p2.created %}disabled{% endif %}>
                                                         <i class="op-glass-icon fas fa-play"></i>
                                                         {% if paso.es_recepcion_terramar_principal %}Iniciar Descarga{% elif paso.es_flujo_terramar %}Iniciar proceso de descarga{% else %}Iniciar descarga{% endif %}
                                                     </button>
@@ -4738,6 +4772,15 @@
                                         </div>
                                         {% endif %}
 
+                                        {% if paso.ingreso_sbh_cierre.advertencias_fechas %}
+                                        <div class="alert {% if paso.ingreso_sbh_cierre.fechas_sap_informativas %}alert-info{% else %}alert-warning{% endif %} mt-3 operacion-sbh-advertencia-fechas">
+                                            <strong>{% if paso.ingreso_sbh_cierre.fechas_sap_informativas %}Informaci&oacute;n de fechas SAP{% else %}Ingreso SAP confirmado; revise la elaboraci&oacute;n de los lotes.{% endif %}</strong>
+                                            {% for diferencia in paso.ingreso_sbh_cierre.advertencias_fechas %}
+                                            <div>Lote {{ diferencia.lote }}: enviada {{ diferencia.enviada }}; {% if diferencia.grabada %}grabada en SAP {{ diferencia.grabada }}{% else %}{{ diferencia.motivo }}{% endif %}</div>
+                                            {% endfor %}
+                                        </div>
+                                        {% endif %}
+
                                         {% if transferencia_sbh_v2 %}
                                             {% include 'home/CITACION/_transferencia_sbh_final.html' %}
                                         {% endif %}
@@ -4855,6 +4898,19 @@
                                                 Paso configurado para {{ paso.responsable }}. Su acción funcional se habilitará en la Etapa 2.
                                             </div>
                                         {% else %}
+                                         {% if paso.borrador_sbh_cierre or paso.ingreso_sbh_cierre.docentry %}
+                                            <div class="alert alert-info operacion-sbh-resumen-ingreso">
+                                                <strong>Borrador SAP:</strong> DocEntry {{ paso.borrador_sbh_cierre.docentry|default:'Pendiente' }}
+                                                · DocNum {{ paso.borrador_sbh_cierre.docnum|default:'—' }}<br>
+                                                <strong>Ingreso definitivo:</strong> DocEntry {{ paso.ingreso_sbh_cierre.docentry|default:'Pendiente' }}
+                                                · DocNum {{ paso.ingreso_sbh_cierre.docnum|default:'—' }}
+                                                · Verificación: {{ paso.ingreso_sbh_cierre.estado|default:'Pendiente' }}
+                                                {% if paso.ingreso_sbh_cierre.error %}<div class="text-danger">{{ paso.ingreso_sbh_cierre.error }}</div>{% endif %}
+                                                {% if not paso.autorizar_salida.registrada and not paso.ingreso_sbh_cierre.docentry %}
+                                                <div>Autorizar salida convierte el borrador con el peso neto real y los lotes.</div>
+                                                {% endif %}
+                                            </div>
+                                         {% endif %}
                                          {% if paso.autorizar_salida.registrada %}
                                             <div class="op-exit-summary">
                                                 <div class="op-field-summary-card">
@@ -4911,6 +4967,47 @@
                                                 <button type="button" class="btn btn-outline-primary mt-3 btn-guardar-ultimas-cargas">
                                                     <i class="fas fa-save mr-1"></i> Guardar tres últimas cargas
                                                 </button>
+                                                {% endif %}
+                                            </div>
+                                            {% endif %}
+                                            {% if paso.ingreso_sbh_preparacion_cierre %}
+                                            <div class="op-lab-panel mb-3 operacion-sbh-preparacion-cierre">
+                                                <div class="op-lab-title">Peso y lotes para ingreso SAP</div>
+                                                {% if paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg %}
+                                                <div>Ticket SAL confirmado: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>
+                                                    {% if paso.ingreso_sbh_preparacion_cierre.ticket_nombre %}({{ paso.ingreso_sbh_preparacion_cierre.ticket_nombre }}){% endif %}</div>
+                                                {% if paso.ingreso_sbh_preparacion_cierre.qa_manual %}
+                                                <label class="d-block mt-2" for="peso-neto-sap-{{ paso.orden }}">Peso neto para SAP (kg) — prueba QA</label>
+                                                <input id="peso-neto-sap-{{ paso.orden }}" class="form-control op-sbh-peso-neto-sap" type="number" min="0.001" step="0.001"
+                                                       value="{{ paso.ingreso_sbh_preparacion_cierre.peso_efectivo_kg }}" {% if not paso.activo or not paso.puede_editar %}readonly{% endif %}>
+                                                {% if paso.activo and paso.puede_editar %}<button type="button" class="btn btn-outline-primary btn-sm mt-2 btn-sbh-guardar-peso-sap">Guardar peso para SAP</button>{% endif %}
+                                                {% if paso.ingreso_sbh_preparacion_cierre.peso_prueba.kg %}
+                                                <div class="small mt-1">Valor de prueba guardado: {{ paso.ingreso_sbh_preparacion_cierre.peso_prueba.kg }} kg · {{ paso.ingreso_sbh_preparacion_cierre.peso_prueba.usuario }} · {{ paso.ingreso_sbh_preparacion_cierre.peso_prueba.fecha_iso }}</div>
+                                                {% endif %}
+                                                {% endif %}
+                                                <div class="mt-3">Peso efectivo para SAP: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_efectivo_kg }} kg</strong></div>
+                                                {% if paso.ingreso_sbh_preparacion_cierre.requiere_apertura %}
+                                                {% with ajuste=paso.ingreso_sbh_preparacion_cierre.ajuste %}
+                                                {% if ajuste.peso_original %}
+                                                <div class="mt-2">Peso original del borrador: <strong>{{ ajuste.peso_original }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Neto final para SAP: <strong>{{ ajuste.neto_final }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Diferencia (neto final − original): <strong>{{ ajuste.diferencia }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Último lote según orden guardado: {{ ajuste.ultimo_original }} → <strong>{{ ajuste.ultimo_ajustado }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Total original de lotes: {{ ajuste.total_original }} {{ ajuste.unidad }} · Total ajustado: {{ ajuste.total_ajustado }} {{ ajuste.unidad }}</div>
+                                                {% if ajuste.tiene_excedente %}<div class="alert alert-warning mt-2">Excedente: <strong>{{ ajuste.excedente }} {{ ajuste.unidad }}</strong>. No se agrega automáticamente a los lotes.</div>{% endif %}
+                                                {% endif %}
+                                                {% if ajuste.pendiente %}<div class="alert alert-warning mt-2 mb-0">Preparación pendiente.{% for motivo in ajuste.motivos %}<div>{{ motivo }}</div>{% endfor %}</div>{% endif %}
+                                                {% endwith %}
+                                                {% if paso.activo and paso.puede_editar %}<button type="button" class="btn btn-outline-primary btn-sm mt-2 btn-sbh-preparar-lotes">Preparar lotes SAP</button>{% endif %}
+                                                {% if paso.ingreso_sbh_preparacion_cierre.preparacion_vigente %}
+                                                <div class="small mt-2">Preparados por {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.usuario }} · {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.fecha_iso }} · Total {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.cantidad }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</div>
+                                                <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Código SAP</th><th>Original</th><th>Ajustada</th><th>Elaboración</th><th>Vencimiento</th><th>U_SUI</th><th>U_ItemSerna</th></tr></thead><tbody>
+                                                {% for fila in paso.ingreso_sbh_preparacion_cierre.lotes_preparados.filas %}<tr><td>{{ fila.codigo }}</td><td>{{ fila.original }} {{ fila.unidad_original|default:paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.ajustada }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.elaboracion }}</td><td>{{ fila.vencimiento }}</td><td>{{ fila.sui }}</td><td>{{ fila.item_serna }}</td></tr>{% endfor %}
+                                                </tbody></table></div>
+                                                {% else %}<div class="alert alert-warning mt-2 mb-0">Prepare o recalcule los lotes SAP antes de autorizar la salida.</div>{% endif %}
+                                                {% endif %}
+                                                {% else %}
+                                                <div class="text-muted">Pesaje Salida pendiente</div>
                                                 {% endif %}
                                             </div>
                                             {% endif %}
@@ -5273,8 +5370,8 @@
                                                     </div>
                                                 </div>{% endif %}
                                              </div>
-                                            {# La autorizacion dentro de la revision se conserva solo para Recepcion. #}
-                                            {% if not paso.es_despacho %}
+                                            {# Recepcion Estanque SBH autoriza solo tras el paquete documental. #}
+                                            {% if not paso.es_despacho and not paso.ingreso_sbh_preparacion_cierre %}
                                             {% if paso.activo and paso.puede_editar %}
                                             {% if not es_new_jersey_p1 and not paso.es_new_jersey_p3 %}
                                             {% if not paso.es_sbh_recepcion or citacion.SC_NID.SE_CCODIGO != 'RECEPCION_BODEGA_EXTERNA' %}
@@ -6824,11 +6921,18 @@
             return;
         }
 
+        const sitio = box.find('.ciclo-sitio-descarga');
+        const bomba = box.find('.ciclo-bomba-descarga');
+        if (sitio.length && (!sitio.val() || !bomba.val())) {
+            Swal.fire({ icon: 'warning', title: 'Datos de descarga requeridos', text: 'Debe seleccionar sitio y bomba de descarga.' });
+            return;
+        }
         $.ajax({
             url: "{% url 'ajax_operacion_planta_iniciar_ciclo_descarga' citacion.id %}",
             type: 'POST',
             data: {
                 tipo_descarga: seleccion,
+                ...(sitio.length ? {sitio_descarga: sitio.val(), bomba_descarga: bomba.val()} : {}),
                 _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
                 empresa_id: OPERACION_PLANTA_EMPRESA_ID
             },
@@ -6995,6 +7099,20 @@
         });
     });
 
+    function mostrarConfirmacionSalida(response) {
+        const diferencias = response.advertencias_fechas || [];
+        const detalle = diferencias.map(d => d.grabada
+            ? `Lote ${d.lote}: enviada ${d.enviada}; grabada en SAP ${d.grabada}.`
+            : `Lote ${d.lote}: enviada ${d.enviada}; ${d.motivo}`).join('\n');
+        const advertir = diferencias.length && response.fechas_sap_informativas !== true;
+        return Swal.fire({ icon: advertir ? 'warning' : 'success',
+            title: advertir ? 'Salida autorizada con advertencias de fechas' : 'Salida autorizada',
+            text: advertir ? `${response.message}\n${detalle}` : response.fechas_sap_informativas === true
+                ? 'La citación avanzó a Confirmar Salida.'
+                : response.message || 'La citacion avanzo a Confirmar Salida.',
+        });
+    }
+
     $(document).on('click', '.btn-autorizar-salida-terramar', function () {
         const boton = $(this);
         const box = boton.closest('.operacion-autorizar-terramar');
@@ -7004,7 +7122,14 @@
             type: 'POST',
             headers: { 'X-CSRFToken': getCookie('csrftoken') },
             data: { observacion: box.find('.autorizar-terramar-observacion').val() || '', observacion_descarga: box.find('.autorizar-terramar-observacion').val() || '', recepcion_conforme: 'SI', _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
-            success: response => Swal.fire({ icon:'success', title:'Salida autorizada', text:response.message }).then(() => location.reload()),
+            success: response => {
+                if (!response.success) {
+                    Swal.fire({ icon: 'error', title: 'No fue posible autorizar', text: response.message });
+                    boton.prop('disabled', false);
+                    return;
+                }
+                mostrarConfirmacionSalida(response).then(() => location.reload());
+            },
             error: xhr => { const r=xhr.responseJSON||{}; Swal.fire({ icon:'error', title:'No fue posible autorizar', text:r.message||'Error de autorización.' }); boton.prop('disabled', false); }
         });
     });
@@ -7562,6 +7687,16 @@
     function autorizarSalidaOperacion(box, recepcionConforme, control) {
         const observacion = (box.find('.autorizacion-observacion-descarga').val() || '').trim();
 
+        if (box.attr('data-sbh-weight-dirty') === 'true') {
+            Swal.fire({ icon: 'warning', title: 'Peso sin guardar', text: 'Guarde el peso neto para SAP antes de autorizar.' });
+            return;
+        }
+        if (box.find('.operacion-sbh-preparacion-cierre .btn-sbh-preparar-lotes').length &&
+            !box.find('.operacion-sbh-preparacion-cierre table tbody tr').length) {
+            Swal.fire({ icon: 'warning', title: 'Lotes pendientes', text: 'Prepare y revise los lotes SAP antes de autorizar.' });
+            return;
+        }
+
         if (box.find('.op-ticket-salida-validado').length && !box.find('.op-ticket-salida-validado').prop('checked')) {
             Swal.fire({ icon: 'warning', title: 'Ticket pendiente', text: 'Debe revisar y validar el Ticket de Pesaje de Salida.' });
             return;
@@ -7609,7 +7744,7 @@
                     Swal.fire({ icon: 'error', title: 'Error', text: response.message || 'No fue posible autorizar salida.' });
                     return;
                 }
-                Swal.fire({ icon: 'success', title: 'Salida autorizada', text: response.message || 'La citacion avanzo a Confirmar Salida.' }).then(function () {
+                mostrarConfirmacionSalida(response).then(function () {
                     location.reload();
                 });
             },
@@ -7959,6 +8094,32 @@
         autorizarSalidaOperacion(box, recepcionConforme, button);
     });
 
+    $(document).on('input', '.op-sbh-peso-neto-sap', function () {
+        $(this).closest('.operacion-autorizar-salida-box').attr('data-sbh-weight-dirty', 'true');
+    });
+
+    $(document).on('click', '.btn-sbh-guardar-peso-sap, .btn-sbh-preparar-lotes', function () {
+        const boton = $(this);
+        const box = boton.closest('.operacion-autorizar-salida-box');
+        const esPeso = boton.hasClass('btn-sbh-guardar-peso-sap');
+        boton.prop('disabled', true);
+        $.ajax({
+            url: esPeso
+                ? "{% url 'ingreso_sbh_preparar_cierre' citacion.id 'peso' %}"
+                : "{% url 'ingreso_sbh_preparar_cierre' citacion.id 'lotes' %}",
+            type: 'POST',
+            data: esPeso ? { peso_neto_sap_kg: box.find('.op-sbh-peso-neto-sap').val(), _empresa_id: OPERACION_PLANTA_EMPRESA_ID }
+                         : { _empresa_id: OPERACION_PLANTA_EMPRESA_ID },
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            success: function () { location.reload(); },
+            error: function (xhr) {
+                boton.prop('disabled', false);
+                const respuesta = xhr.responseJSON || {};
+                Swal.fire({ icon: 'error', title: esPeso ? 'Peso no guardado' : 'Lotes no preparados', text: respuesta.message || 'Revise los datos del cierre.' });
+            }
+        });
+    });
+
     $(document).on('change', '.op-ticket-salida-validado', function () {
         const box = $(this).closest('.operacion-autorizar-salida-box');
         box.find('.btn-autorizar-salida-operacion').prop('disabled', !this.checked);
@@ -8114,6 +8275,26 @@
         });
     });
 
+    $(document).on('click', '.btn-guardar-observacion-calidad', function () {
+        const boton = $(this), box = boton.closest('.observaciones-calidad-planta');
+        boton.prop('disabled', true);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_guardar_observacion' citacion.id %}",
+            type: 'POST',
+            headers: {'X-CSRFToken': getCookie('csrftoken')},
+            data: {observaciones_calidad: box.find('.observacion-calidad-planta').val(), _empresa_id: OPERACION_PLANTA_EMPRESA_ID}
+        }).done(function (r) {
+            if (r.success) {
+                $('.observacion-calidad-lectura').text(r.observacion || 'Sin observaciones registradas.');
+                $('.observacion-calidad-autor').text(r.usuario + ' · ' + r.fecha);
+            } else {
+                box.find('.observacion-calidad-autor').text(r.message || 'No fue posible guardar.');
+            }
+        }).fail(function (xhr) {
+            box.find('.observacion-calidad-autor').text((xhr.responseJSON || {}).message || 'No fue posible guardar. Puede reintentar.');
+        }).always(function () { boton.prop('disabled', false); });
+    });
+
     function registrarResultadoCalidadOperacion(boton) {
         const resultado = boton.data('resultado');
         const calidadBox = boton.closest('.operacion-calidad-box');
@@ -8133,6 +8314,8 @@
 
         formData.append('resultado_calidad', resultado);
         formData.append('comentario', comentario);
+        const observacionCalidad = calidadBox.find('.observacion-calidad-planta');
+        if (observacionCalidad.length) formData.append('observaciones_calidad', observacionCalidad.val());
         formData.append('_empresa_id', OPERACION_PLANTA_EMPRESA_ID);
         formData.append('empresa_id', OPERACION_PLANTA_EMPRESA_ID);
         if (archivoInput && archivoInput.files && archivoInput.files.length) {

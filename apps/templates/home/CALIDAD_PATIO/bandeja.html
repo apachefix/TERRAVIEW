@@ -1,0 +1,125 @@
+{% extends 'layouts/base.html' %}
+{% load tz %}
+{% block title %}Muestreo en patio{% endblock %}
+{% block stylesheets %}
+<style>
+  .muestreo-en-curso {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .35rem .55rem;
+    border-radius: .4rem;
+    background: #ede9fe;
+    color: #5b21b6;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .muestreo-en-curso i { animation: muestreo-reloj 2.4s ease-in-out infinite; }
+  @keyframes muestreo-reloj { 50% { transform: rotate(22deg); } }
+  .muestreo-tiempos { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+  .muestreo-tiempo { display: flex; flex-direction: column; }
+  .muestreo-tiempo strong { color: #1f2937; }
+  .muestreo-contador { font-variant-numeric: tabular-nums; font-size: 1.15rem; color: #5b21b6; }
+  .muestreo-finalizar { min-width: 190px; }
+  .muestreo-finalizar label { font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) {
+    .muestreo-en-curso i { animation: none; }
+  }
+</style>
+{% endblock %}
+{% block content %}
+<main class="pcoded-main-container" aria-labelledby="titulo-muestreo">
+  <div class="pcoded-content">
+    <header class="d-flex flex-wrap align-items-center justify-content-between mb-3">
+      <div class="mr-3 mb-2">
+        <p class="small text-muted mb-1">Ingreso de camión / Calidad</p>
+        <h1 class="h3 mb-1" id="titulo-muestreo">Muestreo en patio</h1>
+        <p class="mb-0 text-muted">SBH · {{ hoy|date:'d/m/Y' }} · America/Santiago</p>
+      </div>
+      <button class="btn btn-outline-primary mb-2" type="button" onclick="location.reload()"><i class="fas fa-sync-alt mr-1" aria-hidden="true"></i> Actualizar</button>
+    </header>
+    <section class="card" aria-labelledby="titulo-tomas">
+      <div class="card-body">
+        <div class="d-flex flex-wrap align-items-center mb-2">
+          <h2 class="h5 mr-3 mb-1" id="titulo-tomas">Tomas de muestra</h2>
+          {% if not puede_operar %}<span class="badge badge-light mb-1"><i class="fas fa-eye mr-1" aria-hidden="true"></i> Solo consulta</span>{% endif %}
+        </div>
+        {% if filas %}
+        <p class="text-muted">Citaciones derivadas pendientes y tomas abiertas. La toma se registra aquí; las etapas posteriores se gestionan por separado.</p>
+        <div class="table-responsive"><table class="table table-hover mb-0">
+      <thead><tr><th scope="col">Citación / fecha prevista</th><th scope="col">Insumo</th><th scope="col">Camión</th><th scope="col">Guía</th><th scope="col">Estado</th><th scope="col">Toma de muestra</th>{% if puede_operar %}<th scope="col">Acciones</th>{% endif %}</tr></thead>
+      <tbody>{% for fila in filas %}
+      <tr data-citacion="{{ fila.citacion.id }}"{% if citacion_foco == fila.citacion.id|stringformat:'s' %} class="table-warning" id="muestreo-enfocado"{% endif %}>
+        <td>#{{ fila.citacion.id }}<br>{{ fila.citacion.CI_FFECHACITACION|localtime|date:'d/m/Y H:i' }}</td>
+        <td>{{ fila.citacion.detalle_operacional.CDO_CINSUMO|default:'—' }}</td>
+        <td>{% if fila.camion %}{% if fila.antecedente %}{{ fila.toma.patente }}{% else %}{{ fila.camion.CPA_CPATENTE }}{% endif %}<br><small>Patio #{{ fila.camion.id }}</small>{% else %}Sin camión asociado{% endif %}</td>
+        <td>{{ fila.guia|default:'Sin información' }}</td>
+        <td>{% if fila.toma.inicio and not fila.toma.termino and not fila.antecedente %}<span class="muestreo-en-curso"><i class="far fa-clock" aria-hidden="true"></i> Toma en curso</span>{% else %}<strong>{{ fila.estado }}</strong>{% endif %}{% if fila.antecedente %}<br>Vínculo anterior: antecedente, no habilita el ingreso.{% elif fila.camion and not fila.en_patio and not fila.toma.termino %}<br>No disponible en patio.{% endif %}</td>
+        <td>{% if fila.toma.inicio %}<div class="muestreo-tiempos"><div class="muestreo-tiempo"><span class="text-muted">Inicio</span><strong>{{ fila.toma.inicio|localtime|date:'d/m/Y H:i:s' }}</strong><small>{{ fila.toma.usuario_inicio.username }}</small></div>{% if not fila.toma.termino and not fila.antecedente %}<div class="muestreo-tiempo"><span class="text-muted">Tiempo transcurrido</span><strong class="muestreo-contador" data-inicio="{{ fila.toma.inicio|localtime|date:'c' }}" role="timer" aria-label="Tiempo transcurrido de la toma">00:00:00</strong></div>{% endif %}</div>{% endif %}
+          {% if fila.toma.termino %}<br>Término: {{ fila.toma.termino|localtime|date:'d/m/Y H:i' }} · {{ fila.toma.usuario_termino.username }}<br>{{ fila.toma.comentario|linebreaksbr }}{% endif %}
+        </td>
+        {% if puede_operar %}<td>{% if fila.puede_decidir %}
+          <form class="muestreo-accion" action="{% url 'muestreo_patio_accion' fila.citacion.id %}?_empresa_id=2" method="post">{% csrf_token %}
+            <input type="hidden" name="camion_id" value="{{ fila.camion.id }}">
+            <label for="resultado_{{ fila.toma.id }}">Observación del resultado</label>
+            <textarea class="form-control mb-2" id="resultado_{{ fila.toma.id }}" name="comentario" required></textarea>
+            <button class="btn btn-success" name="accion" value="aprobar" type="submit">Aprobar muestra</button>
+            <button class="btn btn-danger" name="accion" value="rechazar" type="submit">Rechazar en patio</button>
+          </form>
+        {% elif fila.puede_iniciar or fila.puede_finalizar %}
+          <form class="muestreo-accion" action="{% url 'muestreo_patio_accion' fila.citacion.id %}?_empresa_id=2" method="post">{% csrf_token %}
+            <input type="hidden" name="camion_id" value="{{ fila.camion.id }}">
+            {% if fila.puede_iniciar %}<input type="hidden" name="accion" value="iniciar"><button class="btn btn-primary" type="submit">Iniciar toma de muestra</button>
+            {% else %}<input type="hidden" name="accion" value="finalizar"><div class="muestreo-finalizar"><label for="comentario_{{ fila.toma.id }}">Comentario obligatorio</label><textarea class="form-control mb-2" id="comentario_{{ fila.toma.id }}" name="comentario" required></textarea><button class="btn btn-success" type="submit">Finalizar toma de muestra</button></div>{% endif %}
+          </form>
+        {% else %}—{% endif %}</td>{% endif %}
+      </tr>{% endfor %}</tbody>
+        </table></div>
+        {% else %}
+        <div class="border-top text-center py-4 mt-3">
+          <i class="fas fa-clipboard-list text-muted mb-2" aria-hidden="true"></i>
+          <p class="mb-0">No hay citaciones para muestreo ni tomas abiertas.</p>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+{% block javascripts %}
+<script>
+document.getElementById('muestreo-enfocado')?.scrollIntoView({block: 'center'});
+function actualizarContadoresMuestreo() {
+  document.querySelectorAll('.muestreo-contador[data-inicio]').forEach(function(contador) {
+    const inicio = Date.parse(contador.dataset.inicio);
+    if (Number.isNaN(inicio)) return;
+    const segundos = Math.max(0, Math.floor((Date.now() - inicio) / 1000));
+    const horas = Math.floor(segundos / 3600);
+    const minutos = Math.floor((segundos % 3600) / 60);
+    const resto = segundos % 60;
+    contador.textContent = String(horas).padStart(2, '0') + ':'
+      + String(minutos).padStart(2, '0') + ':' + String(resto).padStart(2, '0');
+  });
+}
+actualizarContadoresMuestreo();
+setInterval(actualizarContadoresMuestreo, 1000);
+document.querySelectorAll('.muestreo-accion').forEach(function(form) {
+  form.addEventListener('submit', async function(event) {
+    event.preventDefault();
+    const button = event.submitter || form.querySelector('button');
+    form.querySelectorAll('button').forEach(b => b.disabled = true);
+    try {
+      const datos = new FormData(form);
+      if (button.name) datos.set(button.name, button.value);
+      const response = await fetch(form.action, {method: 'POST', body: datos, credentials: 'same-origin'});
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.message || 'No fue posible guardar la toma.');
+      location.reload();
+    } catch (error) {
+      Swal.fire({icon: 'warning', title: 'Muestreo en patio', text: error.message});
+      form.querySelectorAll('button').forEach(b => b.disabled = false);
+    }
+  });
+});
+</script>
+{% endblock %}

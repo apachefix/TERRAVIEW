@@ -119,6 +119,18 @@
             && codigoSecuenciaRecepcionSeleccionada() === CODIGO_PROSESA_PISO_2;
     }
 
+    function muestreoPatioAplica() {
+        return ES_INGRESO_MERCADERIA_SBH && !esProsesaPiso2Seleccionado();
+    }
+
+    function actualizarPreguntaMuestreoPatio() {
+        const aplica = muestreoPatioAplica();
+        const control = $('#muestreo_patio');
+        if (!aplica) control.val('');
+        control.prop('required', aplica).prop('disabled', !aplica);
+        $('#muestreo_patio_grupo').toggle(aplica);
+    }
+
     function etiquetaFlujoRecepcionProsesa(opcion) {
         let texto = String($(opcion).text() || '').trim();
         texto = texto.replace(/^RECEPCI(?:\u00d3|O)N\s*-\s*/i, '').trim();
@@ -409,6 +421,7 @@
     }
 
     function actualizarModoProsesa() {
+        actualizarPreguntaMuestreoPatio();
         const piso2 = esProsesaPiso2Seleccionado();
         const secuenciaActual = codigoSecuenciaRecepcionSeleccionada();
         const piso1 = secuenciaActual === CODIGO_PROSESA_PISO_1;
@@ -2114,6 +2127,7 @@
     }
 
     function cargarPedidosPorProducto(codigo) {
+        setValue('requiere_apertura_lote', '');
         pedidosProductoActual = [];
         lineasPedidoActual = [];
         setPedidoSapOptions([]);
@@ -2268,6 +2282,10 @@
     }
 
     function cargarDatosPedidoSap(item) {
+        if (ES_INGRESO_MERCADERIA_SBH) {
+            setValue('requiere_apertura_lote', item.requiere_apertura_lote === true
+                ? 'Sí' : (item.requiere_apertura_lote === false ? 'No' : ''));
+        }
         setValue('sap_opor_id', item.docentry || '');
         const docnum = item.docnum || item.pedido || getValue('pedido');
         const pedidoSelect = $('#pedido');
@@ -3021,6 +3039,7 @@
                 cliente_codigo: getValue('cliente_codigo'),
 
                 inf_24hrs: getValue('inf_24hrs'),
+                muestreo_patio: muestreoPatioAplica() ? getValue('muestreo_patio') : undefined,
                 fecha_llegada: getValue('fecha_llegada'),
                 tipo_operacion: getValue('tipo'),
                 tipo_operacion_texto: getSelectedText('tipo'),
@@ -4162,6 +4181,11 @@
     function validarFormularioCitacion() {
         const form = document.getElementById('form_crear_citacion');
 
+        if (muestreoPatioAplica() && !['Si', 'No'].includes(getValue('muestreo_patio'))) {
+            swalFront({title: 'Atención', text: 'Debe seleccionar Sí o No en ¿Muestreo en patio de camiones?', icon: 'warning'});
+            return false;
+        }
+
         if (!form) {
             swalFront({
                 title: 'Error',
@@ -4484,6 +4508,7 @@
 
     function limpiarDatosPedido(limpiarPedido = false) {
         const campos = [
+            'requiere_apertura_lote',
             'sap_opor_id',
             'cantidad_disponible',
             'docentry',
@@ -4525,6 +4550,7 @@
 
     function limpiarDatosProducto(limpiarCodigo = true) {
         const campos = [
+            'requiere_apertura_lote',
             'sap_opor_id',
             'insumo',
             'proveedor_codigo',

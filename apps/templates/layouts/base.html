@@ -28,7 +28,7 @@
 
     <!-- vendor css -->
     <link rel="stylesheet" href="/static/assets/css/style.css">
-    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+    <link href="{% if local_qa_assets %}/static/assets/css/plugins/select2.min.css{% else %}https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css{% endif %}" rel="stylesheet" />
     <style>
         #notification-dropdown {
             position: relative;
@@ -788,7 +788,7 @@
 
     <!-- Specific Page JS goes HERE  -->
     {% block javascripts %}{% endblock javascripts %}
-    <script src="//cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="{% if local_qa_assets %}/static/assets/sweetalert2/dist/sweetalert2.all.min.js{% else %}//cdn.jsdelivr.net/npm/sweetalert2@11{% endif %}"></script>
     <script src="/static/assets/js/plugins/bootstrap-notify.min.js"></script>
     {% if script %}
         {{ script|safe }}
@@ -853,8 +853,31 @@
         </div>
     </div>
     <script>
-        let previousNotifications = JSON.parse(localStorage.getItem('previousNotifications')) || [];
-        let currentUserId = localStorage.getItem('currentUserId');
+        const notificationUserId = Number("{{ request.user.id|default:'0' }}");
+        const notificationEmpresaId = Number("{{ empresa_activa.id|default:'0' }}");
+        const notificationStorageKey = 'previousNotifications:' + notificationUserId + ':' + notificationEmpresaId;
+        const notificationPollInterval = 10000;
+        const notificationRequestTimeout = 8000;
+        let notificationPollTimer = null;
+        let notificationRequestInFlight = false;
+        let previousNotifications = [];
+        try {
+            const cached = JSON.parse(localStorage.getItem(notificationStorageKey) || '[]');
+            if (Array.isArray(cached)) {
+                previousNotifications = cached.filter(item => Array.isArray(item) && item.length >= 1);
+            }
+        } catch (error) {
+            console.warn('No se pudo leer el estado de notificaciones.', error);
+        }
+
+        function guardarEstadoNotificaciones(notifications) {
+            previousNotifications = notifications;
+            try {
+                localStorage.setItem(notificationStorageKey, JSON.stringify(notifications));
+            } catch (error) {
+                console.warn('No se pudo guardar el estado de notificaciones.', error);
+            }
+        }
         const notificationUserIsGuardia = {% if request.user|es_guardia %}true{% else %}false{% endif %};
         const notificationUserIsGuardiaPorteria = {% if request.user|es_guardia_porteria %}true{% else %}false{% endif %};
         const dismissedPlantNotificationIds = new Set();
@@ -900,8 +923,7 @@
                 icon.classList.remove('pulse');
             }
 
-            previousNotifications = [];
-            localStorage.setItem('previousNotifications', JSON.stringify(previousNotifications));
+            guardarEstadoNotificaciones([]);
         }
 
         function parsePlantNotification(notification) {
@@ -1037,6 +1059,7 @@
             $.ajax({
                 url: "{% url 'limpiar_notificaciones' %}",
                 type: "POST",
+                data: {_empresa_id: notificationEmpresaId},
                 headers: {
                     'X-CSRFToken': getCookie('csrftoken')
                 },
@@ -1078,124 +1101,140 @@
             limpiarNotificaciones();
         });
 
-        function checkNotifications() {
-            let currentDate = new Date();
-            $.ajax({
-                url: "{% url 'check_notifications' %}",
-                type: "GET",
-                success: function(response) {
-                    const notificationsContainer = document.getElementById('noti-body');
-                    notificationsContainer.innerHTML = '';
-                    const emptyMessage = document.getElementById('noti-empty');
-                    if (emptyMessage) {
-                        emptyMessage.style.display = 'none';
-                    }
-                    const dropdown = document.getElementById("notification-dropdown");
-                    const icon = dropdown.querySelector('.notification-icon');
-
-                    if (response.user_id !== currentUserId) {
-                        currentUserId = response.user_id;
-                        localStorage.setItem('currentUserId', currentUserId);
-                        previousNotifications = [];
-                    }
-
-                    const currentNotifications = response.notificaciones;
-                    const newNotifications = currentNotifications.filter(notification => 
-                        !previousNotifications.some(prevNotification => prevNotification[0] === notification[0])
-                    );
-                    const plantNotification = currentNotifications
-                        .map(parsePlantNotification)
-                        .filter(Boolean)[0];
-
-                    if (plantNotification) {
-                        showGuardiaPlantAlert(plantNotification);
-                    }
-
-                    if (newNotifications.length > 0) {
-                        showSweetAlert(newNotifications);
-                        icon.classList.add('pulse');
-                    } else if (currentNotifications.length === 0) {
-                        icon.classList.remove('pulse');
-                    }
-
-                    // Se valida si hay notificaciones
-                    if(response.notificaciones.length > 0){
-                        // Añadir efecto de pulso al icono
-                        icon.classList.add('pulse');
-                        // Se valida si el span de notificaciones no existe
-                        let badge = document.getElementById("notification-badge");
-                        if (!badge) {
-                            badge = document.createElement('span');
-                            badge.id = 'notification-badge';
-                            dropdown.appendChild(badge);
-                        }
-                        badge.textContent = response.notificaciones.length; 
-                        response.notificaciones.forEach(notification => {
-                            let notificationDate = new Date(notification[4]);
-                            let timeDifference = (currentDate - notificationDate) / 1000; // Diferencia en segundos
-
-                            let displayTime;
-                            if (timeDifference < 3600) { // Menos de 60 minutos
-                                let minutes = Math.floor(timeDifference / 60);
-                                displayTime = `${minutes} min`;
-                            } else if (timeDifference < 86400) { // Menos de 24 horas
-                                let hours = Math.floor(timeDifference / 3600);
-                                displayTime = `${hours} horas`;
-                            } else { // Más de 24 horas
-                                displayTime = notificationDate.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
-                            }
-                            
-                            const a_element = document.createElement('a');
-                            a_element.href = notification[2];
-                            // a_element.target = '_blank';
-                            a_element.style.padding = '0';
-
-                            const li = document.createElement('li');
-                            li.className = 'notification';
-            
-                            const mediaDiv = document.createElement('div');
-                            mediaDiv.className = 'media';
-            
-                            const mediaBodyDiv = document.createElement('div');
-                            mediaBodyDiv.className = 'media-body';
-            
-                            const p1 = document.createElement('p');
-                            p1.innerHTML = `<strong>${notification[3]}</strong><span class="n-time text-muted" style="font-size: small;"><i class="icon feather icon-clock m-r-10"></i>${displayTime}</span></p>`;
-            
-                            const p2 = document.createElement('p');
-                            p2.textContent = notification[1];
-            
-                            mediaBodyDiv.appendChild(p1);
-                            mediaBodyDiv.appendChild(p2);
-                            mediaDiv.appendChild(mediaBodyDiv);
-
-                            a_element.appendChild(mediaDiv);
-                            li.appendChild(a_element);
-
-                            const hr = document.createElement('hr');
-
-                            notificationsContainer.appendChild(li);
-                            notificationsContainer.appendChild(hr);
-                        });
-                    } else {
-                        // Remover el badge si no hay notificaciones
-                        const badge = document.getElementById("notification-badge");
-                        if (badge) {
-                            dropdown.removeChild(badge);
-                        }
-                        if (emptyMessage) {
-                            emptyMessage.style.display = 'block';
-                        }
-                    }
-                    localStorage.setItem('previousNotifications', JSON.stringify(currentNotifications));
-                    previousNotifications = currentNotifications;
-
-                    // Ejecutar el siguiente bloque de código después de 1 segundo
-                    setTimeout(function() {
-                        checkNotifications();
-                    }, 10000);
+        function renderNotifications(response) {
+            if (!response || response.user_id !== notificationUserId || response.empresa_id !== notificationEmpresaId
+                || !Array.isArray(response.notificaciones)
+                || !response.notificaciones.every(item => Array.isArray(item) && item.length >= 5
+                    && Number.isInteger(item[0]) && item[0] > 0
+                    && item.slice(1, 5).every(value => typeof value === 'string'))) {
+                throw new Error('Respuesta de notificaciones invalida o de otro usuario/empresa.');
+            }
+            const notificationsContainer = document.getElementById('noti-body');
+            const emptyMessage = document.getElementById('noti-empty');
+            const dropdown = document.getElementById('notification-dropdown');
+            const icon = dropdown && dropdown.querySelector('.notification-icon');
+            if (!notificationsContainer || !dropdown || !icon) {
+                throw new Error('No se encontro el contenedor de notificaciones.');
+            }
+            const currentDate = new Date();
+            const currentNotifications = response.notificaciones;
+            const newNotifications = currentNotifications.filter(notification =>
+                !previousNotifications.some(previous => previous[0] === notification[0]));
+            notificationsContainer.innerHTML = '';
+            if (emptyMessage) emptyMessage.style.display = 'none';
+            if (!currentNotifications.length) icon.classList.remove('pulse');
+            // Se valida si hay notificaciones
+            if(response.notificaciones.length > 0){
+                // Añadir efecto de pulso al icono
+                icon.classList.add('pulse');
+                // Se valida si el span de notificaciones no existe
+                let badge = document.getElementById("notification-badge");
+                if (!badge) {
+                    badge = document.createElement('span');
+                    badge.id = 'notification-badge';
+                    dropdown.appendChild(badge);
                 }
-            })
+                badge.textContent = response.notificaciones.length;
+                response.notificaciones.forEach(notification => {
+                    let notificationDate = new Date(notification[4]);
+                    let timeDifference = (currentDate - notificationDate) / 1000; // Diferencia en segundos
+
+                    let displayTime;
+                    if (timeDifference < 3600) { // Menos de 60 minutos
+                        let minutes = Math.floor(timeDifference / 60);
+                        displayTime = `${minutes} min`;
+                    } else if (timeDifference < 86400) { // Menos de 24 horas
+                        let hours = Math.floor(timeDifference / 3600);
+                        displayTime = `${hours} horas`;
+                    } else { // Más de 24 horas
+                        displayTime = notificationDate.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                    }
+
+                    const a_element = document.createElement('a');
+                    a_element.href = notification[2];
+                    // a_element.target = '_blank';
+                    a_element.style.padding = '0';
+
+                    const li = document.createElement('li');
+                    li.className = 'notification';
+
+                    const mediaDiv = document.createElement('div');
+                    mediaDiv.className = 'media';
+
+                    const mediaBodyDiv = document.createElement('div');
+                    mediaBodyDiv.className = 'media-body';
+
+                    const p1 = document.createElement('p');
+                    p1.innerHTML = `<strong>${notification[3]}</strong><span class="n-time text-muted" style="font-size: small;"><i class="icon feather icon-clock m-r-10"></i>${displayTime}</span></p>`;
+
+                    const p2 = document.createElement('p');
+                    p2.textContent = notification[1];
+
+                    mediaBodyDiv.appendChild(p1);
+                    mediaBodyDiv.appendChild(p2);
+                    mediaDiv.appendChild(mediaBodyDiv);
+
+                    a_element.appendChild(mediaDiv);
+                    li.appendChild(a_element);
+
+                    const hr = document.createElement('hr');
+
+                    notificationsContainer.appendChild(li);
+                    notificationsContainer.appendChild(hr);
+                });
+            } else {
+                // Remover el badge si no hay notificaciones
+                const badge = document.getElementById("notification-badge");
+                if (badge) {
+                    dropdown.removeChild(badge);
+                }
+                if (emptyMessage) {
+                    emptyMessage.style.display = 'block';
+                }
+            }
+            guardarEstadoNotificaciones(currentNotifications);
+            // Los avisos emergentes son opcionales; contador y lista ya estan actualizados.
+            try {
+                const plantNotification = currentNotifications.map(parsePlantNotification).filter(Boolean)[0];
+                if (plantNotification) showGuardiaPlantAlert(plantNotification);
+            } catch (error) {
+                console.warn('No se pudo mostrar el aviso de ingreso a planta.', error);
+            }
+            try {
+                if (newNotifications.length > 0) showSweetAlert(newNotifications);
+            } catch (error) {
+                console.warn('No se pudo mostrar el aviso emergente de notificaciones.', error);
+            }
+        }
+
+        async function checkNotifications() {
+            if (notificationRequestInFlight) return;
+            clearTimeout(notificationPollTimer);
+            notificationPollTimer = null;
+            if (!notificationUserId || !notificationEmpresaId) return;
+            notificationRequestInFlight = true;
+            try {
+                const response = await new Promise((resolve, reject) => {
+                    $.ajax({
+                        url: "{% url 'check_notifications' %}",
+                        type: 'GET',
+                        data: {_empresa_id: notificationEmpresaId},
+                        dataType: 'json',
+                        cache: false,
+                        timeout: notificationRequestTimeout,
+                        success: resolve,
+                        error: function(xhr, status) {
+                            reject(new Error('Consulta de notificaciones: ' + status + ' (HTTP ' + xhr.status + ').'));
+                        }
+                    });
+                });
+                renderNotifications(response);
+            } catch (error) {
+                console.error('No se pudieron actualizar las notificaciones.', error);
+            } finally {
+                notificationRequestInFlight = false;
+                notificationPollTimer = setTimeout(checkNotifications, notificationPollInterval);
+            }
         }
         function getUsersMessage(){
             return;
@@ -1293,8 +1332,13 @@
             );
         }
         function limpiarLogoutStorage() {
-            localStorage.removeItem('currentUserId');
-            localStorage.removeItem('previousNotifications');
+            try {
+                localStorage.removeItem(notificationStorageKey);
+                localStorage.removeItem('currentUserId');
+                localStorage.removeItem('previousNotifications');
+            } catch (error) {
+                console.warn('No se pudo limpiar el estado local de notificaciones.', error);
+            }
         }
         checkNotifications();
     </script>

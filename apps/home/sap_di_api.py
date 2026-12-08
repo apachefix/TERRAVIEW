@@ -127,6 +127,24 @@ def _rows(sql, params=None):
             conn.close()
 
 
+def consultar_catalogo_sernapesca(codigos):
+    """Lee los códigos exactos del catálogo de la sociedad SBH configurada."""
+    if not codigos:
+        return []
+    try:
+        sociedad = get_sap_company_db(2)
+        if not HANA_IDENTIFIER_RE.fullmatch(sociedad):
+            raise SapDiApiError('La sociedad SAP de SBH tiene un formato no válido.')
+        parametros = ', '.join('?' for _ in codigos)
+        return _rows(
+            f'SELECT "Code", "Name", "Canceled" FROM "{sociedad}"."@SPITM" '
+            f'WHERE "Code" IN ({parametros})',
+            codigos,
+        )
+    except (SapConfigError, dbapi.Error, OSError) as exc:
+        raise SapDiApiError('No se pudo consultar el catálogo Sernapesca.') from exc
+
+
 def consultar_transportistas_sap(company_db):
     """Obtiene desde OCRD los proveedores activos clasificados como transporte.
 
@@ -500,6 +518,7 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
             T1."ItemCode",
             T1."Dscription",
             T1."OpenQty",
+            T2."QryGroup10",
             T1."U_NXContenedor" AS "Contenedor",
             T1."U_HCO_Invoice" AS "Guia",
             T1."U_HCO_FVEN" AS "FechaProduccion",
@@ -513,6 +532,8 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
         FROM OPOR T0
         INNER JOIN POR1 T1
             ON T0."DocEntry" = T1."DocEntry"
+        LEFT JOIN OITM T2
+            ON T2."ItemCode" = T1."ItemCode"
         LEFT JOIN OOAT T3
             ON T1."AgrNo" = T3."AbsID"
         WHERE T0."DocStatus" = 'O'
@@ -550,6 +571,7 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
             'producto': row['Dscription'],
             'openqty': row['OpenQty'],
             'cantidad_disponible': row['OpenQty'],
+            'requiere_apertura_lote': _requiere_apertura_lote(row),
             'contenedor': row.get('Contenedor') or '',
             'bl': row.get('BL') or '',
             'bl_contenedor': row.get('Contenedor') or '',
@@ -613,6 +635,43 @@ def consultar_pedido_sap(pedido, codigo, proveedor_codigo=''):
     }
 
 
+def _requiere_apertura_lote(row):
+    """Propiedad 10 del artículo; un dato ausente no equivale a No."""
+    return {'Y': True, 'N': False}.get(str(row.get('QryGroup10') or '').strip().upper())
+
+
+def consultar_apertura_lote_resumen_sbh(docentry, itemcode, line_num=None, pedido=None):
+    """Lectura puntual del resumen; exige el esquema efectivo de SBH QA."""
+    docentry = str(docentry or '').strip()
+    itemcode = str(itemcode or '').strip()
+    if not docentry.isdigit() or not itemcode:
+        return None
+    qa = _configured_hana_schema('SAP_DRAFT_QA_COMPANY_DB')
+    if (_configured_hana_schema('SAP_HANA_COMPANY_DB') != qa
+            or get_sap_company_db(2) != qa):
+        raise SapDiApiError('El resumen requiere la configuración efectiva de SAP QA SBH.')
+    sql = '''
+        SELECT I."QryGroup10"
+        FROM OPOR P
+        INNER JOIN POR1 L ON L."DocEntry" = P."DocEntry"
+        INNER JOIN OITM I ON I."ItemCode" = L."ItemCode"
+        WHERE P."DocEntry" = ? AND L."ItemCode" = ?
+    '''
+    params = [int(docentry), itemcode]
+    if pedido not in (None, ''):
+        if not str(pedido).strip().isdigit():
+            return None
+        sql += ' AND P."DocNum" = ?'
+        params.append(int(pedido))
+    if line_num not in (None, ''):
+        if not str(line_num).strip().isdigit():
+            return None
+        sql += ' AND L."LineNum" = ?'
+        params.append(int(line_num))
+    rows = _rows(sql, params)
+    return _requiere_apertura_lote(rows[0]) if rows else None
+
+
 def _pedido_row_to_dict(row):
     contenedor = row.get('Contenedor') or row.get('U_NXContenedor') or ''
 
@@ -635,6 +694,7 @@ def _pedido_row_to_dict(row):
         'producto': row['Dscription'],
         'openqty': row['OpenQty'],
         'cantidad_disponible': row['OpenQty'],
+        'requiere_apertura_lote': _requiere_apertura_lote(row),
         'contenedor': contenedor,
         'bl': row.get('BL') or '',
         'bl_contenedor': contenedor,
@@ -670,6 +730,7 @@ def consultar_pedidos_por_producto_sap(codigo):
             T1."ItemCode",
             T1."Dscription",
             T1."OpenQty",
+            T2."QryGroup10",
             T1."U_NXContenedor" AS "Contenedor",
             T1."U_HCO_Invoice" AS "Guia",
             T1."U_HCO_FVEN" AS "FechaProduccion",
@@ -683,6 +744,8 @@ def consultar_pedidos_por_producto_sap(codigo):
         FROM OPOR T0
         INNER JOIN POR1 T1
             ON T0."DocEntry" = T1."DocEntry"
+        LEFT JOIN OITM T2
+            ON T2."ItemCode" = T1."ItemCode"
         LEFT JOIN OOAT T3
             ON T1."AgrNo" = T3."AbsID"
         WHERE T0."DocStatus" = 'O'
@@ -725,6 +788,7 @@ def consultar_detalle_pedido_sap(pedido):
             T1."ItemCode",
             T1."Dscription",
             T1."OpenQty",
+            T2."QryGroup10",
             T1."U_NXContenedor" AS "Contenedor",
             T1."U_HCO_Invoice" AS "Guia",
             T1."U_HCO_FVEN" AS "FechaProduccion",
@@ -738,6 +802,8 @@ def consultar_detalle_pedido_sap(pedido):
         FROM OPOR T0
         INNER JOIN POR1 T1
             ON T0."DocEntry" = T1."DocEntry"
+        LEFT JOIN OITM T2
+            ON T2."ItemCode" = T1."ItemCode"
         LEFT JOIN OOAT T3
             ON T1."AgrNo" = T3."AbsID"
         WHERE T0."DocStatus" = 'O'
@@ -971,9 +1037,10 @@ def consultar_saldo_linea_pedido_sap(docentry, itemcode, line_num=None):
         raise ValueError('Falta el ItemCode de la línea SAP.')
     sql = '''
         SELECT T0."DocEntry", T0."DocNum", T0."DocStatus", T1."LineNum", T1."ItemCode",
-               T1."OpenQty"
+               T1."OpenQty", T2."QryGroup10"
         FROM OPOR T0
         JOIN POR1 T1 ON T1."DocEntry" = T0."DocEntry"
+        LEFT JOIN OITM T2 ON T2."ItemCode" = T1."ItemCode"
         WHERE T0."DocEntry" = ? AND T1."ItemCode" = ?
     '''
     params = [docentry, itemcode]

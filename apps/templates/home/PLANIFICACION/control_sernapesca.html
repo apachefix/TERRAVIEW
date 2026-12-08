@@ -1,0 +1,23 @@
+{% extends 'layouts/base.html' %}
+{% block title %}Control Sernapesca{% endblock %}
+{% block content %}
+<main class="pcoded-main-container"><div class="pcoded-content">
+ <h1 class="h3">Control Sernapesca</h1>
+ <p>Configure si cada SKU de materias primas SBH requiere trazabilidad Sernapesca. Un SKU sin registro queda como «Trazabilidad sin configurar».</p>
+ <p>El encargado de Sernapesca mantiene esta condición. Un administrador debe asignarle el perfil Encargado Sernapesca y el permiso Control Sernapesca.</p>
+ {% if mensaje %}<div class="alert alert-success" role="status">{{ mensaje }}</div>{% endif %}
+ {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+ <form method="get" class="form-inline mb-3"><input type="hidden" name="_empresa_id" value="2"><label for="buscar-sku" class="mr-2">Buscar SKU</label><input id="buscar-sku" name="q" class="form-control mr-2" value="{{ busqueda }}"><button class="btn btn-outline-primary">Buscar</button></form>
+ <form method="post" class="card card-body mb-3">{% csrf_token %}
+  <h2 class="h5">Configurar SKU</h2>
+  <div class="form-row"><div class="form-group col-md-3"><label for="sku">SKU SAP</label><input id="sku" name="sku" maxlength="128" required class="form-control" value="{{ busqueda }}"></div>
+  <div class="form-group col-md-4"><label for="nombre">Nombre (si es nuevo)</label><input id="nombre" name="nombre" maxlength="128" class="form-control"></div>
+  <div class="form-group col-md-4"><label for="estado">Trazabilidad Sernapesca</label><select id="estado" name="estado" class="form-control" required><option value="">Seleccione</option><option value="SI">Requiere</option><option value="NO">No requiere</option><option value="SIN_CONFIGURAR">Sin configurar</option></select></div></div>
+  <button type="submit" class="btn btn-primary align-self-start">Guardar configuración</button>
+ </form>
+ <div class="table-responsive"><table class="table"><thead><tr><th>SKU</th><th>Nombre</th><th>Condición</th></tr></thead><tbody>
+ {% for item in items %}<tr><td>{{ item.IT_CCODIGO }}</td><td>{{ item.IT_CNOMBRE }}</td><td>{% if item.IT_BTRAZABILIDAD_SERNAPESCA is None %}Trazabilidad sin configurar{% elif item.IT_BTRAZABILIDAD_SERNAPESCA %}Requiere trazabilidad Sernapesca{% else %}No requiere trazabilidad Sernapesca{% endif %}</td></tr>
+ {% empty %}<tr><td colspan="3">No hay SKU configurados en esta búsqueda.</td></tr>{% endfor %}
+ </tbody></table></div>
+</div></main>
+{% endblock %}

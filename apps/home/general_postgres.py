@@ -2095,9 +2095,9 @@ def get_notificaciones(id_usuario, empresa_id):
             cursor.execute(query, [id_usuario, empresa_id])
             result = cursor.fetchall()
             return result
-    except Exception as e:
-        print(e)
-        return []
+    except Exception:
+        # CHECK_NOTIFICATIONS registra el error y responde con un estado HTTP de fallo.
+        raise
 
 
 def get_siguiente_etapa(id_secuencia, num_paso):

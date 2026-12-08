@@ -38,6 +38,16 @@
 
                     <div class="form-section-title">Datos generales</div>
 
+                    {% if es_ingreso_mercaderia_sbh %}
+                    <div class="form-group" id="muestreo_patio_grupo">
+                        <label class="required-label" for="muestreo_patio">¿Muestreo en patio de camiones?</label>
+                        <select class="form-control" id="muestreo_patio" name="muestreo_patio" required>
+                            <option value="">Seleccione</option>
+                            <option value="Si">Sí</option>
+                            <option value="No">No</option>
+                        </select>
+                    </div>
+                    {% endif %}
                     <div class="row">
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
@@ -235,6 +245,15 @@
                                     <small class="form-help-text">Seleccione o escriba Pedido SAP</small>
                             </div>
                         </div>
+
+                        {% if es_ingreso_mercaderia_sbh %}
+                        <div class="col-lg-4 col-md-6">
+                            <div class="form-group">
+                                <label for="requiere_apertura_lote">Requiere Apertura de Lote</label>
+                                <input type="text" class="form-control" id="requiere_apertura_lote" readonly>
+                            </div>
+                        </div>
+                        {% endif %}
 
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">

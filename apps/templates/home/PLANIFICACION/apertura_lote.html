@@ -1,0 +1,79 @@
+{% extends 'layouts/base.html' %}
+{% load static %}
+{% block title %}Apertura de lotes{% endblock %}
+{% block stylesheets %}
+<style>
+.apertura-lote .card-header { display:flex; gap:1rem; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.apertura-lote .table th { white-space:nowrap; }
+.apertura-lote .table input { min-width:145px; }
+.apertura-lote .apertura-acciones { position:sticky; bottom:0; padding:1rem; background:#fff; border-top:1px solid #ddd; z-index:2; display:flex; gap:1rem; flex-wrap:wrap; align-items:center; }
+.apertura-lote label { font-weight:600; }
+.apertura-lote dialog { border:0; border-radius:8px; padding:1.5rem; max-width:650px; box-shadow:0 12px 48px #0004; }
+.apertura-lote dialog::backdrop { background:#10263c80; }
+</style>
+{% endblock %}
+{% block content %}
+<main class="pcoded-main-container apertura-lote">
+ <div class="pcoded-content">
+  <header class="mb-4">
+   <p class="text-muted mb-1">SBH · Planificación #{{ citacion.PL_NID_id }} · Citación #{{ citacion.pk }}</p>
+   <h1 class="h3">Apertura de lotes</h1>
+  </header>
+  <form id="apertura-form" data-volver-url="{{ volver_url }}" data-unidad-fija-mt="{{ unidad_fija_mt|yesno:'true,false' }}" data-sui-comun="{{ sui_comun_aplica|yesno:'true,false' }}" data-sui-max-sap="{{ sui_comun_max_sap }}" novalidate>
+   {% csrf_token %}
+   <section class="card"><div class="card-body row">
+    <div class="col-md-4 mb-3"><label for="numero-guia">Número de guía proveedor <span class="text-danger">*</span></label>
+     <input id="numero-guia" maxlength="128" class="form-control" value="{{ detalle.numero_guia }}" required>
+     {% for documento in documentos %}<a href="{{ documento.url }}?_empresa_id=2" target="_blank" rel="noopener">{{ documento.nombre }}</a>{% endfor %}
+    </div>
+    {% if sui_comun_aplica %}
+    <div class="col-md-4 mb-3"><label for="sui-comun">SUI de la recepción <span class="text-danger">*</span></label>
+     <div class="input-group">
+      <input id="sui-comun" type="text" class="form-control" value="{{ detalle.sui_comun }}" {% if detalle.sui_confirmado %}readonly{% else %}required{% endif %}>
+      <div class="input-group-append"><button id="confirmar-sui" type="button" class="btn btn-primary" {% if detalle.sui_confirmado %}disabled{% endif %}>Confirmar SUI</button></div>
+     </div>
+     <span id="sui-estado" role="status" aria-live="polite" class="{% if detalle.sui_confirmado %}text-success{% else %}text-muted{% endif %}">{% if detalle.sui_confirmado %}SUI confirmado{% else %}SUI pendiente de confirmación{% endif %}</span>
+     <small class="text-muted">{% if sui_desde_ingreso %}Recuperado desde Ingreso de camión. {% endif %}Se aplica a todos los lotes de esta recepción. Máximo técnico SAP: {{ sui_comun_max_sap }} caracteres.</small>
+    </div>
+    {% endif %}
+    <div class="col-md-3 mb-3"><label for="codigo-sap">Código SAP</label><input id="codigo-sap" class="form-control" value="{{ item_code }}" readonly></div>
+    <div class="col-md-3 mb-3"><label>Cantidad original del pedido</label><p>{{ cantidad_original|default:'Sin información' }} {{ unidad_sap }}</p></div>
+    <div class="col-md-2 mb-3"><label>Unidad del pedido SAP</label><p id="unidad">{{ unidad_sap|default:'Sin información' }}</p></div>
+    <div class="col-md-3 mb-3">
+     {% if unidad_fija_mt %}
+     <label>Unidad de las cantidades por lote</label><p>MT (toneladas métricas)</p>
+     {% else %}
+     <label for="unidad-captura">Unidad de las cantidades por lote</label>
+     <select id="unidad-captura" class="form-control" required>
+      <option value="">Seleccione kg o MT</option>
+      <option value="KG" {% if detalle.unidad == 'KG' %}selected{% endif %}>kg</option>
+      <option value="MT" {% if detalle.unidad == 'MT' %}selected{% endif %}>MT (toneladas métricas)</option>
+     </select>
+     {% endif %}
+    </div>
+   </div></section>
+   {% if unidad_fija_mt and unidad_sin_confirmar %}<p class="alert alert-warning">Las cantidades históricas no tienen unidad confirmada. No se convertirán ni se guardarán hasta verificar su unidad de origen.</p>
+   {% elif unidad_sin_confirmar %}<p class="alert alert-warning">Las cantidades guardadas no tienen una unidad confirmada. Revise el documento de origen y seleccione la unidad en que se ingresaron antes de guardar.</p>{% endif %}
+   {% if not sui_comun_aplica %}<p class="small text-muted">Por cada lote, ingrese el N.º SUI o el N.º de reporte que corresponda al documento y el código de producto Sernapesca.</p>{% endif %}
+   <div id="grupos-lote"></div>
+   <noscript><p class="alert alert-danger">Active JavaScript para ingresar lotes.</p></noscript>
+   <button type="button" id="agregar-lote" class="btn btn-outline-primary mb-4"{% if unidad_fija_mt and unidad_sin_confirmar %} disabled{% endif %}>+ Agregar lote</button>
+   <div class="apertura-acciones">
+    <strong>Total general <span id="total-general">0</span> <span class="unidad-cantidad"></span></strong>
+    <button type="submit" class="btn btn-primary" id="guardar-apertura"{% if unidad_fija_mt and unidad_sin_confirmar %} disabled{% endif %}>Guardar apertura de lote</button>
+    <button type="button" class="btn btn-outline-secondary" id="terminar-volver">Terminar y volver</button>
+    <span id="estado-guardado" role="status" aria-live="polite"></span>
+   </div>
+  </form>
+  <dialog id="volver-dialogo" aria-labelledby="volver-titulo">
+   <h2 class="h5" id="volver-titulo">Hay cambios sin guardar</h2>
+   <p>Elige cómo volver a la revisión del camión.</p>
+   <button type="button" class="btn btn-primary" id="guardar-volver">Guardar y volver</button>
+   <button type="button" class="btn btn-outline-secondary" id="descartar-volver">Volver sin guardar</button>
+   <button type="button" class="btn btn-outline-secondary" id="cancelar-volver">Cancelar</button>
+  </dialog>
+ </div>
+</main>
+{{ detalle|json_script:'apertura-detalle' }}
+{% endblock %}
+{% block javascripts %}<script src="{% static 'assets/js/apertura-lote.js' %}?v=sui-confirmar-20261207"></script>{% endblock %}

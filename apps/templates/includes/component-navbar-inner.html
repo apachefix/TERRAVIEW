@@ -47,10 +47,23 @@
         </ul>
     </li>
 
-    {% if request.user|has_vista:'PLANIFICACIONES' or request.user|es_planificador or request.user|es_usuario_maesc or request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user.is_superuser == 1 %}
-    <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.tipo == 'DESPACHO' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' %}pcoded-trigger{% endif %}">
-        <a href="#" class="nav-link "><span class="pcoded-micon"><i class="fas fa-tasks"></i></span><span class="pcoded-mtext">{% if request.user|prioriza_planificacion_empresa:request.session.empresa_id %}Planificaciones{% elif request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id %}Ingreso de cami&oacute;n{% else %}Planificaciones{% endif %}</span></a>
+    {% if request.user|has_vista:'PLANIFICACIONES' or request.user|es_planificador or request.user|es_usuario_maesc or request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user|puede_muestreo_patio:request.session.empresa_id or request.user|puede_control_sernapesca:request.session.empresa_id or request.user.is_superuser == 1 %}
+    <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.tipo == 'DESPACHO' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' or request.resolver_match.url_name == 'muestreo_patio_bandeja' %}pcoded-trigger{% endif %}">
+        <a href="#" class="nav-link "><span class="pcoded-micon"><i class="fas fa-tasks"></i></span><span class="pcoded-mtext">{% if request.user|puede_muestreo_patio:request.session.empresa_id %}Ingreso de cami&oacute;n{% elif request.user|prioriza_planificacion_empresa:request.session.empresa_id %}Planificaciones{% elif request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user|puede_muestreo_patio:request.session.empresa_id %}Ingreso de cami&oacute;n{% else %}Planificaciones{% endif %}</span></a>
         <ul class="pcoded-submenu">
+            {% if request.user|puede_muestreo_patio:request.session.empresa_id %}
+                <li class="{% if request.resolver_match.url_name == 'camiones_patio_control' %}active{% endif %}"><a href="{% url 'camiones_patio_control' %}?_empresa_id=2">Control de cami&oacute;n</a></li>
+                <li class="{% if request.resolver_match.url_name == 'muestreo_patio_bandeja' %}active{% endif %}"><a href="{% url 'muestreo_patio_bandeja' %}?_empresa_id=2">Calidad</a></li>
+                {% if request.user|puede_control_sernapesca:request.session.empresa_id %}
+                <li class="{% if request.resolver_match.url_name == 'control_sernapesca' %}active{% endif %}"><a href="{% url 'control_sernapesca' %}?_empresa_id=2">Control Sernapesca</a></li>
+                {% endif %}
+            {% else %}
+            {% if request.user|puede_consultar_muestreo_patio:request.session.empresa_id %}
+                <li class="{% if request.resolver_match.url_name == 'muestreo_patio_bandeja' %}active{% endif %}"><a href="{% url 'muestreo_patio_bandeja' %}?_empresa_id=2">Calidad</a></li>
+            {% endif %}
+            {% if request.user|puede_control_sernapesca:request.session.empresa_id %}
+                <li class="{% if request.resolver_match.url_name == 'control_sernapesca' %}active{% endif %}"><a href="{% url 'control_sernapesca' %}?_empresa_id=2">Control Sernapesca</a></li>
+            {% endif %}
             {% if request.user|es_guardia or request.user|es_asistente_recepcion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user|es_asistente_cd or request.user|es_planificador or request.user|es_usuario_maesc or request.user.is_superuser == 1 %}
                 <li><a href="{% url 'camiones_patio_control' %}{% if request.session.empresa_id %}?_empresa_id={{ request.session.empresa_id }}{% endif %}">Control de cami&oacute;n</a></li>
             {% endif %}
@@ -67,7 +80,7 @@
                 <li><a href="{% url 'camiones_patio_registrar' %}?_empresa_id=2&amp;operacion=TRANSFERENCIA">Transferencia</a></li>
                 {% endif %}
             {% endif %}
-            {% if request.user|prioriza_planificacion_empresa:request.session.empresa_id or not request.user|es_ingreso_camion and not request.user|es_asistente_despacho_empresa:request.session.empresa_id and not request.user|es_asistente_bodega_empresa:request.session.empresa_id and not request.user|puede_consultar_control_traslado:request.session.empresa_id %}
+            {% if request.user|prioriza_planificacion_empresa:request.session.empresa_id or not request.user|es_ingreso_camion and not request.user|es_asistente_despacho_empresa:request.session.empresa_id and not request.user|es_asistente_bodega_empresa:request.session.empresa_id and not request.user|puede_consultar_control_traslado:request.session.empresa_id and not request.user|puede_muestreo_patio:request.session.empresa_id %}
                 <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' %}pcoded-trigger{% endif %}">
                     <a href="#" class="nav-link">Planificaciones</a>
                     <ul class="pcoded-submenu">
@@ -95,8 +108,9 @@
             {% if request.user.is_superuser == 1 %}
                 <li><a href="{% url 'camiones_patio_mapa' %}{% if request.session.empresa_id %}?_empresa_id={{ request.session.empresa_id }}{% endif %}">Mapa Camiones Patio</a></li>
             {% endif %}
-            {% if request.user|prioriza_planificacion_empresa:request.session.empresa_id or not request.user|es_ingreso_camion and not request.user|es_asistente_despacho_empresa:request.session.empresa_id and not request.user|es_asistente_bodega_empresa:request.session.empresa_id and not request.user|puede_consultar_control_traslado:request.session.empresa_id %}
+            {% if request.user|prioriza_planificacion_empresa:request.session.empresa_id or not request.user|es_ingreso_camion and not request.user|es_asistente_despacho_empresa:request.session.empresa_id and not request.user|es_asistente_bodega_empresa:request.session.empresa_id and not request.user|puede_consultar_control_traslado:request.session.empresa_id and not request.user|puede_muestreo_patio:request.session.empresa_id %}
                 <li><a href="{% url 'pla_filedlistall' %}">Planificaciones archivadas</a></li>
+            {% endif %}
             {% endif %}
         </ul>
     </li>

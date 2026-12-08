@@ -26,6 +26,10 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
         )
         self.camion = SimpleNamespace(
             id=172, CPA_CTIPO_RECEPCION="IMPORTACION",
+            CPA_CRUT_TRANSPORTISTA="76000000-0", CPA_CTRANSPORTISTA_DECLARADO="Transporte prueba",
+            CPA_CRUT_CONDUCTOR="12345678-5", CPA_CNOMBRE_CONDUCTOR="Conductor prueba",
+            CPA_CTELEFONO_CONDUCTOR="912345678", CPA_CCODIGO_PAIS_TELEFONO="+56",
+            CPA_CPATENTE="QA1234", CPA_CPATENTE_RAMPLA="", transporte_a_cargo="CLIENTE",
             CPA_CCDA="CDA patio", CPA_CDI="DI patio",
             CPA_CBL="BL patio", CPA_CNAVE_NAVIERA="Nave patio",
             CPA_CFECHAPRODUCCION="15052026",
@@ -62,6 +66,7 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
         stack.enter_context(patch.object(sap.timezone, "localdate", return_value=date(2026, 10, 22)))
         stack.enter_context(patch.object(sap.CAMION_PATIO.objects, "filter", return_value=MagicMock()))
         sap.CAMION_PATIO.objects.filter.return_value.order_by.return_value.first.return_value = self.camion
+        sap.CAMION_PATIO.objects.filter.return_value.select_related.return_value.order_by.return_value.first.return_value = self.camion
         return stack
 
     def preview(self):

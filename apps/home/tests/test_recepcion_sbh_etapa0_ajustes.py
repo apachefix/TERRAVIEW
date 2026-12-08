@@ -145,7 +145,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         base = {
             'fecha_llegada': '2026-10-04', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'secuencia_id': secuencia.id, 'almacen_destino': 'SBH',
             'estanque_destino': 'TK18', 'codigo': 'ITEM-26', 'insumo': 'Producto prueba',
             'pedido': '12345', 'sap_opor_id': '777', 'docentry': '777', 'line_num': '0',
@@ -205,7 +205,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         base = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
             'codigo': 'ITEM-26', 'insumo': 'Producto prueba', 'pedido': '12345',
             'sap_opor_id': '777', 'docentry': '777', 'line_num': '0',
@@ -278,7 +278,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         }
         base = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
         }
         citaciones = [
@@ -304,11 +304,11 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         ]
         lineas_sap = [
             {'DocStatus': 'O', 'DocEntry': 701, 'DocNum': 45001, 'LineNum': 0,
-             'ItemCode': 'ITEM-26', 'OpenQty': '10'},
+             'ItemCode': 'ITEM-26', 'OpenQty': '10', 'QryGroup10': 'Y'},
             {'DocStatus': 'O', 'DocEntry': 702, 'DocNum': 45002, 'LineNum': 3,
              'ItemCode': 'ITEM-26', 'OpenQty': '20'},
             {'DocStatus': 'O', 'DocEntry': 702, 'DocNum': 45002, 'LineNum': 4,
-             'ItemCode': 'ITEM-27', 'OpenQty': '30'},
+             'ItemCode': 'ITEM-27', 'OpenQty': '30', 'QryGroup10': 'N'},
         ]
         request = RequestFactory().post('/crear-planificacion-citacion/', {
             'flujo': 'INGRESO_MERCADERIA',
@@ -335,6 +335,8 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
             ],
         )
         self.assertEqual([citacion.PRO_NID_id for citacion in creadas], [self.proveedor.id, proveedor_2.id, proveedor_2.id])
+        self.assertEqual([citacion.detalle_operacional.CDO_BREQUIERE_APERTURA_LOTE for citacion in creadas],
+                         [True, None, False])
         for indice, citacion in enumerate(creadas, start=1):
             detalle = CITACION_DETALLE_OPERACIONAL.objects.get(CI_NID=citacion)
             self.assertEqual(detalle.CDO_CBL, f'BL-{indice}')
@@ -348,7 +350,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         base = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'secuencia_id': secuencia.id, 'codigo': 'ITEM-26',
             'insumo': 'Producto prueba', 'proveedor': f'maestro:{self.proveedor.id}',
             'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
@@ -385,7 +387,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         item = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'secuencia_id': secuencia.id, 'codigo': 'ITEM-26',
             'insumo': 'Producto prueba', 'pedido': '45001',
             'sap_opor_id': '701', 'line_num': 0,
@@ -427,7 +429,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         base = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'NACIONAL', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'codigo': 'ITEM-26', 'insumo': 'Producto prueba',
             'proveedor': f'maestro:{self.proveedor.id}',
             'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
@@ -575,7 +577,7 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         )
         item = {
             'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA',
+            'tipo_origen_recepcion': 'IMPORTACION', 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': 'No',
             'secuencia_id': secuencia.id, 'almacen_destino': 'PATIO SBH',
             'estanque_destino': 'PATIO_LF', 'codigo': 'ITEM-26',
             'insumo': 'Producto prueba', 'pedido': '12345',

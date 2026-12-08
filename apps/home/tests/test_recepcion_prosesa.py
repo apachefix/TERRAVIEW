@@ -1298,6 +1298,7 @@ class RecepcionProsesaTestCase(TestCase):
 
     def _item_creacion_piso_1(self, **extra):
         item = {
+            'muestreo_patio': 'No',
             'fecha_llegada': '2026-09-17',
             'tipo_operacion': 'RECEPCION',
             'flujo': 'INGRESO_MERCADERIA',
@@ -1929,6 +1930,9 @@ class RecepcionProsesaTestCase(TestCase):
             'empresa_transporte_retiro_prosesa': self.transportista.SN_CRAZONSOCIAL,
             'empresa_transporte_retiro_prosesa_id': str(self.transportista.id),
             '_prosesa_origen_id': 999999,
+            'muestreo_patio': 'Si',
+            '_muestreo_patio': True,
+            '_secuencia_codigo': 'RECEPCION_PROSESA_PISO_1',
             'codigo_sap': 'FAKE',
             'codigo': 'FAKE',
             'insumo': 'FAKE',
@@ -1945,6 +1949,7 @@ class RecepcionProsesaTestCase(TestCase):
         payload = json.loads(response.content)
         self.assertTrue(payload['success'], payload.get('message'))
         retiro = CITACION.objects.get(pk=payload['citaciones'][0])
+        self.assertIsNone(retiro.CI_BMUESTREO_PATIO)
         detalle = retiro.detalle_operacional
         self.assertEqual(detalle.CDO_CCODIGO_SAP, 'ITEM-1')
         self.assertEqual(detalle.CDO_CPEDIDO_SAP, '4500001')

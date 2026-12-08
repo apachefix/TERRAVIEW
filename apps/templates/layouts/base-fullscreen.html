@@ -51,7 +51,7 @@
 
 	<!-- Specific Page JS goes HERE  -->
 	{% block javascripts %}{% endblock javascripts %}
-	<script src="//cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+	<script src="{% if local_qa_assets %}/static/assets/sweetalert2/dist/sweetalert2.all.min.js{% else %}//cdn.jsdelivr.net/npm/sweetalert2@11{% endif %}"></script>
 	{% if messages%}
         {% for m in messages %}
             {% if m.tags == "error" %}

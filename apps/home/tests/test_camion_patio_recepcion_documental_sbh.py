@@ -24,6 +24,7 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
             'transporte_a_cargo': 'TERRAMAR',
             'transportista': 'Transporte prueba',
             'transportista_id': '777',
+            'rut_transportista': '76000000-0',
             'conductor': 'Conductor prueba',
             'conductor_id': '55',
             'patente': 'ABCD12',
@@ -48,6 +49,8 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
 
     def _ejecutar(self, datos, *, con_documento=True, fallar_adjunto=False, documentos=None):
         datos = dict(datos)
+        if datos.get('transporte_a_cargo') == 'CLIENTE':
+            datos.pop('transportista_id', None)
         if con_documento:
             datos['archivos_documentos'] = documentos or SimpleUploadedFile(
                 'ingreso.pdf', b'%PDF-1.4\nprueba', content_type='application/pdf',
@@ -67,7 +70,7 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
             adjunto=adjunto_mock, trazabilidad=trazabilidad_mock,
             log=log_mock, notificacion=notificacion_mock,
         )
-        transportista_sbh = MagicMock(SN_CRAZONSOCIAL='Transporte prueba')
+        transportista_sbh = MagicMock(SN_CRAZONSOCIAL='Transporte prueba', SN_CRUT='76000000-0')
         maestro_transportistas = MagicMock()
         maestro_transportistas.filter.return_value.first.return_value = transportista_sbh
         conductor_maestro = SimpleNamespace(
@@ -82,6 +85,7 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
             patch.object(views, 'Verificar_empresa', return_value=2),
             patch.object(views.EMPRESA.objects, 'filter', return_value=MagicMock(first=MagicMock(return_value=empresa))),
             patch.object(views, '_validar_carga_planificada_patio', return_value=(None, None)),
+            patch.object(views, 'exigir_modalidad_transporte', side_effect=lambda **datos: SimpleNamespace(modalidad=datos['modalidad'])),
             patch.object(views, '_camion_prosesa_piso_1_ocupado_por_patente', return_value=None),
             patch.object(views, 'queryset_transportistas_validos_ingreso_camion', return_value=maestro_transportistas),
             patch.object(views.CONDUCTOR.objects, 'filter', return_value=maestro_conductores),
@@ -359,9 +363,8 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(create_mock.call_args.kwargs['CPA_CFECHAPRODUCCION'], '')
 
-    def test_importacion_rechaza_sui_y_vencimiento_vacios(self):
+    def test_importacion_rechaza_vencimiento_vacio(self):
         for campo, mensaje in (
-            ('sui', 'Debe ingresar SUI.'),
             ('fecha_vencimiento_producto', 'Debe ingresar fecha de vencimiento.'),
         ):
             with self.subTest(campo=campo):
@@ -452,14 +455,15 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
         self.assertNotIn('patio_fecha_produccion_requerida', contenido)
         self.assertIn("fechaProduccion.prop('required', false)", contenido)
         self.assertIn("fechaVencimiento.prop('required', esRecepcionSbh && tieneTipo)", contenido)
-        self.assertIn("const requiereSui = esRecepcionSbh && esImportacion", contenido)
-        self.assertIn("$('#bloque_sui_patio').toggleClass('d-none', !requiereSui)", contenido)
-        self.assertIn("sui.prop('disabled', !requiereSui).prop('required', requiereSui)", contenido)
+        self.assertIn("const mostrarSui = esRecepcionSbh && esImportacion", contenido)
+        self.assertIn("$('#bloque_sui_patio').toggleClass('d-none', !mostrarSui)", contenido)
+        self.assertIn("sui.prop('disabled', !mostrarSui).prop('required', false)", contenido)
         self.assertIn("sui[0].setCustomValidity('')", contenido)
         self.assertIn("selectorTipo.prop('disabled', !esRecepcionSbh).prop('required', esRecepcionSbh)", contenido)
         self.assertIn("camposExtranjeros.add(bl).add(contenedor).val('')", contenido)
         self.assertNotIn("const camposExtranjeros = $('#patio_cda, #patio_di, #patio_nave_naviera, #patio_sui')", contenido)
-        self.assertIn("this.setCustomValidity('Debe ingresar SUI.')", contenido)
+        self.assertNotIn('patio_sui_requerido', contenido)
+        self.assertNotIn("this.setCustomValidity('Debe ingresar SUI.')", contenido)
         self.assertIn("this.setCustomValidity('Debe ingresar fecha de vencimiento.')", contenido)
         self.assertIn("$('#archivos_documentos').prop('required', requiereDocumentos)", contenido)
         self.assertIn('!archivosDocumentosAcumulados.files.length', contenido)
@@ -484,6 +488,7 @@ class RegistroDocumentalRecepcionSbhRollbackTests(TestCase):
                 'ingreso.pdf', b'%PDF-1.4\nprueba', content_type='application/pdf',
             ),
         })
+        datos.pop('transportista_id')
         request = RequestFactory().post('/camiones-patio/registrar/', datos)
         request.user = usuario
         with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
@@ -512,7 +517,8 @@ class SerializacionDocumentalRecepcionSbhTests(SimpleTestCase):
             transporte_a_cargo='TERRAMAR', get_transporte_a_cargo_display=lambda: 'Terramar',
             CPA_CNOMBRE_CONDUCTOR='Conductor', CPA_CRUT_CONDUCTOR='11111111-1',
             CPA_CCODIGO_PAIS_TELEFONO='+56', CPA_CTELEFONO_CONDUCTOR='912345678',
-            CPA_CTRANSPORTISTA_DECLARADO='Transporte', CPA_CPROVEEDOR_DECLARADO='Proveedor',
+            CPA_CTRANSPORTISTA_DECLARADO='Transporte', CPA_CRUT_TRANSPORTISTA='76000000-0',
+            CPA_CPROVEEDOR_DECLARADO='Proveedor',
             CPA_CINSUMO_DECLARADO_GUIA='Aceite', CPA_CTIPO_RECEPCION='EXTRANJERO',
             CPA_CCDA='CDA001', CPA_CDI='DI001', CPA_CNAVE_NAVIERA='MSC',
             CPA_CFECHAPRODUCCION='01082026', CPA_CFECHAVENCIMIENTOPRODUCTO='01082027',

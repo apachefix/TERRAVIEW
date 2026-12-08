@@ -917,6 +917,7 @@ class CITACION(models.Model):
     CI_NID_REF = models.IntegerField(("Id citacion original"), null=True, blank=True)
     CI_CTIPO_FLETE = models.CharField(("Tipo flete"), max_length=128, null=True, blank=True)
     CI_BCONFORME = models.BooleanField(("Entrega conforme"), default=False)
+    CI_BMUESTREO_PATIO = models.BooleanField('Muestreo en patio de camiones', null=True, blank=True, default=None)
     
     class Meta:
         db_table = 'CITACION'
@@ -1051,6 +1052,7 @@ class CITACION_DETALLE_OPERACIONAL(models.Model):
     CDO_CORIGEN = models.CharField('Origen', max_length=64, null=True, blank=True)
     CDO_CINF_24HRS = models.CharField('Inf 24 hrs', max_length=16, null=True, blank=True)
     CDO_CCODIGO_SAP = models.CharField('Codigo SAP', max_length=128, null=True, blank=True)
+    CDO_BREQUIERE_APERTURA_LOTE = models.BooleanField('Requiere apertura de lote en Planificación', null=True, blank=True, default=None)
     CDO_CINSUMO = models.CharField('Insumo producto', max_length=256, null=True, blank=True)
     CDO_CPEDIDO_SAP = models.CharField('Pedido SAP', max_length=128, null=True, blank=True)
     CDO_CSAP_OPOR_ID = models.CharField('SAP OPOR id', max_length=128, null=True, blank=True)
@@ -1536,6 +1538,8 @@ class ITEM(models.Model):
     EP_NID = models.ForeignKey(EMPRESA, verbose_name='Id emrpesa', on_delete=models.PROTECT)
     IT_CCODIGO = models.CharField(("Codigo"), max_length=128, null=False)
     IT_CNOMBRE = models.CharField(("Nombre"), max_length=128, null=False)
+    IT_BTRAZABILIDAD_SERNAPESCA = models.BooleanField(
+        'Requiere trazabilidad Sernapesca', null=True, blank=True, default=None)
 
     class Meta:
         db_table = 'ITEM'
@@ -2789,6 +2793,7 @@ class CAMION_PATIO(models.Model):
     CPA_CTELEFONO_CONDUCTOR = models.CharField('Telefono conductor', max_length=64, null=True, blank=True)
     CPA_CCODIGO_PAIS_TELEFONO = models.CharField('Codigo pais telefono conductor', max_length=5, null=True, blank=True)
     CPA_CTRANSPORTISTA_DECLARADO = models.CharField('Transportista declarado', max_length=256, null=True, blank=True)
+    CPA_CRUT_TRANSPORTISTA = models.CharField('RUT transportista del viaje', max_length=32, null=True, blank=True)
     CPA_CPROVEEDOR_DECLARADO = models.CharField('Proveedor declarado', max_length=256, null=True, blank=True)
     CPA_CPRODUCTO_DECLARADO = models.CharField('Producto declarado', max_length=256, null=True, blank=True)
     CPA_CINSUMO_DECLARADO_GUIA = models.CharField('Insumo declarado en guia', max_length=256, null=True, blank=True)
@@ -2824,6 +2829,45 @@ class CAMION_PATIO(models.Model):
 
     def __str__(self):
         return f'{self.CPA_CPATENTE} - {self.CPA_CESTADO}'
+
+
+class MUESTREO_PATIO(models.Model):
+    """Toma física previa al ingreso; independiente del resultado analítico en planta."""
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT)
+    CI_NID = models.ForeignKey(CITACION, on_delete=models.PROTECT, related_name='muestreos_patio')
+    CPA_NID = models.ForeignKey(CAMION_PATIO, on_delete=models.PROTECT, related_name='muestreos')
+    patente = models.CharField(max_length=32)
+    inicio = models.DateTimeField(null=True, blank=True)
+    termino = models.DateTimeField(null=True, blank=True)
+    usuario_inicio = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    usuario_termino = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    comentario = models.TextField(blank=True, default='')
+    resultado = models.CharField(max_length=24, blank=True, default='')
+    fecha_resultado = models.DateTimeField(null=True, blank=True)
+    usuario_resultado = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    observacion_resultado = models.TextField(blank=True, default='')
+    aviso_calidad = models.DateTimeField(null=True, blank=True)
+    aviso_cd = models.DateTimeField(null=True, blank=True)
+    reconocido_planta = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'MUESTREO_PATIO'
+        constraints = [
+            models.UniqueConstraint(fields=['CI_NID', 'CPA_NID', 'patente'], name='muestra_patio_vinculo_unico'),
+            models.CheckConstraint(check=models.Q(termino__isnull=True) | models.Q(inicio__isnull=False), name='muestra_patio_fin_con_inicio'),
+        ]
+
+
+class INGRESO_SAP_SBH(models.Model):
+    CI_NID = models.OneToOneField(CITACION, on_delete=models.PROTECT)
+    clave = models.UUIDField(unique=True)
+    estado = models.CharField(max_length=24, default='NUEVO')
+    payload = models.JSONField(default=dict)
+    preparacion = models.JSONField(default=dict)
+    respuesta = models.JSONField(default=dict)
+    docentry = models.PositiveIntegerField(null=True, blank=True)
+    error = models.TextField(blank=True, default='')
+    actualizado = models.DateTimeField(auto_now=True)
 
 
 class CAMION_PATIO_TRANSFERENCIA_SBH(models.Model):

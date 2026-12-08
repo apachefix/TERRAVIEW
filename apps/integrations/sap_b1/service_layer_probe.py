@@ -191,8 +191,10 @@ class SapServiceLayerClient:
         response.raise_for_status()
         return data
 
-    def post_json(self, path: str, payload: Dict[str, Any], diagnostic_context: str = "POST autenticado") -> Dict[str, Any]:
+    def post_json(self, path: str, payload: Dict[str, Any], diagnostic_context: str = "POST autenticado", *, allow_no_content: bool = False) -> Dict[str, Any]:
         response = self._request("POST", path, json=payload, diagnostic_context=diagnostic_context)
+        if allow_no_content and response.status_code == 204 and not response.content:
+            return {"status_code": 204, "data": {}}
         data = self._json_or_error(response, diagnostic_context)
         response.raise_for_status()
         return {
