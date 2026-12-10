@@ -54,5 +54,15 @@ loginSL.json
 
 # django settings sensibles
 core/settings.py
-apps/core/settings.pyapps/tickets/*.pdf
-/apps/tickets/*.pdf
+apps/core/settings.py
+
+# Evidencia operacional y archivos generados: nunca forman parte de una entrega.
+/.env.*
+!/.env.example
+/apps/tickets/
+/tickets/
+/logs/
+/tmp/
+/reportes/
+/se-metadata.json
+*.pdf

@@ -89,6 +89,7 @@ class ResultadoSeleccion:
     descartes: tuple[TicketDescarte, ...]
     ultimo_disponible: TicketCandidato | None
     diagnostico: dict | None = None
+    candidatos_validos: tuple[TicketCandidato, ...] = ()
 
 
 def normalizar_patente(valor):
@@ -403,6 +404,7 @@ def motivo_invalidez(
     candidato, tipo, ahora, referencia_entrada=None, timestamp_entrada=None,
     patente=None, folio_entrada=None, ventana=VENTANA_OPERACIONAL, *,
     permitir_historicos=False,
+    qa_sbh_sin_ventana=False,
 ):
     """Reglas únicas para descubrir, confirmar y finalizar ENT/SAL."""
     tipo = str(tipo or '').strip().upper()
@@ -418,6 +420,10 @@ def motivo_invalidez(
         return 'FECHA_INVALIDA'
     if fecha > actual:
         return 'FECHA_FUTURA'
+    if qa_sbh_sin_ventana:
+        # El backend habilita esta política solo para SBH QA. La identidad,
+        # el tipo, la lectura del PDF y su uso en otra citación se conservan.
+        return ''
     if tipo == 'SAL':
         entrada = instante_ticket(timestamp_entrada)
         if entrada is None:
@@ -481,11 +487,14 @@ def seleccionar_candidato(
     ahora=None,
     patente=None,
     folio_entrada=None,
+    qa_sbh_sin_ventana=False,
+    listar_validos=False,
 ):
     """Aplica las reglas comunes ENT/SAL sin depender del flujo operacional."""
 
     tipo = str(tipo or '').strip().upper()
     descartes = []
+    validos = []
 
     candidatos = sorted(candidatos, key=_orden_candidato, reverse=True)
     ultimo = candidatos[0] if candidatos else None
@@ -495,6 +504,7 @@ def seleccionar_candidato(
         motivo = motivo_invalidez(
             candidato, tipo, ahora, referencia_entrada, timestamp_entrada,
             patente, folio_entrada, ventana, permitir_historicos=permitir_historicos,
+            qa_sbh_sin_ventana=qa_sbh_sin_ventana,
         )
 
         citacion_asociada = None
@@ -523,6 +533,9 @@ def seleccionar_candidato(
             )
             continue
 
+        if listar_validos:
+            validos.append(candidato)
+            continue
         return ResultadoSeleccion(
             candidato,
             tuple(descartes),
@@ -530,9 +543,10 @@ def seleccionar_candidato(
         )
 
     return ResultadoSeleccion(
-        None,
+        validos[0] if validos else None,
         tuple(descartes),
         ultimo,
+        candidatos_validos=tuple(validos),
     )
 
 

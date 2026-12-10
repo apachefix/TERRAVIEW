@@ -23,6 +23,7 @@ from django.conf.urls.static import static
 
 
 urlpatterns = [
+    path('api/recepcion-terramar/insumos/', login_required(views.catalogo_recepcion_terramar), name='catalogo_recepcion_terramar'),
     path('pla-citacion/<int:pk>/ingreso-sbh/<str:accion>/', login_required(ingreso_sap_sbh_views.accion), name='ingreso_sbh_accion'),
     path('operacion-planta/<int:pk>/ingreso-sbh-cierre/<str:accion>/', login_required(ingreso_sap_sbh_views.preparar_cierre), name='ingreso_sbh_preparar_cierre'),
     path('control-sernapesca/', login_required(control_sernapesca_views.control), name='control_sernapesca'),
@@ -109,6 +110,7 @@ urlpatterns = [
     path('pla-citacion-avanzar-asistente/<int:pk>/', login_required(views.AVANZAR_INGRESO_CAMION_ASISTENTE), name='pla_citacion_avanzar_asistente'),
     path('pla-citacion-revision-asistente/<int:pk>/', login_required(views.PLANIFICACION_CITACION_REVISION_ASISTENTE), name='pla_citacion_revision_asistente'),
     path('planificacion/<int:plan_id>/citacion/<int:pk>/apertura-lote/', login_required(apertura_lote_views.ventana), name='sbh_apertura_lote'),
+    path('planificacion/<int:plan_id>/citacion/<int:pk>/new-jersey/apertura-lote/', login_required(apertura_lote_views.ventana_new_jersey), name='new_jersey_apertura_lote'),
     path('pla-citacion-editar-ingreso-asistente/<int:pk>/', login_required(views.PLANIFICACION_CITACION_EDITAR_INGRESO_ASISTENTE), name='pla_citacion_editar_ingreso_asistente'),
     path('pla-citacion-guardar-ruta-asistente/<int:pk>/', login_required(views.GUARDAR_RUTA_CAMION_ASISTENTE), name='pla_citacion_guardar_ruta_asistente'),
     path('pla-citacion-guardar-documento-despacho-sbh/<int:pk>/', login_required(views.GUARDAR_DATOS_DOCUMENTO_DESPACHO_SBH), name='pla_citacion_guardar_documento_despacho_sbh'),

@@ -9011,14 +9011,16 @@
         });
     }
 
-    function buscarTicketPesaje(boton, textoOriginal) {
+    function buscarTicketPesaje(boton, textoOriginal, archivoSeleccionado) {
         const paso = boton.data('paso');
         const tipoTicket = String(boton.data('tipo-ticket') || '');
         const ticketBox = obtenerTicketBoxOperacion(paso);
+        const datos = datosSolicitudTicket(paso);
+        if (archivoSeleccionado) datos.archivo = archivoSeleccionado;
         $.ajax({
             url: "{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}",
             type: 'GET',
-            data: datosSolicitudTicket(paso),
+            data: datos,
             beforeSend: function () {
                 boton.prop('disabled', true).html('<i class="op-glass-icon fas fa-spinner fa-spin"></i> Buscando nuevamente...');
             },
@@ -9026,6 +9028,26 @@
                 boton.prop('disabled', false).html(textoOriginal);
                 if (response.guardado) {
                     aplicarTicketConfirmado(boton, ticketBox, tipoTicket, textoOriginal, response);
+                    return;
+                }
+                if (!archivoSeleccionado && (response.candidatos || []).length > 1) {
+                    const opciones = {};
+                    response.candidatos.forEach(function (candidato) {
+                        opciones[candidato.archivo] = candidato.fecha_hora + ' · Folio ' +
+                            candidato.folio + ' · ' + candidato.archivo;
+                    });
+                    Swal.fire({
+                        title: 'Seleccionar ticket ' + tipoTicket,
+                        input: 'select',
+                        inputOptions: opciones,
+                        inputValue: response.nombre_archivo_pdf,
+                        confirmButtonText: 'Revisar ticket',
+                        showCancelButton: true,
+                        cancelButtonText: 'Cancelar',
+                        width: 760
+                    }).then(function (seleccion) {
+                        if (seleccion.isConfirmed) buscarTicketPesaje(boton, textoOriginal, seleccion.value);
+                    });
                     return;
                 }
                 confirmarCandidatoTicket(boton, ticketBox, paso, tipoTicket, textoOriginal, response);

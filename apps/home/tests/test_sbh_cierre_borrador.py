@@ -22,6 +22,10 @@ class CierreBorradorTests(TransactionTestCase):
     derivar = fixtures.IngresoSbhTests.derivar
     def setUp(self):
         fixtures.IngresoSbhTests.setUp(self)
+        patch.object(s, '_articulo_requiere_lote_ingreso', return_value=False).start()
+        # Estas pruebas generales conservan la variante de muestreo en planta.
+        self.citacion.CI_BMUESTREO_PATIO = False
+        self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
         self.truck.CPA_CSUI = '123456'
         self.truck.save(update_fields=['CPA_CSUI'])
         with patch.object(s.apertura, 'puede_editar', return_value=True), patch.object(s.apertura, 'requisito', return_value=True):
@@ -356,7 +360,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()
 
-    def test_planificacion_no_convierte_el_mismo_borrador_sin_lotes(self):
+    def test_muestreo_planta_sin_apertura_conserva_cierre_sin_lotes(self):
         payload = copy.deepcopy(self.payload)
         payload['DocumentLines'][0]['Quantity'] = 18
         self.client_sap.get_json.side_effect = self._respuesta_sap_cierre
@@ -392,6 +396,8 @@ class CierreBorradorTests(TransactionTestCase):
         return dict(DocEntry=123, **self.client_sap.patch_json.call_args.args[1])
 
     def test_planificacion_si_exige_preparacion_y_envia_lotes_ajustados(self):
+        self.citacion.CI_BMUESTREO_PATIO = True
+        self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
         self.citacion.CI_CNUMERODOCUMENTO = '123'
         self.citacion.save(update_fields=['CI_CNUMERODOCUMENTO'])
         detalle = dict(numero_guia='123', unidad='MT', grupos=[dict(id=str(uuid.uuid4()), filas=[
@@ -426,6 +432,8 @@ class CierreBorradorTests(TransactionTestCase):
         self.assertTrue(resultado['success'], resultado)
         lotes = self.client_sap.patch_json.call_args.args[1]['DocumentLines'][0]['BatchNumbers']
         self.assertEqual([(l['Quantity'], l['U_ItemSerna']) for l in lotes], [(10, '44970'), (8, '44891')])
+        self.assertEqual(len(lotes), 2)
+        self.assertNotIn('lote_automatico_cierre', INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion).preparacion)
         self.client_sap.post_json.assert_called_once()
 
     def test_detalle_cambiado_invalida_preparacion_antes_de_sap(self):
@@ -523,6 +531,8 @@ class CierreBorradorTests(TransactionTestCase):
 
     def _probar_modal(self, patio):
         from apps.home.services import muestreo_patio as mp
+        self.citacion.CI_BMUESTREO_PATIO = True
+        self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
         mp.accionar(self.citacion.pk,self.truck.pk,self.calidad,'iniciar')
         mp.accionar(self.citacion.pk,self.truck.pk,self.calidad,'finalizar','Tomada')
         mp.accionar(self.citacion.pk,self.truck.pk,self.calidad,'aprobar','Apta')

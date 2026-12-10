@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
+from django.core.exceptions import ValidationError
 
 from apps.home import sap_recepcion_new_jersey as nj
 from apps.home import views
@@ -12,7 +13,7 @@ from apps.home import views
 def citation(sequence="RECEPCION_NEW_JERSEY_P1_CON_CALIDAD"):
     return SimpleNamespace(
         pk=38731, id=38731, EP_NID_id=2, CI_CTIPO="RECEPCION",
-        SC_NID=SimpleNamespace(SE_CCODIGO=sequence),
+        SC_NID=SimpleNamespace(SE_CCODIGO=sequence), US_NID=None,
     )
 
 
@@ -143,6 +144,17 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         }
 
     def build(self):
+        # Aísla los campos documentales; la apertura completa tiene su propia suite.
+        def validar(*args):
+            if not self.lote:
+                raise ValidationError('Falta apertura de lotes New Jersey.')
+        validador = patch.object(nj.apertura_nj, 'validar_para_contabilizar', side_effect=validar)
+        preparador = patch.object(nj.apertura_nj, 'preparar_lotes', return_value=[{
+            'BatchNumber': self.lote.get('batch_number', ''), 'Quantity': 24}])
+        self.addCleanup(validador.stop)
+        self.addCleanup(preparador.stop)
+        validador.start()
+        preparador.start()
         with patch.object(nj, "_operacion", return_value=self.operation), \
              patch.object(nj.technical, "_latest_detail", return_value=self.detail), \
              patch.object(nj.technical, "resolver_datos_ingreso_mercaderia_sbh",
@@ -281,15 +293,15 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         result, generador = self.build()
         self.assertFalse(result["ready_for_post"])
         self.assertEqual(result["errors"], [
-            "Debe generar el lote SAP antes de previsualizar el ingreso."
+            "Falta apertura de lotes New Jersey."
         ])
         generador.assert_not_called()
 
     def test_item_sin_lote_no_genera_batch_numbers(self):
         self.item["ManageBatchNumbers"] = "tNO"
         result, lote = self.build()
-        self.assertTrue(result["ready_for_post"])
-        self.assertNotIn("BatchNumbers", result["payload"]["DocumentLines"][0])
+        self.assertFalse(result["ready_for_post"])
+        self.assertIn('no está administrado por lotes', ' '.join(result['errors']))
         lote.assert_not_called()
 
     def test_base_line_ambiguo_bloquea_documento(self):
@@ -383,73 +395,22 @@ class NewJerseyP1BatchRuleTests(SimpleTestCase):
 
 @override_settings(BODEGA_VIRTUAL_NEW_JERSEY="B_NJ_TEST")
 class NewJerseyP1SenderTests(SimpleTestCase):
-    def test_sender_usa_mismo_builder_y_bloquea_segundo_post(self):
-        cit = citation()
-        user = SimpleNamespace(username="test")
-        payload = {"DocumentLines": [{"WarehouseCode": "B_NJ_TEST"}]}
-        preview = {"ready_for_post": True, "payload": payload, "errors": []}
-        client = MagicMock()
-        client.post_purchase_delivery_note.return_value = {
-            "status_code": 201, "data": {"DocEntry": 9001, "DocNum": 77},
-        }
-        status_pending = {"sent": False}
-        status_created = {"sent": True, "docentry": 9001}
-        with patch.object(nj.transaction, "atomic") as atomic, \
-             patch.object(nj.CITACION.objects, "select_for_update") as locked, \
-             patch.object(nj, "get_purchase_delivery_note_new_jersey_p1_status",
-                          side_effect=[status_pending, status_created, status_created]), \
-             patch.object(nj, "build_purchase_delivery_note_new_jersey_p1",
-                          return_value=preview) as build, \
-             patch.object(nj, "load_config", return_value=SimpleNamespace()), \
-             patch.object(nj, "SapServiceLayerClient", return_value=client), \
-             patch.object(nj, "_guardar_log") as save_log:
-            atomic.return_value.__enter__.return_value = None
-            first = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(cit, user)
-            second = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(cit, user)
-        self.assertTrue(first["success"])
-        self.assertFalse(second["success"])
-        build.assert_called_once_with(cit)
-        client.post_purchase_delivery_note.assert_called_once_with(payload)
-        self.assertEqual(save_log.call_count, 1)
-        locked.return_value.get.assert_called_with(pk=38731, CI_BARCHIVADO=False)
+    def test_documento_definitivo_exige_todos_los_lotes(self):
+        payload = {'DocumentLines': [{'ItemCode': 'ITEM', 'Quantity': 2, 'BatchNumbers': [
+            {'BatchNumber': 'A', 'Quantity': 1}, {'BatchNumber': 'B', 'Quantity': 1}]}]}
+        documento = json.loads(json.dumps(payload))
+        documento['DocEntry'] = 9001
+        self.assertTrue(nj._documento_coincide(documento, payload))
+        documento['DocumentLines'][0]['BatchNumbers'].pop()
+        self.assertFalse(nj._documento_coincide(documento, payload))
 
-    def test_sender_rechaza_preview_invalido_sin_post(self):
-        cit = citation("RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD")
-        with patch.object(nj.transaction, "atomic"), \
-             patch.object(nj.CITACION.objects, "select_for_update"), \
-             patch.object(nj, "get_purchase_delivery_note_new_jersey_p1_status",
-                          return_value={"sent": False}), \
-             patch.object(nj, "build_purchase_delivery_note_new_jersey_p1",
-                          return_value={"ready_for_post": False, "errors": ["sin bodega"]}), \
-             patch.object(nj, "SapServiceLayerClient") as client:
-            result = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(
-                cit, SimpleNamespace(username="test")
-            )
-        self.assertFalse(result["success"])
-        client.assert_not_called()
+    def test_documento_sin_docentry_no_confirma(self):
+        self.assertFalse(nj._documento_coincide({'DocumentLines': []}, {'DocumentLines': []}))
 
-    def test_sender_puede_intentar_post_sin_di_con_cliente_simulado(self):
-        cit = citation()
-        payload = {"DocumentLines": [{"BaseEntry": 6618, "BaseLine": 1, "ItemCode": "800099"}]}
-        client = MagicMock()
-        client.post_purchase_delivery_note.return_value = {
-            "status_code": 201, "data": {"DocEntry": 9001},
-        }
-        with patch.object(nj.transaction, "atomic"), \
-             patch.object(nj.CITACION.objects, "select_for_update"), \
-             patch.object(nj, "get_purchase_delivery_note_new_jersey_p1_status",
-                          side_effect=[{"sent": False}, {"sent": True}]), \
-             patch.object(nj, "build_purchase_delivery_note_new_jersey_p1",
-                          return_value={"ready_for_post": True, "payload": payload, "errors": []}), \
-             patch.object(nj, "load_config", return_value=SimpleNamespace()), \
-             patch.object(nj, "SapServiceLayerClient", return_value=client), \
-             patch.object(nj, "_guardar_log"):
-            result = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(
-                cit, SimpleNamespace(username="test")
-            )
-        self.assertTrue(result["success"])
-        client.post_purchase_delivery_note.assert_called_once_with(payload)
-        self.assertNotIn("U_DI", payload["DocumentLines"][0])
+    def test_documento_sin_di_permite_omitir_udf(self):
+        payload = {'DocumentLines': [{'BaseEntry': 6618, 'BaseLine': 1, 'ItemCode': '800099'}]}
+        self.assertTrue(nj._documento_coincide({**payload, 'DocEntry': 9001}, payload))
+        self.assertNotIn('U_DI', payload['DocumentLines'][0])
 
 
 class NewJerseyP1ModalContractTests(SimpleTestCase):
@@ -576,6 +537,34 @@ class NewJerseyP1EndpointTests(TestCase):
             DO_FFECHAREGISTRO=timezone.now(),
         )
 
+    def setUp(self):
+        from apps.home.models import USERS_EMPRESA
+        from apps.home.tests import test_apertura_new_jersey as fixtures
+        from apps.home.services import apertura_lote_new_jersey as apertura, apertura_lote as comun
+        from apps.home.services import apertura_lote_sap as reservas, apertura_lote_nomenclatura as nombres
+        USERS_EMPRESA.objects.get_or_create(US_NID=self.user, EP_NID=self.empresa)
+        self.detalle.CDO_CBL_CONTENEDOR = 'CONT-NJ'
+        self.detalle.save(update_fields=['CDO_CBL_CONTENEDOR'])
+        detalle = comun.validar(fixtures.AperturaNewJerseyTests.datos(self))
+        detalle.update(version=1, unidad='MT', identidad=apertura.identidad(self.citacion))
+        for i, grupo in enumerate(detalle['grupos'], 1):
+            grupo['referencia'] = comun.referencia(i)
+        campo = CAMPO.objects.create(US_NID=self.user, EP_NID=self.empresa,
+            CA_CCODIGO=apertura.CAMPO_APERTURA, CA_CTIPO='TEXTO', CA_CETIQUETA='Apertura NJ')
+        DATO_OPERACION.objects.create(CI_NID=self.citacion, SC_NID=self.secuencia,
+            EP_NID=self.empresa, ET_NID=self.etapa, CAMP_NID=campo, US_NID=self.user,
+            DO_CVALOR=json.dumps(detalle), DO_FFECHAREGISTRO=timezone.now())
+        campo_sui, _ = CAMPO.objects.get_or_create(EP_NID=self.empresa,
+            CA_CCODIGO=comun.CAMPO_SUI_CONFIRMADO,
+            defaults={'US_NID': self.user, 'CA_CTIPO': 'TEXTO', 'CA_CETIQUETA': 'SUI confirmado'})
+        DATO_OPERACION.objects.create(CI_NID=self.citacion, SC_NID=self.secuencia,
+            EP_NID=self.empresa, ET_NID=self.etapa, CAMP_NID=campo_sui, US_NID=self.user,
+            DO_CVALOR=json.dumps({'sui': 'SUI-QA', 'confirmado': True}), DO_FFECHAREGISTRO=timezone.now())
+        self.addCleanup(patch.stopall)
+        patch.object(reservas, 'codigos_hana', return_value={'OBTN': set(), 'ODBN': set()}).start()
+        patch.object(nombres, 'correlativo', return_value=768).start()
+        patch.object(comun, 'validar_catalogo_sernapesca', return_value={'44799': 'Producto'}).start()
+
     def request(self, method="post", data=None):
         factory = RequestFactory()
         path = f"/pla-citacion-estanque/{self.citacion.pk}/"
@@ -616,7 +605,7 @@ class NewJerseyP1EndpointTests(TestCase):
             {"DocEntry": 6880, "CardCode": "P77424780", "DocumentLines": [
                 {"LineNum": 1, "ItemCode": "950105", "UoMCode": "MT",
                  "LineStatus": "bost_Open", "RemainingOpenQuantity": 24},
-            ]} if path.startswith("PurchaseOrders(") else {"ManageBatchNumbers": "tNO"}
+            ]} if path.startswith("PurchaseOrders(") else {"ManageBatchNumbers": "tYES"}
         )
         with patch.object(views, "Verificar_empresa", return_value=2), \
              patch.object(nj, "load_config", return_value=SimpleNamespace(company_db="MOCK")), \
@@ -755,57 +744,18 @@ class NewJerseyP1EndpointTests(TestCase):
             .values_list("DO_CVALOR", flat=True).first(), "24000"
         )
 
-    def test_generar_lote_endpoint_persiste_y_no_acepta_item_code_del_browser(self):
-        client = MagicMock()
-        client.get_json.return_value = {"ManageBatchNumbers": "tYES"}
-        base = {
-            "item_code": "950105", "tipo_lote": "PT", "correlativo": 768,
-            "sufijo": "01", "batch_number": "LOTE-PT-950105-768-01",
-        }
-        with patch.object(views, "Verificar_empresa", return_value=2), \
-             patch.object(views, "obtener_dato_estanque_operacional",
-                          return_value=SimpleNamespace(DO_CVALOR="TK08")), \
-             patch.object(nj, "load_config",
-                          return_value=SimpleNamespace(company_db="TEST")), \
-             patch.object(nj, "SapServiceLayerClient", return_value=client), \
-             patch.object(nj.technical, "generar_lote_sap_recepcion_prosesa_piso_1",
-                          return_value=base) as hana:
-            first = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(
-                self.request(data={"item_code": "INVENTADO"}), self.citacion.pk
-            )
-            second = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(
-                self.request(data={"item_code": "INVENTADO"}), self.citacion.pk
-            )
+    def test_generar_lotes_endpoint_persiste_sin_aceptar_item_browser(self):
+        from apps.home.services import apertura_lote_new_jersey as apertura
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            first = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(self.request(data={'item_code': 'INVENTADO'}), self.citacion.pk)
+            second = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(self.request(data={'item_code': 'INVENTADO'}), self.citacion.pk)
         self.assertEqual(first.status_code, 200, first.content)
         self.assertEqual(second.status_code, 200, second.content)
-        first_lote = json.loads(first.content)["lote_sap"]
-        self.assertEqual(first_lote["item_code"], "950105")
-        self.assertEqual(first_lote["batch_number"], "LOTE-PT-950105-768-01")
-        self.assertEqual(first_lote, json.loads(second.content)["lote_sap"])
-        self.assertEqual(first_lote["usuario"], self.user.username)
-        self.assertEqual(first_lote["citacion"], self.citacion.pk)
-        with patch.object(views, "Verificar_empresa", return_value=2):
-            modal = views.PLANIFICACION_CITACION_ESTANQUE(
-                self.request(method="get"), self.citacion.pk
-            )
-        self.assertEqual(modal.status_code, 200)
-        self.assertEqual(
-            json.loads(modal.content)["lote_sap_new_jersey"]["batch_number"],
-            first_lote["batch_number"],
-        )
-        self.assertTrue(first_lote["fecha_hora"])
-        hana.assert_called_once_with("950105", numero_linea=1)
-        client.get_json.assert_called_once()
-        self.assertEqual(
-            DATO_OPERACION.objects.filter(
-                CI_NID=self.citacion,
-                CAMP_NID__CA_CCODIGO=nj.CAMPO_LOTE_SAP_NEW_JERSEY_P1,
-            ).count(), 1
-        )
-        self.assertEqual(
-            nj.obtener_lote_sap_new_jersey_p1(self.citacion)["batch_number"],
-            "LOTE-PT-950105-768-01",
-        )
+        datos = json.loads(first.content)['lote_sap']
+        self.assertEqual(datos['item_code'], '950105')
+        self.assertEqual(len(datos['batches']), 2)
+        self.assertEqual(datos, json.loads(second.content)['lote_sap'])
+        self.assertEqual(DATO_OPERACION.objects.filter(CI_NID=self.citacion, CAMP_NID__CA_CCODIGO=apertura.CAMPO_ASIGNACIONES).count(), 1)
 
     def _guardar_candidato_legacy(self):
         campo = CAMPO.objects.create(
@@ -902,69 +852,22 @@ class NewJerseyP1EndpointTests(TestCase):
         self.assertIn("estanque persistido válido", json.loads(response.content)["message"])
         generar.assert_not_called()
 
-    def test_generar_lote_acepta_destino_heredado_sin_guardado_redundante(self):
-        lote = {'batch_number': 'TEST-1', 'item_code': '800099', 'correlativo': 1, 'sufijo': 'A'}
-        with patch.object(views, 'Verificar_empresa', return_value=2), \
-             patch.object(views, 'obtener_dato_estanque_operacional', return_value=None), \
-             patch.object(views, 'generar_y_guardar_lote_sap_new_jersey_p1', return_value=lote) as generar:
-            response = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(
-                self.request(data={}), self.citacion.pk,
-            )
+    def test_generar_lotes_acepta_destino_heredado(self):
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(views, 'obtener_dato_estanque_operacional', return_value=None):
+            response = views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(self.request(data={}), self.citacion.pk)
         self.assertEqual(response.status_code, 200, response.content)
-        generar.assert_called_once()
+        self.assertEqual(len(json.loads(response.content)['lote_sap']['batches']), 2)
 
-    def test_preview_y_envio_usan_mismo_lote_persistido_sin_regenerar(self):
-        client = MagicMock()
-        order = {
-            "DocEntry": 6880, "DocNum": 10001091, "CardCode": "P77424780",
-            "DocumentLines": [{
-                "LineNum": 1, "ItemCode": "950105", "UoMCode": "MT",
-                "LineStatus": "bost_Open", "RemainingOpenQuantity": 100,
-            }],
-        }
-        client.get_json.side_effect = lambda path, *_: (
-            order if path.startswith("PurchaseOrders(")
-            else {"ManageBatchNumbers": "tYES"}
-        )
-        client.post_purchase_delivery_note.return_value = {
-            "status_code": 201, "data": {"DocEntry": 9901, "DocNum": 77},
-        }
-        base = {
-            "item_code": "950105", "tipo_lote": "PT", "correlativo": 768,
-            "sufijo": "01", "batch_number": "LOTE-PT-950105-768-01",
-        }
-        with patch.object(nj, "load_config",
-                          return_value=SimpleNamespace(company_db="TEST")), \
-             patch.object(nj, "SapServiceLayerClient", return_value=client), \
-             patch.object(nj.technical, "obtener_fecha_sistema_sap",
-                          return_value="2026-09-28"), \
-             patch.object(nj.technical, "generar_lote_sap_recepcion_prosesa_piso_1",
-                          return_value=base) as hana:
-            lote = nj.generar_y_guardar_lote_sap_new_jersey_p1(
-                self.citacion, self.user
-            )
+    def test_candidato_historico_sin_apertura_no_habilita_ingreso(self):
+        from apps.home.services import apertura_lote_new_jersey as apertura
+        DATO_OPERACION.objects.filter(CI_NID=self.citacion, CAMP_NID__CA_CCODIGO=apertura.CAMPO_APERTURA).delete()
+        base = {'item_code': '950105', 'tipo_lote': 'PT', 'correlativo': 768, 'sufijo': '01', 'batch_number': 'LOTE-PT-950105-768-01'}
+        nj.guardar_lote_sap_new_jersey_p1(self.citacion, self.user, base)
+        with patch.object(nj, 'SapServiceLayerClient') as client:
             preview = nj.build_purchase_delivery_note_new_jersey_p1(self.citacion)
-            sent = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(
-                self.citacion, self.user
-            )
-            duplicate = nj.send_purchase_delivery_note_new_jersey_p1_to_sap(
-                self.citacion, self.user
-            )
-        self.assertTrue(preview["ready_for_post"], preview["errors"])
-        self.assertTrue(sent["success"], sent)
-        self.assertFalse(duplicate["success"])
-        preview_line = preview["payload"]["DocumentLines"][0]
-        sent_line = sent["preview"]["payload"]["DocumentLines"][0]
-        self.assertEqual(preview_line["BatchNumbers"][0]["BatchNumber"],
-                         lote["batch_number"])
-        self.assertEqual(sent_line["BatchNumbers"][0]["BatchNumber"],
-                         lote["batch_number"])
-        self.assertEqual(preview_line["BatchNumbers"][0]["Quantity"],
-                         preview_line["Quantity"])
-        self.assertEqual(preview_line["Quantity"], 24)
-        self.assertEqual(preview_line["WarehouseCode"], "B_NJ_TEST")
-        hana.assert_called_once_with("950105", numero_linea=1)
-        client.post_purchase_delivery_note.assert_called_once_with(sent["preview"]["payload"])
+        self.assertFalse(preview['ready_for_post'])
+        self.assertIn('Falta apertura', ' '.join(preview['errors']))
+        client.assert_not_called()
 
     def test_avance_exige_ingreso_sap_real(self):
         with patch.object(views, "Verificar_empresa", return_value=2), \

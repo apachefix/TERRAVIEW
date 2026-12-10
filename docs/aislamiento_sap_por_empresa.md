@@ -65,7 +65,7 @@ Otros parámetros auditados:
 | Parámetro | Función |
 | --- | --- |
 | `SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT` | Regla operativa del payload de actualización; no selecciona conexión ni habilita un botón de prueba |
-| `QA_PESAJE_SBH`, `QA_PESAJE_TERRAMAR` | Compatibilidad local con tickets históricos por empresa; no seleccionan SAP/HANA ni sustituyen por sí solos un peso del payload SAP |
+| `QA_PESAJE_SBH`, `QA_PESAJE_TERRAMAR` | Compatibilidad con tickets históricos por empresa; no seleccionan SAP/HANA ni sustituyen un peso del payload SAP. SBH exige además sociedad/ambiente QA validados, incluso para históricos; en PROD la bandera no habilita excepciones. |
 | `SAP_DRAFT_QA_COMPANY_DB` | Comprobación del servicio antiguo de apertura de prueba; sus acciones HTTP de preview/preparación están retiradas (410) y los métodos del servicio rechazan la operación. Ya no condiciona el envío operativo de recepción |
 | Series de recepción / despacho | Admiten `SAP_<EMPRESA>_GOODS_RECEIPT_DRAFT_SERIES` y `SAP_<EMPRESA>_DESPACHO_DRAFT_SERIES`, con compatibilidad de los valores generales anteriores. No controlan botones ni destino |
 

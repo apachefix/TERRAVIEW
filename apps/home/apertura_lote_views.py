@@ -76,13 +76,26 @@ def datos_ventana(citacion):
 
 @require_http_methods(['GET', 'POST'])
 def ventana(request, plan_id, pk):
+    return _ventana(request, plan_id, pk, apertura=apertura)
+
+
+@require_http_methods(['GET', 'POST'])
+def ventana_new_jersey(request, plan_id, pk):
+    from apps.home.services import apertura_lote_new_jersey
+    return _ventana(request, plan_id, pk, apertura=apertura_lote_new_jersey,
+                    new_jersey=True)
+
+
+def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
     if views.Verificar_empresa(request) != 2 or not views._usuario_tiene_acceso_empresa(request.user, 2):
         return JsonResponse({'message': 'Seleccione SBH con un perfil autorizado.'}, status=403)
     citacion = get_object_or_404(
         CITACION.objects.select_related('PL_NID', 'SC_NID', 'EP_NID'),
         pk=pk, PL_NID_id=plan_id, EP_NID_id=2, PL_NID__EP_NID_id=2,
         CI_BHABILITADO=True, CI_BARCHIVADO=False)
-    if not apertura.puede_editar(request.user, citacion):
+    editable = apertura.puede_editar(request.user, citacion)
+    if not editable and not (new_jersey and request.method == 'GET'
+                             and apertura.puede_leer(request.user, citacion)):
         return JsonResponse({'message': 'Se requiere Asistente de Recepción en la etapa de revisión.'}, status=403)
     requerido = apertura.requisito(citacion)
     if requerido is not True:
@@ -106,7 +119,9 @@ def ventana(request, plan_id, pk):
                 logger.exception('No se pudo confirmar SUI de citacion %s', citacion.pk)
                 return JsonResponse({'message': 'No se pudo guardar el SUI. Conserva el valor y vuelve a intentarlo.'}, status=503)
     try:
-        pedido_sap = unidad_pedido(citacion, incluir_linea=True)
+        # New Jersey obtiene la identidad de su operación P1 al guardar. No
+        # necesita consultar el pedido SAP para capturar una apertura local.
+        pedido_sap = {} if new_jersey else unidad_pedido(citacion, incluir_linea=True)
         unidad = pedido_sap.get('unidad', '') if isinstance(pedido_sap, dict) else pedido_sap
         pedido_sap = pedido_sap if isinstance(pedido_sap, dict) else {}
     except Exception:
@@ -157,4 +172,9 @@ def ventana(request, plan_id, pk):
         'sui_comun_aplica': unidad_fija_mt,
         'sui_desde_ingreso': bool(apertura.sui_ingreso(citacion)) and detalle.get('sui_comun') == apertura.sui_ingreso(citacion) if unidad_fija_mt else False,
         'sui_comun_max_sap': apertura.SUI_COMUN_MAX_SAP,
+        'new_jersey': new_jersey,
+        'solo_lectura': new_jersey and not editable,
+        'aviso_apertura': detalle.get('error_apertura') or (
+            'Sin apertura registrada. Si este camión ya estaba en curso, solicite a Operaciones confirmar su regularización antes de contabilizar.'
+            if new_jersey and not detalle['version'] else ''),
     })

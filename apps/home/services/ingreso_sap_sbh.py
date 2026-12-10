@@ -336,6 +336,94 @@ def _reservas_lotes_cierre(citacion, linea, reservas, *, final):
     return propios, (reservas - set(propios)) | ajenos
 
 
+def _codigos_lotes(citacion, linea, cantidad_lotes, codigos_candidatos=None, *, final):
+    item = linea['ItemCode']
+    get_sap_company_db(citacion.EP_NID_id)
+    reservas = codigos_hana(item)
+    propios, ajenos = _reservas_lotes_cierre(citacion, linea, reservas['ODBN'], final=final)
+    ocupados = reservas['OBTN'] | ajenos | codigos_terraview(item, citacion)
+    for intento in INGRESO_SAP_SBH.objects.exclude(CI_NID=citacion):
+        for l in intento.payload.get('DocumentLines', []):
+            if l.get('ItemCode') == item:
+                ocupados.update(b['BatchNumber'] for b in l.get('BatchNumbers', []))
+    if codigos_candidatos is not None:
+        codigos = codigos_candidatos
+        if len(codigos) != cantidad_lotes or len(set(codigos)) != cantidad_lotes or ocupados.intersection(codigos):
+            raise ValueError('Un código candidato ya no está disponible. Cree los lotes candidatos y revise una nueva vista previa.')
+    elif len(propios) == cantidad_lotes and len(set(propios)) == cantidad_lotes and not ocupados.intersection(propios):
+        codigos = propios
+    else:
+        # Un juego parcial del borrador no se reasigna a otras filas.
+        ocupados.update(propios)
+        numero = nombres.correlativo(item)
+        while True:
+            codigos = [nombres.componer('PD', item, numero, 1, i+1) for i in range(cantidad_lotes)]
+            if not ocupados.intersection(codigos):
+                break
+            numero += 1
+    return codigos
+
+
+def lote_automatico_sin_apertura(citacion, requiere_apertura):
+    # La modalidad de muestreo y la obligatoriedad de SUI son reglas separadas.
+    return aplica(citacion) and requiere_apertura is False
+
+
+def _articulo_requiere_lote_ingreso(citacion, item_code):
+    client = SapServiceLayerClient(load_config(citacion.EP_NID_id))
+    try:
+        client.login()
+        articulo = client.get_json("Items('" + item_code.replace("'", "''") + "')",
+                                   'Gestión de lotes al ingreso Estanque SBH')
+        if articulo.get('ItemCode') != item_code:
+            raise ValueError('SAP no confirmó el artículo para determinar si exige lote al ingreso.')
+        gestion = articulo.get('ManageBatchNumbers')
+        if gestion == 'tNO':
+            return False
+        metodo = articulo.get('SRIAndBatchManageMethod')
+        if gestion != 'tYES' or metodo not in ('bomm_OnEveryTransaction', 'bomm_OnReleaseOnly'):
+            raise ValueError('SAP no confirmó la gestión de lotes al ingreso del artículo.')
+        return metodo == 'bomm_OnEveryTransaction'
+    finally:
+        client.logout()
+
+
+def _identidad_lote_automatico(registro, linea):
+    return {'borrador_docentry': registro.preparacion['borrador_docentry'],
+            **{campo: linea.get(campo) for campo in ('ItemCode', 'BaseEntry', 'BaseLine', 'WarehouseCode')},
+            'LineNum': linea.get('LineNum', 0)}
+
+
+def _validar_lote_automatico(linea):
+    lotes = linea.get('BatchNumbers') or []
+    cantidad = Decimal(str(linea['Quantity']))
+    if (len(lotes) != 1 or not lotes[0].get('BatchNumber')
+            or not cantidad.is_finite() or cantidad <= 0
+            or Decimal(str(lotes[0]['Quantity'])) != cantidad
+            or lotes[0].get('BaseLineNumber') != linea.get('LineNum', 0)):
+        raise ValueError('El lote automático debe cubrir el 100 % de la línea en la unidad SAP.')
+
+
+def _lote_automatico(citacion, linea):
+    registro = _registro_cierre(citacion)
+    anterior = registro.preparacion.get('lote_automatico_cierre') or {}
+    identidad = _identidad_lote_automatico(registro, linea)
+    if anterior and anterior.get('identidad') != identidad:
+        raise ValueError('El borrador o la línea del lote automático cambiaron. Concilie antes de cerrar.')
+    candidatos = [anterior['batch_number']] if anterior else None
+    codigo = _codigos_lotes(citacion, linea, 1, candidatos, final=True)[0]
+    lote = {'BatchNumber': codigo, 'Quantity': linea['Quantity'],
+            'BaseLineNumber': linea.get('LineNum', 0)}
+    # Estos campos ya fueron resueltos y normalizados por el builder documental.
+    for origen, destino in (('U_HCO_FVEN', 'ManufacturingDate'), ('U_NXFlote', 'ExpiryDate')):
+        if linea.get(origen):
+            lote[destino] = str(linea[origen])[:10]
+    if linea.get('U_SUI'):
+        lote['U_SUI'] = linea['U_SUI']
+    linea['BatchNumbers'] = [lote]
+    _validar_lote_automatico(linea)
+
+
 def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=...):
     if requiere_apertura is ...:
         requiere_apertura = apertura.requisito(citacion, solo_planificacion=final)
@@ -378,36 +466,17 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
             cantidades = [Decimal(c) for c in ajuste['cantidades']]
         elif total != cantidad:
             raise ValueError(f'Lotes: {total} {unidad}; guía: {cantidad} {unidad}; diferencia: {total-cantidad} {unidad}. Revise las cantidades originales.')
-        item = linea['ItemCode']
-        get_sap_company_db(citacion.EP_NID_id)
-        reservas = codigos_hana(item)
-        propios, ajenos = _reservas_lotes_cierre(citacion, linea, reservas['ODBN'], final=final)
-        ocupados = reservas['OBTN'] | ajenos | codigos_terraview(item, citacion)
-        for intento in INGRESO_SAP_SBH.objects.exclude(CI_NID=citacion):
-            for l in intento.payload.get('DocumentLines', []):
-                if l.get('ItemCode') == item:
-                    ocupados.update(b['BatchNumber'] for b in l.get('BatchNumbers', []))
-        if codigos_candidatos is not None:
-            codigos = codigos_candidatos
-            if len(codigos) != len(filas) or len(set(codigos)) != len(filas) or ocupados.intersection(codigos):
-                raise ValueError('Un código candidato ya no está disponible. Cree los lotes candidatos y revise una nueva vista previa.')
-        elif len(propios) == len(filas) and len(set(propios)) == len(filas) and not ocupados.intersection(propios):
-            codigos = propios
-        else:
-            # Un juego parcial del borrador no se reasigna a otras filas.
-            ocupados.update(propios)
-            numero = nombres.correlativo(item)
-            while True:
-                codigos = [nombres.componer('PD', item, numero, 1, i+1) for i in range(len(filas))]
-                if not ocupados.intersection(codigos):
-                    break
-                numero += 1
+        codigos = _codigos_lotes(citacion, linea, len(filas), codigos_candidatos, final=final)
         linea['BatchNumbers'] = [dict(BatchNumber=codigo, Quantity=float(cantidad_lote),
             ManufacturingDate=f['elaboracion'], ExpiryDate=f['vencimiento'],
             U_SUI=f['sui_reporte'], U_ItemSerna=f['sernapesca'], BaseLineNumber=0)
             for codigo, f, cantidad_lote in zip(codigos, filas, cantidades)]
     elif final:
-        linea.pop('BatchNumbers', None)
+        if (lote_automatico_sin_apertura(citacion, requiere_apertura)
+                and _articulo_requiere_lote_ingreso(citacion, linea['ItemCode'])):
+            _lote_automatico(citacion, linea)
+        else:
+            linea.pop('BatchNumbers', None)
     return payload
 
 
@@ -556,7 +625,7 @@ def preparar(citacion, accion):
     return presentacion(citacion)
 
 
-def verificar(documento, payload, *, sui_comun=None):
+def verificar(documento, payload, *, sui_comun=None, lote_automatico=False):
     errores = []
     from apps.home.services.sbh_transporte import CAMPOS_SAP
     for campo in CAMPOS_SAP:
@@ -577,12 +646,16 @@ def verificar(documento, payload, *, sui_comun=None):
         codigo = b['BatchNumber']
         a = recibidos.get(codigo, {})
         for campo in ('U_SUI', 'U_ItemSerna', 'ExpiryDate'):
+            if lote_automatico and campo not in b:
+                continue
             esperado = sui_comun if campo == 'U_SUI' and sui_comun is not None else b[campo]
             coincide = (str(a.get(campo) or '')[:10] == str(esperado)[:10]) if campo.endswith('Date') else a.get(campo) == esperado
             if not coincide:
                 errores.append(f'{codigo}: {campo}')
         if Decimal(str(a.get('Quantity') or 0)) != Decimal(str(b['Quantity'])):
             errores.append(f'{codigo}: Quantity')
+        if lote_automatico and a.get('BaseLineNumber') != b.get('BaseLineNumber'):
+            errores.append(f'{codigo}: BaseLineNumber')
     if len(recibidos) != len(esperada.get('BatchNumbers', [])):
         errores.append('Cantidad de lotes SAP')
     return errores
@@ -595,7 +668,7 @@ def diferencias_elaboracion(documento, payload):
     if len(lineas) != 1:
         return []  # verificar() ya rechaza un ingreso sin la línea esperada.
     esperada = payload['DocumentLines'][0]
-    lotes = esperada.get('BatchNumbers') or []
+    lotes = [b for b in esperada.get('BatchNumbers', []) if b.get('ManufacturingDate')]
     if not lotes:
         return []
     codigos = [lote['BatchNumber'] for lote in lotes]
@@ -775,6 +848,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
     config = load_config(citacion.EP_NID_id, for_write=True)
     client = SapServiceLayerClient(config)
     envio_iniciado = False
+    sesion_iniciada = False
     fase = 'validacion_local'
     patch_http = None
     conversion_http = None
@@ -794,6 +868,20 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 return {'success': True, 'docentry': intento.docentry, 'reused': True,
                         'advertencias_fechas': _advertencias_fechas(intento)}
             nuevo = intento.estado in ('NUEVO', 'ERROR')
+            conciliar_antes = (intento.preparacion.get('lote_automatico_cierre')
+                              or (intento.estado == 'ERROR' and intento.preparacion.get('borrador_docentry')
+                                  and apertura.requisito(c, solo_planificacion=True) is False))
+            if nuevo and conciliar_antes and intento.payload:
+                # Un ingreso ya materializado ocupa su código en OBTN. Conciliar
+                # primero evita reconstruirlo o tratar su propio lote como ajeno.
+                client.login()
+                sesion_iniciada = True
+                referencia_previa = intento.payload['Comments'].replace("'", "''")
+                existentes = client.get_json(
+                    "PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia_previa + "'",
+                    'Conciliación previa del lote automático SBH').get('value', [])
+                if existentes:
+                    nuevo = False
             if solo_conciliar and (nuevo or not intento.payload or not intento.preparacion.get('borrador_docentry')):
                 raise ValueError('No hay un intento de cierre pendiente que se pueda conciliar.')
             if not intento.preparacion.get('borrador_docentry') and intento.docentry:
@@ -810,6 +898,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 requisito = apertura.requisito(c, solo_planificacion=True)
                 if requisito is None:
                     raise ValueError('Planificación debe indicar si requiere apertura de lote.')
+                if intento.preparacion.get('lote_automatico_cierre') and not lote_automatico_sin_apertura(c, requisito):
+                    raise ValueError('La variante del cierre con lote automático cambió. Concilie antes de continuar.')
                 if requisito is True:
                     preparada = intento.preparacion.get('lotes_cierre') or {}
                     if not preparada or preparada.get('fuentes') != _fuentes_cierre(c, intento):
@@ -820,13 +910,27 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         raise ValueError('Los lotes preparados cambiaron. Prepare nuevamente los lotes SAP.')
                 else:
                     intento.payload = construir(c, final=True, requiere_apertura=requisito)
+                    linea = intento.payload['DocumentLines'][0]
+                    if lote_automatico_sin_apertura(c, requisito) and len(linea.get('BatchNumbers') or []) == 1:
+                        _validar_lote_automatico(linea)
+                        intento.preparacion['lote_automatico_cierre'] = {
+                            'identidad': _identidad_lote_automatico(intento, linea),
+                            'batch_number': linea['BatchNumbers'][0]['BatchNumber'],
+                            'batch_numbers': deepcopy(linea['BatchNumbers']),
+                            'cantidad': str(linea['Quantity']),
+                            'nomenclatura': nombres.VERSION,
+                            'usuario_id': usuario.pk,
+                        }
+                    elif intento.preparacion.get('lote_automatico_cierre'):
+                        raise ValueError('La gestión de lotes del artículo cambió. Concilie el lote reservado antes de continuar.')
                 intento.payload['Comments'] = f'TerraView SBH ingreso {intento.clave}'
                 validar_destino(c, intento.payload)
                 intento.estado, intento.error = 'ENVIANDO', ''
                 intento.save()
         envio_iniciado = nuevo
         fase = 'conciliacion'
-        client.login()
+        if not sesion_iniciada:
+            client.login()
         referencia = intento.payload['Comments'].replace("'", "''")
         encontrados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Conciliación de ingreso SBH').get('value', [])
         if len(encontrados) > 1:
@@ -852,6 +956,13 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 for campo in ('ItemCode', 'BaseEntry', 'BaseLine', 'WarehouseCode')
             )):
                 raise ValueError('La línea del borrador ya no coincide con el pedido confirmado.')
+            if intento.preparacion.get('lote_automatico_cierre'):
+                _validar_lote_automatico(linea_final)
+                existentes = lineas_borrador[0].get('BatchNumbers') or []
+                if (lineas_borrador[0].get('LineNum', 0) != linea_final.get('LineNum', 0)
+                        or (existentes and [b.get('BatchNumber') for b in existentes]
+                            != [linea_final['BatchNumbers'][0]['BatchNumber']])):
+                    raise ValueError('El borrador tiene otra asignación de lotes. Concilie antes del cierre automático.')
             from apps.home.services.sbh_transporte import CAMPOS_SAP
             for campo in CAMPOS_SAP:
                 if campo in intento.payload and draft.get(campo) != intento.payload[campo]:
@@ -874,12 +985,15 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             docentry = creados[0]['DocEntry']
         documento = client.get_json(f'PurchaseDeliveryNotes({int(docentry)})', 'Verificación del ingreso definitivo SBH')
         sui_comun = None
-        if intento.payload['DocumentLines'][0].get('BatchNumbers'):
+        automatico = bool(intento.preparacion.get('lote_automatico_cierre'))
+        if automatico:
+            _validar_lote_automatico(intento.payload['DocumentLines'][0])
+        if intento.payload['DocumentLines'][0].get('BatchNumbers') and not automatico:
             detalle_sui = apertura.detalle_con_sui_comun(citacion, apertura.cargar(citacion), obligatorio=True)
             sui_comun = detalle_sui['sui_comun']
         # El payload enviado es historico; se valida contra el SUI operativo comun
         # sin reescribir ese payload ni su intento anterior.
-        errores = verificar(documento, intento.payload, sui_comun=sui_comun)
+        errores = verificar(documento, intento.payload, sui_comun=sui_comun, lote_automatico=automatico)
         if errores:
             raise ValueError('Ingreso creado, verificación pendiente: ' + '; '.join(errores))
         draft_id = intento.preparacion.get('borrador_docentry')
@@ -909,6 +1023,16 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 except (ValueError, AttributeError):
                     pass
             codigo_sap = error_sap.get('code') if isinstance(error_sap, dict) else None
+            if intento.preparacion.get('lote_automatico_cierre') and isinstance(error_sap, dict):
+                detalle_sap = error_sap.get('message') or ''
+                if isinstance(detalle_sap, dict):
+                    detalle_sap = detalle_sap.get('value') or ''
+                if detalle_sap and str(detalle_sap) not in mensaje:
+                    mensaje += ': ' + str(detalle_sap)
+                lote = intento.payload['DocumentLines'][0]['BatchNumbers'][0]
+                for campo in ('ManufacturingDate', 'ExpiryDate', 'U_ItemSerna', 'U_FolioSerna'):
+                    if campo not in lote and campo.lower() in str(detalle_sap).lower():
+                        mensaje += f' Falta una fuente definida para {campo}; no se generó un valor automático.'
             rechazo = (fase in ('patch_borrador', 'conversion_borrador')
                        and codigo_http in (400, 401, 403, 404, 422) and codigo_sap is not None)
             with transaction.atomic():

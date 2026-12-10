@@ -650,3 +650,80 @@ class StockTransferNewJerseyP3Tests(TestCase):
         dato, _ = self._calcular()
         self.assertEqual(dato.CAMP_NID.CA_CCODIGO, CAMPO_PESO_REAL)
         self.assertEqual(CAMPO_PESO_REAL, views.NJ_PESO_FINAL_PRODUCTO_KG)
+
+    def _varios_lotes_confirmados(self, igualar_peso=True):
+        log = OPERACION_PLANTA_LOG.objects.get(CI_NID=self.p1,
+            OPL_CPASO=LOG_PURCHASE_DELIVERY_NOTE_NEW_JERSEY_P1)
+        datos = json.loads(log.OPL_COBSERVACION)
+        datos['payload']['Reference1'] = 'TV_NJ_P1'
+        batches = [dict(BatchNumber=f'LOTE-MP-950105-800-01-0{i}', Quantity=cantidad,
+                        ManufacturingDate=f'2026-11-0{i}', ExpiryDate=f'2027-11-0{i}',
+                        U_SUI=f'SUI-{i}', U_ItemSerna='44799', BaseLineNumber=0)
+                   for i, cantidad in enumerate((10.125001, 13.874999), 1)]
+        datos['payload']['DocumentLines'][0]['BatchNumbers'] = batches
+        log.OPL_COBSERVACION = json.dumps(datos)
+        log.save()
+        if igualar_peso:
+            DATO_OPERACION.objects.filter(CI_NID=self.p3,
+                CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL').update(DO_NPESO=14000)
+        self._calcular()
+        return batches
+
+    def test_p3_reutiliza_todos_lotes_confirmados_fechas_y_sernapesca(self):
+        batches = self._varios_lotes_confirmados()
+        with self.sap_mocks():
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+        self.assertTrue(preview['ready_for_post'], preview['errors'])
+        linea = preview['payload']['StockTransferLines'][0]
+        self.assertEqual(linea['Quantity'], 24)
+        self.assertEqual(linea['BatchNumbers'], batches)
+        self.assertEqual(preview['payload']['ToWarehouse'], 'TK08')
+
+    def test_p3_envia_un_solo_traslado_con_todos_los_lotes(self):
+        batches = self._varios_lotes_confirmados()
+        prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
+        with self.sap_mocks(), patch(prefix + 'load_config',
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
+            prefix + 'SapServiceLayerClient') as client_type:
+            client = client_type.return_value
+            client.post_stock_transfer.return_value = {
+                'data': {'DocEntry': 91, 'DocNum': 92}, 'status_code': 201}
+            primero = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
+            segundo = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
+        self.assertTrue(primero['success'], primero)
+        self.assertFalse(segundo['success'])
+        client.post_stock_transfer.assert_called_once()
+        self.assertEqual(client.post_stock_transfer.call_args.args[0]['StockTransferLines'][0]['BatchNumbers'], batches)
+        client.post_purchase_delivery_note.assert_not_called()
+
+    def test_p3_diferencia_peso_bloquea_sin_ajustar_ultimo_lote(self):
+        batches = self._varios_lotes_confirmados(igualar_peso=False)
+        with self.sap_mocks(), patch('apps.home.sap_transferencia_new_jersey_p3.SapServiceLayerClient') as client:
+            result = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
+        self.assertFalse(result['success'])
+        self.assertIn('distribución de diferencias', result['message'])
+        client.assert_not_called()
+        self.assertEqual(batches[-1]['Quantity'], 13.874999)
+
+    def test_p3_valida_stock_por_cada_lote(self):
+        self._varios_lotes_confirmados()
+        with self.sap_mocks(), patch('apps.home.sap_transferencia_new_jersey_p3.consultar_stock_lote_prosesa',
+            side_effect=[{'stock': Decimal('11'), 'available': Decimal('11')},
+                         {'stock': Decimal('13'), 'available': Decimal('13')}]) as stock:
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+        self.assertFalse(preview['ready_for_post'])
+        self.assertEqual(stock.call_count, 2)
+        self.assertIn('800-01-02', ' '.join(preview['errors']))
+
+    def test_p3_historico_sin_detalle_lotes_exige_conciliacion(self):
+        log = OPERACION_PLANTA_LOG.objects.get(CI_NID=self.p1,
+            OPL_CPASO=LOG_PURCHASE_DELIVERY_NOTE_NEW_JERSEY_P1)
+        datos = json.loads(log.OPL_COBSERVACION)
+        datos['payload']['DocumentLines'][0].pop('BatchNumbers')
+        log.OPL_COBSERVACION = json.dumps(datos)
+        log.save()
+        self._calcular()
+        with self.sap_mocks():
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+        self.assertFalse(preview['ready_for_post'])
+        self.assertIn('conciliación', ' '.join(preview['errors']))

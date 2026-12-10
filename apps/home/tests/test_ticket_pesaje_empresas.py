@@ -66,6 +66,11 @@ class HistoricosPorEmpresaTests(TestCase):
             camion.save(update_fields=['CPA_CPATENTE'])
 
     def setUp(self):
+        entorno = patch.dict(os.environ, {
+            'SAP_SBH_ENVIRONMENT': 'QA', 'SAP_SBH_COMPANY_DB': 'SBO_TST_SBH_USD',
+        })
+        entorno.start()
+        self.addCleanup(entorno.stop)
         self.pestanas = {1: Client(), 2: Client()}
         self.pestanas[1].force_login(self.user)
         nombre_cookie = settings.SESSION_COOKIE_NAME
@@ -270,10 +275,14 @@ class HistoricosPorEmpresaTests(TestCase):
             self.assertEqual(respuesta.status_code, 404, respuesta.content)
             self.assertIn('asociados a otra', respuesta.json()['msg'])
 
-    def test_historico_sal_exige_ent_asociado_orden_y_folio_del_ciclo(self):
-        viejo = self.ahora - timedelta(days=30)
+    @patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'PROD', 'SAP_SBH_COMPANY_DB': 'SBO_SBH_USD'})
+    def test_fuera_qa_sal_exige_ent_asociado_orden_y_folio_del_ciclo(self):
+        viejo = self.ahora - timedelta(hours=2)
+        referencia = patch.object(views, '_referencia_operacional_ticket_entrada', return_value=viejo)
+        referencia.start()
+        self.addCleanup(referencia.stop)
         self.generar(2, 'ENT', viejo)
-        self.confirmar(2, 'Pesaje Entrada')
+        self.confirmar(2, 'Pesaje Entrada', historico=False)
         self.finalizar(2, 'Pesaje Entrada', True)
         for fecha, folio, razon in (
             (viejo - timedelta(hours=1), None, 'anterior al ENT'),

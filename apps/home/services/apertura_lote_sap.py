@@ -125,7 +125,7 @@ def codigos_hana(item):
 def codigos_terraview(item, citacion):
     """Asignaciones de otras citaciones SBH activas, incluso si su PATCH es incierto."""
     registros = DATO_OPERACION.objects.filter(
-        EP_NID_id=2, CAMP_NID__CA_CCODIGO=CAMPO,
+        EP_NID_id=2, CAMP_NID__CA_CCODIGO__in=[CAMPO, 'NJ_P1_ASIGNACIONES_LOTES'],
         CI_NID__CI_BARCHIVADO=False, CI_NID__CI_BHABILITADO=True,
     ).exclude(CI_NID=citacion)
     ocupados = set()

@@ -30,7 +30,8 @@ from django.db.models.functions import Replace, Upper, Cast
 
 from .models import *
 from .catalogo_insumos_terramar import (
-    CODIGOS_INSUMOS_RECEPCION_TERRAMAR,
+    CatalogoInsumosError, CatalogoNoDisponible, buscar_insumos,
+    validar_insumo, materializar_insumo, revertir_recepcion_fallida,
     queryset_insumos_recepcion_terramar,
 )
 from . import new_jersey_p2 as nj_p2
@@ -1911,6 +1912,7 @@ def _normalizar_documentos_recepcion_terramar(citaciones):
 
 
 @transaction.atomic
+@revertir_recepcion_fallida
 def CREAR_PLANIFICACION_CITACION(request):
     try:
         if request.method != 'POST':
@@ -2300,6 +2302,15 @@ def CREAR_PLANIFICACION_CITACION(request):
 
         if es_recepcion_terramar or es_despacho_terramar:
             for item in citaciones_data:
+                if es_recepcion_terramar:
+                    try:
+                        item['_insumo_validado'] = validar_insumo(
+                            Empresa, item.get('item_id'), item.get('codigo_sap', ''),
+                        )
+                    except CatalogoInsumosError as exc:
+                        return JsonResponse({'success': False, 'message': str(exc)},
+                                            status=503 if isinstance(exc, CatalogoNoDisponible) else 400)
+                    continue
                 item_id = str(item.get('item_id') or '').strip()
                 if not item_id.isdigit() or not (queryset_insumos_despacho_terramar(Empresa) if es_despacho_terramar else queryset_insumos_recepcion_terramar(Empresa)).filter(pk=int(item_id)).exists():
                     return JsonResponse({
@@ -3048,9 +3059,7 @@ def CREAR_PLANIFICACION_CITACION(request):
 
             item_maestro_id = 26
             if es_item_recepcion_terramar:
-                item_maestro = queryset_insumos_recepcion_terramar(Empresa).filter(pk=int(item.get('item_id'))).first()
-                if not item_maestro:
-                    return JsonResponse({'success': False, 'message': 'El insumo seleccionado no es válido.'}, status=400)
+                item_maestro = materializar_insumo(Empresa, item['_insumo_validado'])
                 item_maestro_id = item_maestro.id
                 item['codigo'] = item_maestro.IT_CCODIGO
                 item['insumo'] = item_maestro.IT_CNOMBRE
@@ -13898,6 +13907,15 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                 '¿Requiere apertura de lote? (consultado en SAP)': payload['apertura_lote']['requerida'],
             })
 
+        from apps.home.services import apertura_lote_new_jersey as apertura_nj
+        if apertura_nj.aplica(citacion):
+            url_apertura = reverse('new_jersey_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2'
+            payload['apertura_new_jersey'] = {
+                'resumen': apertura_nj.resumen(citacion),
+                'detalle_url': url_apertura,
+                'url': url_apertura if apertura_nj.puede_editar(request.user, citacion) else '',
+            }
+
         registrar_log_camion_no_planificado(
             request.user,
             citacion.EP_NID,
@@ -15057,6 +15075,7 @@ def PLANIFICACION_PROSESA_PISO1_GENERAR_LOTE_SAP(request, pk):
 
 
 def PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(request, pk):
+    from django.core.exceptions import ValidationError
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
     if not (
@@ -15078,6 +15097,8 @@ def PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(request, pk):
         return JsonResponse({
             'success': False, 'message': 'La generacion de lote solo aplica a New Jersey P1.'
         }, status=400)
+    if not request.user.is_active or not _usuario_tiene_acceso_empresa(request.user, 2):
+        return JsonResponse({'success': False, 'message': 'No tiene acceso a SBH.'}, status=403)
     mensaje_etapa = _validar_borrador_sap_peso_guia_disponible(citacion, request.user)
     if mensaje_etapa:
         return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
@@ -15085,8 +15106,15 @@ def PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP(request, pk):
     if error_destino:
         return JsonResponse({'success': False, 'message': error_destino}, status=409)
     try:
-        lote = generar_y_guardar_lote_sap_new_jersey_p1(citacion, request.user)
-    except (GoodsReceiptDraftError, SapDiApiError) as exc:
+        from apps.home.services import apertura_lote_new_jersey as apertura_nj
+        from apps.home import sap_recepcion_new_jersey as sap_nj
+        cantidad = sap_nj.technical.convertir_peso_salida_kg_a_cantidad_sap_mt(
+            Decimal(obtener_peso_informado_guia(citacion).replace(',', '.')))
+        batches = apertura_nj.preparar_lotes(citacion, request.user, cantidad)
+        lote = {'batch_number': ', '.join(b['BatchNumber'] for b in batches),
+                'item_code': sap_nj.resolver_item_code_new_jersey_p1(citacion),
+                'correlativo': None, 'sufijo': None, 'batches': batches}
+    except (GoodsReceiptDraftError, SapDiApiError, ValidationError, InvalidOperation) as exc:
         return JsonResponse({'success': False, 'message': str(exc)}, status=400)
     except Exception:
         logger.exception('No fue posible generar lote SAP New Jersey para citacion %s', pk)
@@ -15928,6 +15956,10 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'es_recepcion_prosesa_descarga_camion': es_recepcion_prosesa_camion,
             'es_recepcion_prosesa_contenedor_piso_1': es_recepcion_prosesa_piso_1_sap,
             'es_recepcion_new_jersey_p1': es_recepcion_new_jersey_p1_sap,
+            'apertura_new_jersey_url': (
+                reverse('new_jersey_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2'
+                if es_recepcion_new_jersey_p1_sap else ''
+            ),
             'di_ingreso_sap': (
                 resolver_datos_documentales_recepcion(citacion, detalle_planificacion).get('di') or ''
                 if es_recepcion_new_jersey_p1_sap else ''
@@ -19220,6 +19252,8 @@ def _qa_pesaje_habilitado(empresa_id):
 
 def _permitir_tickets_historicos(citacion):
     """Usa la empresa de la citacion, nunca la sesion ni QA_PESAJE global."""
+    if getattr(citacion, 'EP_NID_id', None) == ID_ACEITES_SBH:
+        return qa_feature_enabled(ID_ACEITES_SBH, 'QA_PESAJE_SBH')
     clave = {
         ID_ACEITES_SBH: 'QA_PESAJE_SBH',
         EMPRESA_TERRAMAR: 'QA_PESAJE_TERRAMAR',
@@ -19230,6 +19264,12 @@ def _permitir_tickets_historicos(citacion):
     if valor is None:
         valor = os.getenv(clave, 'False')
     return str(valor).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def _qa_sbh_tickets_sin_ventana(citacion):
+    """Política de pesaje por destino QA real; nunca depende del navegador."""
+    return (getattr(citacion, 'EP_NID_id', None) == ID_ACEITES_SBH
+            and qa_feature_enabled(ID_ACEITES_SBH, 'QA_PESAJE_SBH'))
 
 
 def _debug_ticket_pesaje(mensaje, **datos):
@@ -19799,6 +19839,7 @@ def _ticket_entrada_historico_bloqueado(citacion, metadata):
         _candidato_ticket_metadata(metadata), 'ENT', timezone.now(),
         referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
         permitir_historicos=_permitir_tickets_historicos(citacion),
+        qa_sbh_sin_ventana=_qa_sbh_tickets_sin_ventana(citacion),
     ))
 
 
@@ -20061,6 +20102,7 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=Fal
         folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
         buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
         permitir_historicos=_permitir_tickets_historicos(citacion),
+        qa_sbh_sin_ventana=_qa_sbh_tickets_sin_ventana(citacion),
     )
     return resultado.candidato is not None
 
@@ -20093,6 +20135,7 @@ def _mensaje_ticket_pesaje_no_valido(citacion, paso):
             patente=patente,
             buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
             permitir_historicos=_permitir_tickets_historicos(citacion),
+            qa_sbh_sin_ventana=_qa_sbh_tickets_sin_ventana(citacion),
         )
         if resultado.descartes:
             return _mensaje_sin_ticket_operacional(resultado, 'ENT', citacion)
@@ -39431,8 +39474,10 @@ def _nombres_ticket_reemplazados(citacion, tipo_ticket):
     return [nombre.strip() for valor in valores for nombre in str(valor).split(',') if nombre.strip()]
 
 
-def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nombres=None):
+def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nombres=None,
+                                    nombre_seleccionado=None):
     permitir_historicos = _permitir_tickets_historicos(citacion)
+    qa_sbh = _qa_sbh_tickets_sin_ventana(citacion)
     diagnostico = {} if permitir_historicos else None
     candidatos = ticket_pesaje_service.descubrir_candidatos(
         (TICKET_PESAJE_SHARED_PATH, TICKET_PESAJE_LOCAL_PATH),
@@ -39474,6 +39519,8 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
         validar_pdf=validar_pdf if permitir_historicos else None,
         ahora=ahora, patente=patente,
         folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
+        qa_sbh_sin_ventana=qa_sbh,
+        listar_validos=qa_sbh,
     )
     for candidato in candidatos:
         edad = ticket_pesaje_service.antiguedad(candidato.timestamp, ahora)
@@ -39490,12 +39537,24 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
             descarte.candidato.nombre, descarte.candidato.timestamp.isoformat(),
             descarte.motivo, descarte.citacion_asociada or '',
         )
+    elegido, ultimo = resultado.candidato, resultado.ultimo_disponible
+    if qa_sbh and nombre_seleccionado:
+        elegido = next((c for c in resultado.candidatos_validos if c.nombre == nombre_seleccionado), None)
+        ultimo = next((c for c in candidatos if c.nombre == nombre_seleccionado), None)
     return ticket_pesaje_service.ResultadoSeleccion(
-        resultado.candidato, resultado.descartes, resultado.ultimo_disponible, diagnostico,
+        elegido, resultado.descartes, ultimo, diagnostico, resultado.candidatos_validos,
     )
 
 
 def _mensaje_sin_ticket_operacional(resultado, tipo_ticket, citacion=None):
+    ultimo = resultado.ultimo_disponible
+    if ultimo and _qa_sbh_tickets_sin_ventana(citacion) and any(
+        d.candidato.nombre == ultimo.nombre and d.motivo == 'PATENTE_NO_COINCIDE'
+        for d in resultado.descartes
+    ):
+        return ('La patente del ticket no coincide con la operación actual. '
+                f'El PDF {ultimo.nombre} identifica {ultimo.patente_pdf or ultimo.patente}. '
+                'El nombre del archivo no sustituye la patente del PDF.')
     if _permitir_tickets_historicos(citacion):
         diagnostico = resultado.diagnostico or {}
         if any(d.motivo == 'YA_ASOCIADO_OTRA_CITACION' for d in resultado.descartes):
@@ -39697,9 +39756,25 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             return JsonResponse({'valid': True, 'guardado': True, **payload_existente})
 
         nombres_reemplazados = _nombres_ticket_reemplazados(citacion, tipo_ticket)
+        qa_sbh = _qa_sbh_tickets_sin_ventana(citacion)
+        token = None
+        nombre_seleccionado = params.get('archivo') if qa_sbh else None
+        if qa_sbh and request.method == 'POST' and accion == 'confirmar':
+            try:
+                token = signing.loads(
+                    str(params.get('preview_token') or ''), salt=TICKET_PESAJE_TOKEN_SALT,
+                    max_age=TICKET_PESAJE_TOKEN_MAX_AGE,
+                )
+            except signing.SignatureExpired:
+                return JsonResponse({'valid': False, 'msg': 'La previsualización expiró. Utilice "Buscar nuevamente".'}, status=409)
+            except signing.BadSignature:
+                return JsonResponse({'valid': False, 'msg': 'Confirmación de ticket inválida.'}, status=400)
+            # Se confirma el candidato revisado, aunque aparezca otro más nuevo.
+            nombre_seleccionado = token.get('archivo')
         resultado = _seleccionar_ticket_operacional(
             citacion, tipo_ticket, patente_normalizada,
             excluir_nombres=nombres_reemplazados,
+            **({'nombre_seleccionado': nombre_seleccionado} if qa_sbh else {}),
         )
         if not resultado.candidato:
             ultimo = resultado.ultimo_disponible
@@ -39720,7 +39795,7 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             if accion != 'confirmar':
                 return JsonResponse({'valid': False, 'msg': 'Acción de ticket inválida.'}, status=400)
             try:
-                token = signing.loads(
+                token = token or signing.loads(
                     str(params.get('preview_token') or ''),
                     salt=TICKET_PESAJE_TOKEN_SALT,
                     max_age=TICKET_PESAJE_TOKEN_MAX_AGE,
@@ -39757,9 +39832,15 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
         )
         datos_ticket['fecha_hora_ticket'] = candidato.timestamp
         if request.method == 'GET':
-            return JsonResponse(_payload_previsualizacion_ticket(
+            payload = _payload_previsualizacion_ticket(
                 citacion, paso_nombre, patente_normalizada, candidato, datos_ticket,
-            ))
+            )
+            if qa_sbh:
+                payload['candidatos'] = [{
+                    'archivo': c.nombre, 'folio': c.folio,
+                    'fecha_hora': c.timestamp.strftime('%d/%m/%Y %H:%M:%S'),
+                } for c in resultado.candidatos_validos]
+            return JsonResponse(payload)
 
         with transaction.atomic():
             _bloquear_confirmacion_ticket_pesaje(candidato.nombre, candidato.folio, candidato.patente)
@@ -41572,6 +41653,22 @@ def _secuencia_recepcion_terramar_puede_cambiar(citacion):
     )
 
 
+def catalogo_recepcion_terramar(request):
+    if request.method != 'GET':
+        return JsonResponse({'error': 'Método no permitido.'}, status=405)
+    empresa_id = Verificar_empresa(request)
+    if str(empresa_id) != '1':
+        return JsonResponse({'error': 'Seleccione la empresa Terramar.'}, status=400)
+    if not (request.user.is_superuser or usuario_es_planificador(request.user)
+            or validar_perfiles_activos(request.user.id, 'pla_addone')
+            or validar_perfiles_activos(request.user.id, 'pla_listone')):
+        return JsonResponse({'error': 'No tiene permisos para consultar insumos.'}, status=403)
+    try:
+        return JsonResponse(buscar_insumos(empresa_id, request.GET.get('q', '')))
+    except CatalogoInsumosError as exc:
+        return JsonResponse({'error': str(exc)}, status=400)
+
+
 def editar_citacion_recepcion_terramar(request, pk):
     citacion, error = _citacion_recepcion_terramar_editable(request, pk)
     if error:
@@ -41589,6 +41686,11 @@ def editar_citacion_recepcion_terramar(request, pk):
             citacion.TAR_NID_id,
             citacion.RUT_NID_id,
         )
+        insumos = buscar_insumos(citacion.EP_NID_id, '')['results']
+        # El histórico solo se ofrece a su propia citación, aunque no sea elegible.
+        if item and not any(str(x['id']) == str(item.IT_NID_id) for x in insumos):
+            insumos.append({'id': str(item.IT_NID_id), 'codigo': item.IT_NID.IT_CCODIGO,
+                            'nombre': item.IT_NID.IT_CNOMBRE})
         return JsonResponse({
             'success': True,
             'fecha_llegada': fecha.strftime('%Y-%m-%d') if fecha else '',
@@ -41597,7 +41699,7 @@ def editar_citacion_recepcion_terramar(request, pk):
             'item_id': item.IT_NID_id if item else '',
             'secuencia_id': citacion.SC_NID_id,
             'puede_cambiar_secuencia': _secuencia_recepcion_terramar_puede_cambiar(citacion),
-            'insumos': [{'id': x.id, 'codigo': x.IT_CCODIGO, 'nombre': x.IT_CNOMBRE} for x in queryset_insumos_recepcion_terramar(citacion.EP_NID_id)],
+            'insumos': insumos,
             'secuencias': [{'id': x.id, 'codigo': x.SE_CCODIGO, 'nombre': x.SE_CNOMBRE} for x in queryset_secuencias_recepcion_terramar(citacion.EP_NID_id)],
             'detalle': {
                 'contenedor_crt': detalle.RTD_CCONTENEDOR_CRT if detalle else '', 'bodega': detalle.RTD_CBODEGA if detalle else '',
@@ -41624,11 +41726,19 @@ def editar_citacion_recepcion_terramar(request, pk):
         hora_citacion = datetime.strptime(str(request.POST.get('hora_citacion') or ''), '%H:%M').time()
     except ValueError:
         return JsonResponse({'error': 'Fecha u hora de citación inválida.'}, status=400)
-    if not item_id.isdigit() or not secuencia_id.isdigit():
+    if not item_id or not secuencia_id.isdigit():
         return JsonResponse({'error': 'Debe seleccionar un insumo y flujo operacional válidos.'}, status=400)
-    item = queryset_insumos_recepcion_terramar(citacion.EP_NID_id).filter(pk=item_id).first()
+    historico = CITACION_ITEM.objects.filter(CI_NID=citacion, EP_NID_id=citacion.EP_NID_id,
+                                           IT_NID__EP_NID_id=citacion.EP_NID_id).select_related('IT_NID').first()
+    item = historico.IT_NID if historico and str(historico.IT_NID_id) == item_id else None
+    insumo_validado = None
+    if not item:
+        try:
+            insumo_validado = validar_insumo(citacion.EP_NID_id, item_id)
+        except CatalogoInsumosError as exc:
+            return JsonResponse({'error': str(exc)}, status=503 if isinstance(exc, CatalogoNoDisponible) else 400)
     secuencia = queryset_secuencias_recepcion_terramar(citacion.EP_NID_id).filter(pk=secuencia_id).first()
-    if not item or not secuencia:
+    if not secuencia:
         return JsonResponse({'error': 'El insumo o flujo no corresponde a Recepción Terramar de la empresa activa.'}, status=400)
     if CITACION_ITEM.objects.filter(CI_NID=citacion).count() > 1:
         return JsonResponse({'error': 'La citación tiene más de un insumo asociado; requiere regularización antes de editar.'}, status=409)
@@ -41668,6 +41778,8 @@ def editar_citacion_recepcion_terramar(request, pk):
         editable, motivo, evidencia = citacion_recepcion_terramar_es_editable(citacion)
         if not editable:
             return JsonResponse({'error': motivo, 'evidencia': evidencia}, status=409)
+        if insumo_validado:
+            item = materializar_insumo(citacion.EP_NID_id, insumo_validado)
         citacion.CI_FFECHACITACION = timezone.make_aware(datetime.combine(fecha_llegada, hora_citacion), timezone.get_current_timezone())
         citacion.CI_CNUMERODOCUMENTO = campos['numero_guia']
         citacion.SC_NID = secuencia

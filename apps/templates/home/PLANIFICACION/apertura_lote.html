@@ -18,9 +18,13 @@
   <header class="mb-4">
    <p class="text-muted mb-1">SBH · Planificación #{{ citacion.PL_NID_id }} · Citación #{{ citacion.pk }}</p>
    <h1 class="h3">Apertura de lotes</h1>
+   {% if new_jersey %}<p>New Jersey · Esta apertura se guarda en TerraView. Los lotes se enviarán en el ingreso SAP de P1 y se reutilizarán en el traslado de P3.</p>{% endif %}
+   {% if aviso_apertura %}<p class="alert alert-warning">{{ aviso_apertura }}</p>{% endif %}
+   {% if solo_lectura %}<p class="alert alert-info">Consulta de apertura. Para corregirla, Asistente de Recepción debe abrir el Ingreso de camión antes del envío SAP. Si el registro ya avanzó, solicite regularización a Operaciones.</p>{% endif %}
   </header>
   <form id="apertura-form" data-volver-url="{{ volver_url }}" data-unidad-fija-mt="{{ unidad_fija_mt|yesno:'true,false' }}" data-sui-comun="{{ sui_comun_aplica|yesno:'true,false' }}" data-sui-max-sap="{{ sui_comun_max_sap }}" novalidate>
    {% csrf_token %}
+   <fieldset {% if solo_lectura %}disabled{% endif %}>
    <section class="card"><div class="card-body row">
     <div class="col-md-4 mb-3"><label for="numero-guia">Número de guía proveedor <span class="text-danger">*</span></label>
      <input id="numero-guia" maxlength="128" class="form-control" value="{{ detalle.numero_guia }}" required>
@@ -64,6 +68,8 @@
     <button type="button" class="btn btn-outline-secondary" id="terminar-volver">Terminar y volver</button>
     <span id="estado-guardado" role="status" aria-live="polite"></span>
    </div>
+   </fieldset>
+   {% if solo_lectura %}<a class="btn btn-outline-secondary" href="{{ volver_url }}">Volver a la recepción</a>{% endif %}
   </form>
   <dialog id="volver-dialogo" aria-labelledby="volver-titulo">
    <h2 class="h5" id="volver-titulo">Hay cambios sin guardar</h2>

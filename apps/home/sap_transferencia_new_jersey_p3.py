@@ -6,6 +6,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 from requests.exceptions import HTTPError
@@ -20,6 +21,7 @@ from .models import (
     OPERACION_NEW_JERSEY, OPERACION_NEW_JERSEY_PROCESO, OPERACION_PLANTA_LOG,
 )
 from .sap_di_api import _rows
+from .services import apertura_lote_new_jersey as apertura_nj
 from .sap_recepcion_new_jersey import (
     get_new_jersey_virtual_warehouse,
     get_purchase_delivery_note_new_jersey_p1_status,
@@ -561,8 +563,13 @@ def build_stock_transfer_new_jersey_p3(citacion):
         str(get_new_jersey_virtual_warehouse() or '').strip(),
         destino_vigente_p3(citacion),
     )
-    lote_info = obtener_lote_sap_new_jersey_p1(p1)
-    lote = str(lote_info.get('batch_number') or '').strip()
+    ingreso_status = get_purchase_delivery_note_new_jersey_p1_status(p1)
+    try:
+        batches = apertura_nj.lotes_confirmados_p1(p1, ingreso_status)
+    except (ValidationError, ValueError, KeyError, TypeError) as exc:
+        batches = []
+        errors.append(' '.join(exc.messages) if isinstance(exc, ValidationError) else 'Los lotes P1 son inválidos; solicite conciliación SAP.')
+    lote = ', '.join(b['BatchNumber'] for b in batches)
     detalle = getattr(citacion, 'detalle_operacional', None)
     source.update({
         'guia': str(citacion.CI_CNUMERODOCUMENTO or '').strip(),
@@ -584,9 +591,9 @@ def build_stock_transfer_new_jersey_p3(citacion):
         errors.append('La bodega virtual y el TK destino deben ser distintos.')
     if not lote:
         errors.append('P1 no tiene un lote SAP persistido para reutilizar en P3.')
-    elif str(lote_info.get('item_code') or '').strip() != item:
-        errors.append('El lote SAP P1 corresponde a otro ItemCode.')
-    ingreso_status = get_purchase_delivery_note_new_jersey_p1_status(p1)
+    lineas_p1 = (ingreso_status.get('request_json') or {}).get('DocumentLines') or []
+    if lineas_p1 and str(lineas_p1[0].get('ItemCode') or '').strip() != item:
+        errors.append('Los lotes SAP P1 corresponden a otro ItemCode.')
     solicitud_status = estado_solicitud_traslado_new_jersey_p2(p2)
     source.update({
         'ingreso_p1_docentry': ingreso_status.get('docentry'),
@@ -608,6 +615,14 @@ def build_stock_transfer_new_jersey_p3(citacion):
     except ValueError as exc:
         peso, cantidad = None, None
         errors.append(str(exc))
+    if batches and cantidad is not None:
+        nuevo = (ingreso_status.get('request_json') or {}).get('Reference1') == 'TV_NJ_P1'
+        if len(batches) == 1 and not nuevo:
+            # Compatibilidad con el traslado parcial de un único lote ya aprobado.
+            batches = [{**batches[0], 'Quantity': float(cantidad)}]
+        elif sum((Decimal(str(b['Quantity'])) for b in batches), Decimal('0')) != cantidad:
+            errors.append('El peso real de P3 difiere de la suma de lotes confirmados en P1. La distribución de diferencias entre lotes New Jersey está pendiente. Solicite regularización a Operaciones; no se ajustará ningún lote ni se enviará el traslado.')
+    source['batch_numbers'] = batches
     if result['status']['bloqueada']:
         errors.append('La transferencia SAP ya fue creada o tiene envio pendiente de conciliacion.')
     if errors:
@@ -628,14 +643,10 @@ def build_stock_transfer_new_jersey_p3(citacion):
             errors.append('El peso real supera la cantidad ingresada a bodega virtual.')
         articulo = consultar_articulo_y_bodegas_prosesa(schema, item, origen, destino)
         source['unidad_sap'] = articulo.get('unit')
-        stock = consultar_stock_lote_prosesa(schema, item, origen, lote)
-        source.update({
-            'stock_lote_mt': float(stock['stock']),
-            'stock_lote_disponible_mt': float(stock['available']),
-            'remanente_lote_mt': float(stock['available'] - cantidad),
-        })
-        if stock['available'] < cantidad:
-            errors.append('Stock disponible del lote en bodega virtual insuficiente.')
+        for batch in batches:
+            stock = consultar_stock_lote_prosesa(schema, item, origen, batch['BatchNumber'])
+            if stock['available'] < Decimal(str(batch['Quantity'])):
+                errors.append(f"Stock disponible del lote {batch['BatchNumber']} en bodega virtual insuficiente.")
         source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
         existente = buscar_transferencia_sap_new_jersey_p3(schema, citacion.id)
         if existente:
@@ -660,7 +671,7 @@ def build_stock_transfer_new_jersey_p3(citacion):
         'StockTransferLines': [{
             'ItemCode': item, 'Quantity': float(cantidad),
             'FromWarehouseCode': origen, 'WarehouseCode': destino,
-            'BatchNumbers': [{'BatchNumber': lote, 'Quantity': float(cantidad)}],
+            'BatchNumbers': batches,
         }],
     }
     result['ready_for_post'] = True
@@ -729,14 +740,16 @@ def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
             existente = buscar_transferencia_sap_new_jersey_p3(config.company_db, citacion.id)
             if existente:
                 return {'success': False, 'message': 'La transferencia SAP de esta P3 ya existe.', 'status': existente}
-            obtener_peso_real_new_jersey_p3_para_sap(bloqueada)
-            stock = consultar_stock_lote_prosesa(
-                config.company_db, source['item_code'], source['origen'], source['batch_number'],
-            )
+            peso_vigente = _decimal(obtener_peso_real_new_jersey_p3_para_sap(bloqueada)) / Decimal('1000')
+            if peso_vigente != _decimal(source['quantity_mt']):
+                raise ValueError('El peso real cambió. Previsualice nuevamente.')
+            for batch in payload['StockTransferLines'][0]['BatchNumbers']:
+                stock = consultar_stock_lote_prosesa(
+                    config.company_db, source['item_code'], source['origen'], batch['BatchNumber'])
+                if stock['available'] < _decimal(batch['Quantity']):
+                    raise ValueError(f"Stock disponible del lote {batch['BatchNumber']} insuficiente antes de enviar.")
         except Exception as exc:
             return {'success': False, 'message': f'No fue posible revalidar antes de enviar: {exc}'}
-        if stock['available'] < _decimal(source['quantity_mt']):
-            return {'success': False, 'message': 'Stock disponible del lote insuficiente antes de enviar.'}
         log = OPERACION_PLANTA_LOG.objects.create(
             US_NID=usuario, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
             CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA,

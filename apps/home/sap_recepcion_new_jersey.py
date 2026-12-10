@@ -8,11 +8,13 @@ import os
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 from requests import HTTPError
 
-from apps.home.models import CAMPO, CITACION, DATO_OPERACION, OPERACION_PLANTA_LOG
+from apps.home.models import CAMPO, CITACION, DATO_OPERACION, EMPRESA, OPERACION_PLANTA_LOG
+from apps.home.services import apertura_lote_new_jersey as apertura_nj
 from apps.integrations.sap_b1 import sap_recepcion as technical
 from apps.integrations.sap_b1.service_layer_probe import (
     SapServiceLayerClient,
@@ -39,6 +41,17 @@ def generar_lote_sap_new_jersey_p1(
 
 
 def obtener_lote_sap_new_jersey_p1(citacion: CITACION) -> dict[str, Any]:
+    asignacion = DATO_OPERACION.objects.filter(
+        CI_NID=citacion, EP_NID_id=2,
+        CAMP_NID__CA_CCODIGO=apertura_nj.CAMPO_ASIGNACIONES).order_by('-pk').first()
+    if asignacion:
+        try:
+            datos = json.loads(asignacion.DO_CVALOR)
+            batches = datos.get('batches') or []
+            return {'item_code': datos.get('item_code'), 'batches': batches,
+                    'batch_number': ', '.join(b['BatchNumber'] for b in batches)}
+        except (TypeError, ValueError, KeyError):
+            return {}
     raw = technical._dato_valor(citacion, CAMPO_LOTE_SAP_NEW_JERSEY_P1)
     if not raw:
         return {}
@@ -264,11 +277,12 @@ def get_purchase_delivery_note_new_jersey_p1_status(citacion: CITACION) -> dict[
         }
     data = technical._parse_log_json(log)
     response = data.get("response") or {}
-    sent = bool(data.get("success")) and log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
+    sent = bool(data.get("success")) and bool(technical._clean_int(response.get("DocEntry") or response.get("docentry"))) and log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
     return {
         "sent": sent,
         "created": sent,
         "outcome_unknown": bool(data.get("outcome_unknown")),
+        'company_db': data.get('company_db'),
         "local_status": "Ingreso SAP creado" if sent else "Ingreso SAP no confirmado",
         "sap_status": "Creado en SAP" if sent else "No confirmado en SAP",
         "endpoint": "/PurchaseDeliveryNotes",
@@ -345,6 +359,14 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
         errors.append("Falta ItemCode de New Jersey Proceso 1.")
     if peso_kg is None or peso_kg <= 0:
         errors.append("Falta SAP_PESO_INFORMADO_GUIA valido y positivo, capturado por Asistente Recepcion.")
+    if (str(citacion.SC_NID.SE_CCODIGO).endswith('_CON_CALIDAD')
+            and not str(datos_ingreso['recepcion'].get('contenedor') or '').strip()):
+        errors.append('Falta el contenedor obligatorio de New Jersey. Complete Ingreso de camión antes de contabilizar.')
+    if quantity_mt is not None:
+        try:
+            apertura_nj.validar_para_contabilizar(citacion, quantity_mt)
+        except (ValidationError, technical.GoodsReceiptDraftError, apertura_nj.CatalogoSernapescaNoDisponible) as exc:
+            errors.extend(exc.messages if isinstance(exc, ValidationError) else [str(exc)])
     errors.extend(folio_errors)
     if errors:
         return result
@@ -433,31 +455,31 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
             "U_NXFlote": fechas["fecha_vencimiento"],
             "U_SUI": documentos["sui"],
             "U_HCO_BOOKING": documentos["booking"],
+            "U_NXContenedor": datos_ingreso['recepcion'].get('contenedor', ''),
         }
         document_line.update({
             campo: valor for campo, valor in udf_linea.items()
             if technical._clean_text(valor)
         })
         if managed == "tyes":
-            lote = obtener_lote_sap_new_jersey_p1(citacion)
-            error_lote = validar_lote_sap_new_jersey_p1(lote, item_code)
-            if error_lote:
-                errors.append(error_lote)
+            try:
+                batches = apertura_nj.preparar_lotes(citacion, citacion.US_NID, quantity_mt)
+            except (ValidationError, ValueError, apertura_nj.CatalogoSernapescaNoDisponible) as exc:
+                errors.extend(exc.messages if isinstance(exc, ValidationError) else [str(exc)])
                 return result
-            document_line["BatchNumbers"] = [{
-                "BatchNumber": lote["batch_number"],
-                "Quantity": technical._json_safe(quantity_mt),
-            }]
-            source["lote_sap"] = lote
-            validations.append("Lote New Jersey persistido y validado para este ItemCode.")
+            document_line['BatchNumbers'] = batches
+            source['lotes_sap'] = batches
+            validations.append('Apertura New Jersey validada; todos los lotes conservan cantidades, fechas y Sernapesca.')
         else:
-            validations.append("ItemCode sin gestion por lote; no se agrega BatchNumbers.")
+            errors.append('El artículo de la apertura New Jersey no está administrado por lotes. Regularice el artículo y la apertura con SAP antes de contabilizar.')
+            return result
         result["payload"] = {
             "DocType": "dDocument_Items",
             "DocDate": fecha_sap, "DocDueDate": fecha_sap, "TaxDate": fecha_sap,
             "CardCode": order["CardCode"],
             "FolioPrefixString": folio_prefix, "FolioNumber": folio_number,
             "Series": technical._draft_series(citacion.EP_NID_id),
+            'Reference1': 'TV_NJ_P1', 'Reference2': str(citacion.pk),
             "DocumentLines": [document_line],
         }
         transporte = datos_ingreso["transporte"]
@@ -488,11 +510,12 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
 
 
 def _guardar_log(citacion, user, payload, *, success, response=None, status_code=None,
-                 sap_error=None, outcome_unknown=False):
+                 sap_error=None, outcome_unknown=False, company_db=None):
     data = {
         "success": success, "outcome_unknown": outcome_unknown,
         "payload": payload, "response": response or {},
         "status_code": status_code, "sap_error": sap_error or {},
+        'company_db': company_db,
     }
     return OPERACION_PLANTA_LOG.objects.create(
         US_NID=user, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
@@ -506,77 +529,143 @@ def _guardar_log(citacion, user, payload, *, success, response=None, status_code
     )
 
 
+def _permiso_contabilizar(citacion, user):
+    from apps.home import views
+    if not (apertura_nj.aplica(citacion) and user.is_active
+            and views._usuario_tiene_acceso_empresa(user, 2)
+            and (views.usuario_es_asistente_recepcion(user)
+                 or views.usuario_es_asistente_cd(user) or user.is_superuser)
+            and citacion.CI_BHABILITADO and not citacion.CI_BARCHIVADO):
+        return 'No tiene permiso para contabilizar esta recepción New Jersey de SBH.'
+    return views._validar_borrador_sap_peso_guia_disponible(citacion, user)
+
+
+def _documento_coincide(documento, payload):
+    """Comprueba el documento definitivo, incluidas todas sus filas de lote."""
+    from decimal import Decimal, InvalidOperation
+    if not technical._clean_int(documento.get('DocEntry')) or documento.get('Cancelled') == 'tYES':
+        return False
+    def igual(valor, esperado, campo):
+        if campo in {'Quantity', 'BaseEntry', 'BaseLine', 'BaseType', 'FolioNumber', 'BaseLineNumber'}:
+            try:
+                return Decimal(str(valor)) == Decimal(str(esperado))
+            except InvalidOperation:
+                return False
+        if campo.endswith('Date'):
+            return str(valor or '')[:10] == str(esperado or '')[:10]
+        return str(valor or '') == str(esperado or '')
+    for campo in ('CardCode', 'Reference1', 'Reference2', 'FolioPrefixString', 'FolioNumber'):
+        if campo in payload and not igual(documento.get(campo), payload[campo], campo):
+            return False
+    esperadas, actuales = payload.get('DocumentLines') or [], documento.get('DocumentLines') or []
+    if len(esperadas) != len(actuales):
+        return False
+    for esperada, actual in zip(esperadas, actuales):
+        for campo, valor in esperada.items():
+            if campo not in {'BatchNumbers', 'LineNum'} and not igual(actual.get(campo), valor, campo):
+                return False
+        recibidos = {b.get('BatchNumber'): b for b in actual.get('BatchNumbers') or []}
+        batches = esperada.get('BatchNumbers') or []
+        if len(recibidos) != len(batches):
+            return False
+        for batch in batches:
+            recibido = recibidos.get(batch['BatchNumber'], {})
+            if any(not igual(recibido.get(campo), valor, campo) for campo, valor in batch.items()):
+                return False
+    return True
+
+
+def _finalizar_intento(log, *, success, response=None, error=None, uncertain=False, status_code=None):
+    datos = technical._parse_log_json(log)
+    datos.update(success=success, response=response or {}, sap_error=error or {},
+                 outcome_unknown=uncertain, status_code=status_code)
+    log.OPL_COBSERVACION = json.dumps(datos, ensure_ascii=False)
+    log.OPL_CESTADO = (OPERACION_PLANTA_LOG.ESTADO_COMPLETADO if success
+                      else OPERACION_PLANTA_LOG.ESTADO_PENDIENTE)
+    log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
+
+
+def _conciliar_ingreso(citacion, user, status):
+    """Solo GET: un resultado incierto nunca habilita otro POST automáticamente."""
+    payload = status.get('request_json') or {}
+    if payload.get('Reference1') != 'TV_NJ_P1' or payload.get('Reference2') != str(citacion.pk):
+        return {'success': False, 'message': 'Intento histórico incierto sin referencia inequívoca. Solicite conciliación SAP manual; no se reenviará.'}
+    client = None
+    try:
+        config = load_config(citacion.EP_NID_id)
+        if status.get('company_db') and status['company_db'] != config.company_db:
+            raise ValueError('La sociedad SAP cambió respecto del intento original. Restaure el destino antes de conciliar.')
+        client = SapServiceLayerClient(config)
+        client.login()
+        pagina = client.get_json(
+            "PurchaseDeliveryNotes?$select=DocEntry&$top=2&$filter=Reference1 eq 'TV_NJ_P1' and Reference2 eq '" + str(citacion.pk) + "'",
+            'Conciliar ingreso New Jersey P1')
+        encontrados = pagina.get('value') or []
+        if len(encontrados) != 1:
+            raise ValueError('SAP no devuelve un único documento definitivo. Mantenga el bloqueo y solicite conciliación.')
+        documento = client.get_json(f"PurchaseDeliveryNotes({int(encontrados[0]['DocEntry'])})", 'Verificar ingreso New Jersey P1')
+        if not _documento_coincide(documento, payload):
+            raise ValueError('El documento SAP difiere del ingreso solicitado. Solicite conciliación; no se reenviará.')
+        _guardar_log(citacion, user, payload, success=True, response=documento, company_db=config.company_db)
+        return {'success': True, 'reused': True, 'message': 'Ingreso existente verificado en SAP. No se volvió a contabilizar.',
+                'status': get_purchase_delivery_note_new_jersey_p1_status(citacion)}
+    except Exception as exc:
+        return {'success': False, 'message': f'No se pudo conciliar el ingreso SAP: {exc}'}
+    finally:
+        if client:
+            client.logout()
+
+
 @citation_destination
 def send_purchase_delivery_note_new_jersey_p1_to_sap(citacion: CITACION, user) -> dict[str, Any]:
     if not es_recepcion_new_jersey_p1_sap(citacion):
-        return {"success": False, "message": "La citacion no corresponde a New Jersey Proceso 1."}
-    # El bloqueo de la citacion serializa doble click y doble POST del mismo documento.
-    with transaction.atomic():
-        CITACION.objects.select_for_update().get(pk=citacion.pk, CI_BARCHIVADO=False)
+        return {'success': False, 'message': 'La citación no corresponde a New Jersey P1.'}
+    # La intención se confirma en BD ANTES del POST. Otro clic ve ENVIANDO y
+    # solo puede conciliar. durable impide perder la intención en un rollback externo.
+    with transaction.atomic(durable=True):
+        EMPRESA.objects.select_for_update().get(pk=2)
+        citacion = CITACION.objects.select_for_update(of=('self',)).select_related('PL_NID', 'SC_NID').get(
+            pk=citacion.pk, EP_NID_id=2, CI_BARCHIVADO=False)
+        permiso = _permiso_contabilizar(citacion, user)
+        if permiso:
+            return {'success': False, 'message': permiso}
         status = get_purchase_delivery_note_new_jersey_p1_status(citacion)
-        if status["sent"] or status.get("outcome_unknown"):
-            return {
-                "success": False,
-                "message": (
-                    "Ya existe un Ingreso SAP para esta citacion; el reenvio esta bloqueado."
-                    if status["sent"] else
-                    "El resultado del intento anterior no se pudo confirmar; revisar SAP antes de reintentar."
-                ),
-                "existing": status,
-            }
-        preview = build_purchase_delivery_note_new_jersey_p1(citacion)
-        if not preview["ready_for_post"]:
-            return {
-                "success": False, "message": (preview.get("errors") or ["Previsualizacion invalida. No se envio a SAP."])[0],
-                "preview": preview,
-            }
-        payload = preview["payload"]
-        try:
+        if status['sent']:
+            return {'success': True, 'reused': True, 'message': 'El ingreso SAP ya está confirmado; no se reenviará.', 'status': status}
+        if not status.get('outcome_unknown'):
+            preview = build_purchase_delivery_note_new_jersey_p1(citacion)
+            if not preview['ready_for_post']:
+                return {'success': False, 'message': (preview.get('errors') or ['Ingreso inválido.'])[0], 'preview': preview}
+            payload = preview['payload']
             config = load_config(citacion.EP_NID_id, for_write=True)
-            client = SapServiceLayerClient(config)
-            try:
-                client.login()
-                posted = client.post_purchase_delivery_note(payload)
-            finally:
-                client.logout()
-        except HTTPError as exc:
-            error = technical._extract_sap_error(exc)
-            status_code = error.get("status_code")
-            uncertain = status_code is None or int(status_code) >= 500
-            _guardar_log(citacion, user, payload, success=False, sap_error=error,
-                         status_code=status_code, outcome_unknown=uncertain)
-            return {
-                "success": False,
-                "message": (
-                    "SAP no confirmo el resultado; revisar antes de reintentar."
-                    if uncertain else technical._sap_error_message(error) or str(exc)
-                ),
-                "sap_error": error, "preview": preview,
-            }
-        except Exception as exc:
-            # Un timeout tras POST deja resultado incierto: bloquear reenvio automatico.
-            _guardar_log(citacion, user, payload, success=False,
-                         sap_error={"message": str(exc)}, outcome_unknown=True)
-            return {
-                "success": False,
-                "message": "No se pudo confirmar el resultado SAP; revisar antes de reintentar.",
-                "preview": preview,
-            }
-        response = posted.get("data") or {}
-        if not (response.get("DocEntry") or response.get("docentry")):
-            _guardar_log(citacion, user, payload, success=False,
-                         response=response, status_code=posted.get("status_code"),
-                         outcome_unknown=True)
-            return {
-                "success": False,
-                "message": "SAP no confirmo DocEntry; revisar el documento antes de reintentar.",
-                "preview": preview, "response": response,
-            }
-        _guardar_log(citacion, user, payload, success=True, response=response,
-                     status_code=posted.get("status_code"))
-        return {
-            "success": True, "message": "Ingreso SAP creado.",
-            "status_code": posted.get("status_code"), "response": response,
-            "preview": preview, "endpoint": "/PurchaseDeliveryNotes",
-            "status": get_purchase_delivery_note_new_jersey_p1_status(citacion),
-        }
+            log = _guardar_log(citacion, user, payload, success=False, outcome_unknown=True,
+                               company_db=config.company_db)
+    if status.get('outcome_unknown'):
+        return _conciliar_ingreso(citacion, user, status)
+    client = SapServiceLayerClient(config)
+    post_iniciado = False
+    try:
+        client.login()
+        post_iniciado = True
+        posted = client.post_purchase_delivery_note(payload)
+        respuesta = posted.get('data') or {}
+        docentry = technical._clean_int(respuesta.get('DocEntry'))
+        if not docentry:
+            raise ValueError('SAP respondió sin DocEntry definitivo.')
+        documento = client.get_json(f'PurchaseDeliveryNotes({docentry})', 'Verificar documento definitivo New Jersey')
+        if not _documento_coincide(documento, payload):
+            raise ValueError('El documento definitivo SAP no coincide con el ingreso y sus lotes.')
+        _finalizar_intento(log, success=True, response=documento, status_code=posted.get('status_code'))
+        return {'success': True, 'message': 'Ingreso SAP verificado.', 'preview': preview,
+                'response': documento, 'endpoint': '/PurchaseDeliveryNotes',
+                'status': get_purchase_delivery_note_new_jersey_p1_status(citacion)}
+    except Exception as exc:
+        code = getattr(getattr(exc, 'response', None), 'status_code', None)
+        rechazado = not post_iniciado or isinstance(exc, HTTPError) and code and 400 <= code < 500
+        _finalizar_intento(log, success=False, error={'message': str(exc)},
+                           uncertain=not rechazado, status_code=code)
+        return {'success': False, 'preview': preview,
+                'message': ('SAP rechazó el ingreso. La apertura se conserva para corregir y reintentar. '
+                            if rechazado else 'Resultado SAP incierto. El próximo intento verificará si existe el documento antes de cualquier reenvío. ') + str(exc)}
+    finally:
+        client.logout()

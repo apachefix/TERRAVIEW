@@ -1129,6 +1129,7 @@
         $('#rt_guardar_temporal').text('Crear');
         $('#rt_empresa_transporte,#rt_conductor').empty().val(null).trigger('change.select2');
         $('#rt_empresa_transporte_id,#rt_conductor_id,#rt_ruta_id,#rt_tarifa_id').val('');
+        $('#rt_insumo').val('').trigger('change.select2');
         $('#rt_codigo_pais').val('+56');
         limpiarErrorDocumentoConductorRecepcionTerramar();
         actualizarAyudaDocumentoConductorRecepcionTerramar();
@@ -1151,7 +1152,7 @@
         $('#rt_guardar_temporal').text('Guardar cambios');
         $('#rt_fecha_llegada').val(item.fecha_llegada || '');
         $('#rt_contenedor_crt').val(item.contenedor_crt || '');
-        $('#rt_insumo').val(String(item.item_id || ''));
+        $('#rt_insumo').val(String(item.item_id || '')).trigger('change.select2');
         $('#rt_bodega').val(item.bodega || '');
         $('#rt_numero_guia').val(item.numero_guia || '');
         $('#rt_hora_citacion').val(item.hora_citacion || '');
@@ -1175,6 +1176,7 @@
     }
 
     function inicializarRecepcionTerramar() {
+        inicializarCatalogoInsumosTerramar('#rt_insumo', '#ModalCrearRecepcionTerramar');
         if ($('#rt_empresa_transporte').data('rt-inicializado')) return;
         $('#rt_empresa_transporte').data('rt-inicializado', true).select2({placeholder:'Seleccione empresa transporte',allowClear:true,width:'100%',dropdownParent:$('#ModalCrearRecepcionTerramar'),ajax:{url:'{% url "ajax_transportistas_ingreso_camion" %}',dataType:'json',delay:250,data:function(params){return {q:params.term||'',empresa_id:$('#empresa_id').val(),estricto_empresa:'1'};},processResults:function(data){return {results:data.results||[]};}}}).on('select2:select',function(e){$('#rt_empresa_transporte_id').val(e.params.data.socionegocio_id||''); $('#rt_conductor').val(null).trigger('change'); $('#rt_conductor_id').val(''); cargarRutasTransportistaRecepcionTerramar();}).on('select2:clear',function(){$('#rt_empresa_transporte_id,#rt_conductor_id').val('');$('#rt_conductor').val(null).trigger('change'); cargarRutasTransportistaRecepcionTerramar();});
         $('#rt_conductor').select2({placeholder:'Seleccione conductor',allowClear:true,width:'100%',dropdownParent:$('#ModalCrearRecepcionTerramar'),ajax:{url:'{% url "ajax_conductores_ingreso_camion" %}',dataType:'json',delay:250,data:function(params){return {q:params.term||'',empresa_id:$('#empresa_id').val(),transportista_id:$('#rt_empresa_transporte_id').val(),transportista:$('#rt_empresa_transporte').val()||'',estricto_empresa:'1'};},processResults:function(data){return {results:data.results||[]};}}}).on('select2:select',function(e){const d=e.params.data||{};$('#rt_conductor_id').val(d.conductor_id||'');$('#rt_patente').val((d.patente_sugerida||'').toUpperCase()).trigger('blur');$('#rt_telefono').val(d.telefono||'');$('#rt_codigo_pais').val(d.telefono_codigo_pais||'+56').trigger('change');}).on('select2:clear',function(){$('#rt_conductor_id,#rt_telefono').val('');});
@@ -1283,7 +1285,7 @@
         if(!form.checkValidity()){form.reportValidity();return;}
         const secuenciaId=$('#rt_secuencia').val();
         const itemId=$('#rt_insumo').val();
-        if(!/^\d+$/.test(String(itemId||''))) { swalFront({title:'Atención',text:'Debe seleccionar un insumo válido.',icon:'warning'}); return; }
+        if(!/^(?:\d+|sap:.+)$/.test(String(itemId||''))) { swalFront({title:'Atención',text:'Debe seleccionar un insumo válido.',icon:'warning'}); return; }
         const itemOption=$('#rt_insumo option:selected');
         if(!/^\d+$/.test(String(secuenciaId||''))) { swalFront({title:'Atención',text:'Debe seleccionar un flujo operacional válido.',icon:'warning'}); return; }
         if(terramar && (!$('#rt_empresa_transporte_id').val()||!$('#rt_conductor_id').val()||!patente||!$('#rt_codigo_pais').val()||!$('#rt_telefono').val().trim())) { swalFront({title:'Atención',text:'Para transporte Terramar debe completar empresa, conductor, código país, celular y patente.',icon:'warning'});return; }

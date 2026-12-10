@@ -182,6 +182,39 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
         self.assertEqual(preview["errors"], [])
         self.assertEqual(preview["payload"]["DocumentLines"][0]["U_SUI"], "8525554")
 
+    def test_patio_sin_apertura_importacion_sin_sui_permite_preview(self):
+        self.citacion.CI_BMUESTREO_PATIO = True
+        self.detalle.CDO_BREQUIERE_APERTURA_LOTE = False
+        self.camion.CPA_CSUI = self.detalle.CDO_CSUI = ""
+        with self._mocks():
+            preview = self.preview()
+        self.assertEqual(preview['errors'], [])
+        self.assertNotIn('U_SUI', preview['payload']['DocumentLines'][0])
+        self.assertNotIn('BatchNumbers', preview['payload']['DocumentLines'][0])
+        self.client.post_draft.assert_not_called()
+
+    def test_excepcion_sui_exige_patio_y_sin_apertura_explicitos(self):
+        self.camion.CPA_CSUI = self.detalle.CDO_CSUI = ""
+        for patio, apertura in ((True, True), (True, None), (False, False), (None, False)):
+            with self.subTest(patio=patio, apertura=apertura):
+                self.client.reset_mock()
+                self.citacion.CI_BMUESTREO_PATIO = patio
+                self.detalle.CDO_BREQUIERE_APERTURA_LOTE = apertura
+                with self._mocks():
+                    preview = self.preview()
+                self.assertIn('No se puede aprobar: falta SUI del ingreso de camion en patio.', preview['errors'])
+                self.client.get_json.assert_not_called()
+
+    def test_patio_sin_apertura_sigue_exigiendo_vencimiento(self):
+        self.citacion.CI_BMUESTREO_PATIO = True
+        self.detalle.CDO_BREQUIERE_APERTURA_LOTE = False
+        self.camion.CPA_CSUI = self.detalle.CDO_CSUI = ""
+        self.camion.CPA_CFECHAVENCIMIENTOPRODUCTO = self.detalle.CDO_CFECHA_VENCIMIENTO = ""
+        with self._mocks():
+            preview = self.preview()
+        self.assertIn('No se puede aprobar: falta fecha de vencimiento del producto.', preview['errors'])
+        self.client.get_json.assert_not_called()
+
     def test_nacional_sin_vencimiento_sigue_bloqueado(self):
         self.camion.CPA_CTIPO_RECEPCION = "NACIONAL"
         self.camion.CPA_CSUI = ""

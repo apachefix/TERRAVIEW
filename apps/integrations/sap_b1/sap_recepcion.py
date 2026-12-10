@@ -1625,9 +1625,16 @@ def build_goods_receipt_draft_preview(
                     "Use DDMMAAAA, DD/MM/AAAA, DD-MM-AAAA o AAAA-MM-DD."
                 )
     if aplica_documentos_estanque_sbh and not lotes_locales:
+        # En patio sin apertura, la SUI es opcional incluso para importación.
+        # Solo el False explícito de planificación habilita esta variante.
+        sui_opcional = (
+            getattr(citacion, "CI_BMUESTREO_PATIO", None) is True
+            and getattr(detalle, "CDO_BREQUIERE_APERTURA_LOTE", None) is False
+        )
         if (
             _clean_text(datos_documentales.get("tipo_recepcion")).upper() != "NACIONAL"
             and not _clean_text(datos_documentales.get("sui"))
+            and not sui_opcional
         ):
             errors.append("No se puede aprobar: falta SUI del ingreso de camion en patio.")
         if not _clean_text(datos_documentales.get("fecha_vencimiento")):

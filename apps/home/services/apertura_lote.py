@@ -1,5 +1,6 @@
 """Registro provisorio SBH. Los códigos definitivos requieren confirmación SAP."""
 import json
+import sys
 from copy import deepcopy
 import re
 import uuid
@@ -188,8 +189,9 @@ def captura_en_mt(citacion):
 
 
 
-def sui_ingreso(citacion):
-    if not captura_en_mt(citacion):
+def sui_ingreso(citacion, *, servicio=None):
+    servicio = servicio or sys.modules[__name__]
+    if not servicio.captura_en_mt(citacion):
         return ''
     from apps.home.services.muestreo_patio import camion_actual
     camion = camion_actual(citacion)
@@ -207,8 +209,9 @@ def validar_sui(valor):
     return valor
 
 
-def estado_sui(citacion):
-    if not captura_en_mt(citacion):
+def estado_sui(citacion, *, servicio=None):
+    servicio = servicio or sys.modules[__name__]
+    if not servicio.captura_en_mt(citacion):
         return {'sui_comun': '', 'sui_confirmado': False}
     dato = DATO_OPERACION.objects.filter(
         CI_NID=citacion, EP_NID_id=2, CAMP_NID__CA_CCODIGO=CAMPO_SUI_CONFIRMADO,
@@ -217,18 +220,19 @@ def estado_sui(citacion):
         metadata = json.loads(dato.DO_CVALOR)
         if metadata.get('confirmado') is True:
             return {'sui_comun': validar_sui(metadata.get('sui')), 'sui_confirmado': True}
-    return {'sui_comun': sui_ingreso(citacion), 'sui_confirmado': False}
+    return {'sui_comun': servicio.sui_ingreso(citacion), 'sui_confirmado': False}
 
 
 @transaction.atomic
-def confirmar_sui(citacion, usuario, valor):
+def confirmar_sui(citacion, usuario, valor, *, servicio=None):
+    servicio = servicio or sys.modules[__name__]
     citacion = CITACION.objects.select_for_update(of=('self',)).select_related('PL_NID', 'SC_NID').get(pk=citacion.pk)
-    if not captura_en_mt(citacion) or not puede_editar(usuario, citacion):
+    if not servicio.captura_en_mt(citacion) or not servicio.puede_editar(usuario, citacion):
         raise ValidationError('La etapa o los permisos cambiaron. Vuelva a abrir la revisión.')
-    if requisito(citacion) is not True:
+    if servicio.requisito(citacion) is not True:
         raise ValidationError('Planificación debe confirmar apertura de lote requerida.')
     valor = validar_sui(valor)
-    estado = estado_sui(citacion)
+    estado = estado_sui(citacion, servicio=servicio)
     if estado['sui_confirmado']:
         if valor != estado['sui_comun']:
             raise ValidationError('El SUI de la recepción ya está confirmado y no puede modificarse.')
@@ -253,12 +257,13 @@ def sui_recepcion(citacion, detalle=None):
     return estado_sui(citacion)['sui_comun']
 
 
-def detalle_con_sui_comun(citacion, detalle, *, obligatorio=False):
-    if not captura_en_mt(citacion):
+def detalle_con_sui_comun(citacion, detalle, *, obligatorio=False, servicio=None):
+    servicio = servicio or sys.modules[__name__]
+    if not servicio.captura_en_mt(citacion):
         return deepcopy(detalle)
     if not isinstance(detalle, dict):
         raise ValidationError('Detalle de lotes invalido.')
-    estado = estado_sui(citacion)
+    estado = estado_sui(citacion, servicio=servicio)
     if obligatorio and not estado['sui_confirmado']:
         raise ValidationError(SUI_SIN_CONFIRMAR)
     copia = deepcopy(detalle)
@@ -271,9 +276,10 @@ def detalle_con_sui_comun(citacion, detalle, *, obligatorio=False):
     return copia
 
 
-def detalle_para_captura(citacion, detalle):
+def detalle_para_captura(citacion, detalle, *, servicio=None):
+    servicio = servicio or sys.modules[__name__]
     detalle = deepcopy(detalle)
-    if not captura_en_mt(citacion):
+    if not servicio.captura_en_mt(citacion):
         return detalle
     unidad = unidad_captura(detalle.get('unidad'))
     if detalle.get('version') and not unidad:
