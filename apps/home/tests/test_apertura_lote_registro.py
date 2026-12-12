@@ -129,8 +129,8 @@ class AperturaLoteRegistroTests(TestCase):
         self.assertEqual([e['fila_id'] for e in errores], [
             datos['grupos'][1]['filas'][0]['id'], datos['grupos'][2]['filas'][1]['id'],
         ])
-        self.assertIn('Lote B: el código de producto Sernapesca 448852 no existe en SAP.', errores[0]['mensaje'])
-        self.assertIn('Lote C: el código de producto Sernapesca 000123 está cancelado en SAP.', errores[1]['mensaje'])
+        self.assertIn('Lote B, fila 1: el código de producto Sernapesca 448852 no existe en SAP.', errores[0]['mensaje'])
+        self.assertIn('Lote C, fila 2: el código de producto Sernapesca 000123 está cancelado en SAP.', errores[1]['mensaje'])
         self.assertEqual(apertura.cargar(self.citacion), anterior)
 
     def test_catalogo_sin_conexion_no_marca_codigo_como_invalido(self):

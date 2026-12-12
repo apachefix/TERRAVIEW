@@ -30,6 +30,7 @@ def modal_en_chrome(casos):
 function escapeHtml(value) {const d=document.createElement('div');d.textContent=String(value ?? '');return d.innerHTML;}
 function normalizarTexto(value) {return String(value ?? '').trim();}
 var revisionAsistenteCitacionId=1, revisionRequiereConfirmacionDatos=false,
+    revisionEsNewJerseyP1=false,
     revisionRequiereRutaTransportista=false, revisionRequiereTiposDocumentoDespacho=false,
     revisionRequierePesoInformadoGuia=true, revisionRequiereContenedorNewJerseyConCalidad=false,
     revisionDerivarCalidadMuestreo=false, revisionPuedeEditar=true, revisionAprobadoAsistente=false;

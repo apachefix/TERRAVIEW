@@ -6,6 +6,7 @@ La citación 39815 de este ejecutor es SINTÉTICA, no el registro operacional.
 import base64
 import json
 import os
+import re
 import shutil
 import sys
 from contextlib import ExitStack
@@ -64,6 +65,7 @@ def main():
         from django.contrib.staticfiles.testing import StaticLiveServerTestCase
         from django.test import Client
         from django.urls import reverse
+        from django.template import Context, Template
         from django.utils import timezone
         from selenium import webdriver
         from selenium.webdriver.chrome.service import Service
@@ -117,8 +119,16 @@ def main():
                 driver_path = os.environ.get('CHROMEDRIVER') or shutil.which('chromedriver')
                 if not driver_path:
                     raise RuntimeError('Defina CHROMEDRIVER con la ruta del controlador instalado y compatible con Chrome.')
-                driver = webdriver.Chrome(service=Service(driver_path), options=options)
+                driver = webdriver.Chrome(service=Service(driver_path, service_args=['--disable-build-check']), options=options)
                 self.addCleanup(driver.quit)
+                source = (ROOT / 'apps/templates/home/CITACION/operacion_planta.html').read_text(encoding='utf-8')
+                funciones = '\n'.join(re.search(r'    function ' + nombre + r'\([^\n]*\) \{.*?\n    \}', source, re.S).group()
+                                      for nombre in ('pesoTicketParaPantalla', 'unidadTicketParaPantalla'))
+                for nj, esperados in ((True, ['20', '20,123456', '0,000001', 'MT']),
+                                      (False, ['20000', '20123.456', '0.001', 'kg'])):
+                    javascript = Template(funciones).render(Context({'es_new_jersey_p1': nj}))
+                    valores = driver.execute_script(javascript + "return ['20000','20123.456','0.001'].map(pesoTicketParaPantalla).concat(unidadTicketParaPantalla());")
+                    self.assertEqual(valores, esperados)
                 wait = WebDriverWait(driver, 20)
                 self.client.force_login(self.actor)
                 driver.get(self.live_server_url + '/static/assets/js/apertura-lote.js')
@@ -177,21 +187,59 @@ def main():
 
                 driver.find_element(By.ID, 'agregar-lote').click()
                 filas = driver.find_elements(By.CSS_SELECTOR, '[data-fila]')
-                for fila, cantidad, fecha in zip(filas, ('10.125001', '13.874999'), ('01', '02')):
-                    for campo, valor in {'cantidad': cantidad, 'sernapesca': '44799',
+                DATO_OPERACION.objects.filter(CI_NID=self.citacion,
+                    CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).update(DO_CVALOR='20000')
+                for fila, cantidad, codigo, fecha in zip(filas, ('10', '10'), ('44852', '44799'), ('01', '02')):
+                    for campo, valor in {'cantidad': cantidad, 'sernapesca': codigo,
                                          'elaboracion': '2026-11-' + fecha,
                                          'vencimiento': '2027-11-' + fecha}.items():
                         driver.execute_script("arguments[0].value=arguments[1]; arguments[0].dispatchEvent(new Event('input',{bubbles:true}));",
                             fila.find_element(By.CSS_SELECTOR, '[data-campo="' + campo + '"]'), valor)
-                self.assertEqual(driver.find_element(By.ID, 'total-general').text, '24')
+                self.assertEqual(driver.find_element(By.ID, 'total-general').text, '20')
+                from apps.home import sap_di_api
+                def guardar_error(texto):
+                    driver.find_element(By.ID, 'guardar-apertura').click()
+                    wait.until(lambda d: texto in d.find_element(By.ID, 'estado-guardado').text)
+                    wait.until(lambda d: d.find_element(By.ID, 'guardar-apertura').is_enabled())
+                    self.assertEqual(apertura.cargar(self.citacion)['version'], 0)
+                    self.assertEqual([e.get_attribute('value') for e in driver.find_elements(By.CSS_SELECTOR, '[data-campo="cantidad"]')], ['10', '10'])
+                    self.assertEqual([e.get_attribute('value') for e in driver.find_elements(By.CSS_SELECTOR, '[data-campo="sernapesca"]')], ['44852', '44799'])
+                with patch.object(sap_di_api, 'consultar_catalogo_sernapesca', return_value=[
+                        {'Code': '44852', 'Name': 'Producto válido A', 'Canceled': 'N'}]):
+                    guardar_error('Lote B, fila 1:')
+                self.assertEqual(len(driver.find_elements(By.CSS_SELECTOR, 'tr.table-danger')), 1)
+                self.assertIn('44799', driver.find_element(By.CSS_SELECTOR, '.is-invalid + small').text)
+                foto('04_error_lote_b_sin_guardado_parcial.png')
+                with patch.object(sap_di_api, 'consultar_catalogo_sernapesca', return_value=[]):
+                    guardar_error('Lote A, fila 1:')
+                self.assertEqual(len(driver.find_elements(By.CSS_SELECTOR, 'tr.table-danger')), 2)
+                self.assertIn('Lote B, fila 1:', driver.find_element(By.ID, 'estado-guardado').text)
+                foto('05_errores_en_ambos_lotes.png')
+                driver.execute_script("""
+                    const original = window.fetch;
+                    window.fetch = (...args) => {
+                        window.fetch = original;
+                        return Promise.resolve(new Response('<html>Falla interna</html>',
+                            {status:502, headers:{'Content-Type':'text/html'}}));
+                    };
+                """)
+                guardar_error('El servidor no pudo completar la solicitud')
+                self.assertNotIn('JSON.parse', driver.find_element(By.ID, 'estado-guardado').text)
+                self.assertFalse(driver.find_elements(By.CSS_SELECTOR, '.is-invalid'))
+                foto('06_respuesta_no_json_conserva_captura.png')
+                with patch.object(sap_di_api, 'consultar_catalogo_sernapesca', side_effect=sap_di_api.SapDiApiError('Falla técnica simulada')):
+                    guardar_error('No se pudo validar el catálogo')
+                self.assertFalse(driver.find_elements(By.CSS_SELECTOR, '.is-invalid'))
+                foto('07_catalogo_no_disponible.png')
                 driver.find_element(By.ID, 'guardar-apertura').click()
                 wait.until(lambda d: 'guardados en TerraView' in d.find_element(By.ID, 'estado-guardado').text)
                 driver.refresh()
                 wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, '[data-fila]')) == 2)
-                self.assertEqual(driver.find_element(By.ID, 'total-general').text, '24')
+                self.assertEqual(driver.find_element(By.ID, 'total-general').text, '20')
+                self.assertEqual([e.get_attribute('value') for e in driver.find_elements(By.CSS_SELECTOR, '[data-campo="cantidad"]')], ['10', '10'])
                 self.assertEqual(driver.find_element(By.ID, 'sui-estado').text, 'SUI confirmado')
                 self.assertFalse(driver.find_elements(By.ID, 'unidad-captura'))
-                foto('04_apertura_guardada_reabierta.png')
+                foto('08_20_mt_guardadas_reabiertas.png')
 
                 guardado = apertura.cargar(self.citacion)
                 self.assertEqual(guardado['unidad'], 'MT')
@@ -206,11 +254,12 @@ def main():
                         request = event['params']['request']
                         if request['method'] == 'POST':
                             posts.append({'url': request['url'], 'datos': json.loads(request.get('postData') or '{}')})
-                self.assertEqual([p['datos'].get('accion') for p in posts], ['confirmar_sui', 'guardar'])
+                self.assertEqual([p['datos'].get('accion') for p in posts], ['confirmar_sui'] + ['guardar'] * 4)
                 resultado = {'caso': 'Equivalente local sintético #39815; no se leyó ni alteró la citación operacional',
                     'base': 'SQLite desechable', 'sap_real': False, 'selector_unidad': False,
                     'unidad_captura': guardado['unidad'], 'unidad_pedido_sap': 'Sin información',
-                    'sui': apertura.estado_sui(self.citacion), 'total_mt': '24',
+                    'sui': apertura.estado_sui(self.citacion), 'total_mt': '20', 'lotes_mt': ['10', '10'],
+                    'errores_probados': ['B inválido, A válido', 'A y B inválidos', 'HTML 502', 'catálogo no disponible'],
                     'posts_apertura': posts, 'posts_contabilizacion': 0,
                     'capturas': sorted(p.name for p in EVIDENCIA.glob('*.png'))}
                 (EVIDENCIA / 'resultado.json').write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding='utf-8')

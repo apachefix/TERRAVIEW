@@ -111,6 +111,7 @@
             const codigo = campo.value.trim();
             const nombre = Object.prototype.hasOwnProperty.call(productos, codigo) ? productos[codigo] : '';
             campo.classList.toggle('is-invalid', Boolean(error));
+            fila.classList.toggle('table-danger', Boolean(error));
             if (error) campo.setAttribute('aria-invalid', 'true');
             else campo.removeAttribute('aria-invalid');
             salida.className = error ? 'd-block text-danger mt-1' : 'd-block text-muted mt-1';
@@ -133,6 +134,17 @@
     function mensaje(texto, error = false) {
         estado.textContent = texto;
         estado.className = error ? 'text-danger' : 'text-muted';
+    }
+
+    async function leerRespuesta(respuesta) {
+        try {
+            const resultado = await respuesta.json();
+            if (!resultado || typeof resultado !== 'object' || Array.isArray(resultado)) throw new Error();
+            return resultado;
+        } catch (error) {
+            console.error('Respuesta inválida de apertura de lotes', respuesta.status, error);
+            throw new Error('El servidor no pudo completar la solicitud. Conservamos lo ingresado en pantalla. Inténtalo nuevamente.');
+        }
     }
 
     function validarEntradaSui() {
@@ -175,7 +187,7 @@
                 headers: {'Content-Type': 'application/json', 'X-CSRFToken': form.querySelector('[name=csrfmiddlewaretoken]').value},
                 body: JSON.stringify({accion: 'confirmar_sui', sui_comun: valor})
             });
-            const resultado = await respuesta.json();
+            const resultado = await leerRespuesta(respuesta);
             if (!respuesta.ok) throw new Error(resultado.message || 'No se pudo guardar el SUI. Vuelve a intentarlo.');
             if (resultado.sui_confirmado !== true || typeof resultado.sui_comun !== 'string'
                 || !resultado.sui_comun || resultado.sui_comun.length > suiMaxSap) {
@@ -190,7 +202,7 @@
             anterior.sui_comun = resultado.sui_comun;
             guardadoInicial = JSON.stringify(anterior);
         } catch (error) {
-            salida.textContent = error.message;
+            salida.textContent = error instanceof TypeError ? 'No fue posible comunicarse con el servidor. Inténtalo nuevamente.' : error.message;
             salida.className = 'text-danger';
         } finally {
             confirmandoSui = false;
@@ -319,14 +331,17 @@
                 headers: {'Content-Type': 'application/json', 'X-CSRFToken': form.querySelector('[name=csrfmiddlewaretoken]').value},
                 body: JSON.stringify({...detalle, accion: 'guardar'})
             });
-            const resultado = await respuesta.json();
+            const resultado = await leerRespuesta(respuesta);
             if (!respuesta.ok) {
                 for (const error of (resultado.errores_sernapesca || [])) {
                     erroresSernapesca.set(error.fila_id, error.mensaje);
                 }
                 mostrarProductosSernapesca();
                 contenedor.querySelector('[data-campo="sernapesca"].is-invalid')?.focus();
-                throw new Error(resultado.message || 'No fue posible guardar.');
+                throw new Error(Array.from(erroresSernapesca.values()).join('\n') || resultado.message || 'No fue posible guardar.');
+            }
+            if (!resultado.detalle || !Array.isArray(resultado.detalle.grupos)) {
+                throw new Error('El servidor no confirmó el guardado. Conservamos lo ingresado en pantalla. Revisa el historial antes de reintentar.');
             }
             detalle = resultado.detalle;
             if (suiComun) suiConfirmado = detalle.sui_confirmado === true;
@@ -336,7 +351,7 @@
             estado.textContent = resultado.message;
             return true;
         } catch (error) {
-            mensaje(error.message, true);
+            mensaje(error instanceof TypeError ? 'No fue posible comunicarse con el servidor. Conservamos lo ingresado en pantalla. Inténtalo nuevamente.' : error.message, true);
             return false;
         } finally {
             ocupado = false;

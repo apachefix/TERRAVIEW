@@ -148,6 +148,7 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         def validar(*args):
             if not self.lote:
                 raise ValidationError('Falta apertura de lotes New Jersey.')
+            return {'sui_comun': 'SUI-CONFIRMADO'}, [], []
         validador = patch.object(nj.apertura_nj, 'validar_para_contabilizar', side_effect=validar)
         preparador = patch.object(nj.apertura_nj, 'preparar_lotes', return_value=[{
             'BatchNumber': self.lote.get('batch_number', ''), 'Quantity': 24}])
@@ -207,8 +208,9 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         self.assertEqual(line["U_BL"], "MDFGD4533")
         self.assertEqual(line["U_HCO_FVEN"], "2026-05-15T00:00:00")
         self.assertEqual(line["U_NXFlote"], "2027-05-15T00:00:00")
-        for campo in ("U_CDA", "U_DI", "U_HCO_NAVIERAS", "U_SUI", "U_HCO_BOOKING"):
+        for campo in ("U_CDA", "U_DI", "U_HCO_NAVIERAS", "U_HCO_BOOKING"):
             self.assertNotIn(campo, line)
+        self.assertEqual(line['U_SUI'], 'SUI-CONFIRMADO')
         self.assertEqual(line["BatchNumbers"], [{
             "BatchNumber": "LOTE-PT-950105-766-01", "Quantity": 24,
         }])
@@ -223,7 +225,7 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         self.assertEqual(line["U_CDA"], "CDA-1")
         self.assertEqual(line["U_DI"], "DI-1")
         self.assertEqual(line["U_HCO_NAVIERAS"], "NAVIERA-1")
-        self.assertEqual(line["U_SUI"], "SUI-1")
+        self.assertEqual(line["U_SUI"], "SUI-CONFIRMADO")
         self.assertEqual(line["U_HCO_BOOKING"], "BOOK-1")
 
     def test_importacion_sin_di_permite_preview_y_omite_udf(self):
@@ -428,10 +430,10 @@ class NewJerseyP1ModalContractTests(SimpleTestCase):
         self.assertIn("estanqueCamionEsRecepcionNewJerseyP1", template)
         self.assertIn("Previsualizar Ingreso SAP", template)
         self.assertIn("Crear Ingreso SAP", template)
-        self.assertIn('id="btn_generar_lote_sap_new_jersey_p1"', template)
-        self.assertIn('id="lote_sap_new_jersey_p1"', template)
-        self.assertIn("loteSapNewJersey.batch_number || ''", template)
-        self.assertIn("generar-lote-sap-new-jersey/", template)
+        self.assertNotIn('id="btn_generar_lote_sap_new_jersey_p1"', template)
+        self.assertNotIn('id="lote_sap_new_jersey_p1"', template)
+        self.assertNotIn("generar-lote-sap-new-jersey/", template)
+        self.assertIn('Ver apertura de lotes New Jersey', template)
         self.assertIn("estanqueCamionEsRecepcionNewJerseyP1 ? !!response.estanque_guardado_operacional", template)
 
     def test_modal_importacion_ofrece_edicion_di_sin_post_sap(self):
@@ -649,8 +651,8 @@ class NewJerseyP1EndpointTests(TestCase):
         self.assertTrue(data["es_recepcion_new_jersey_p1"])
         self.assertEqual(data["destino_sap_inicial"], "B_NJ_TEST")
         self.assertEqual(data["estanque_destino"], "TK08")
-        self.assertEqual(data["peso_informado_guia"], "24000")
-        self.assertEqual(data["peso_unidad"], "kg")
+        self.assertEqual(data["peso_informado_guia"], "24")
+        self.assertEqual(data["peso_unidad"], "MT")
         self.assertTrue(data["peso_capturado_en_revision"])
 
     def test_di_importacion_se_guarda_solo_en_detalle_con_auditoria(self):
@@ -738,6 +740,7 @@ class NewJerseyP1EndpointTests(TestCase):
                 }), self.citacion.pk
             )
         self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(json.loads(response.content)['peso_informado_guia'], '24')
         self.assertEqual(
             DATO_OPERACION.objects.filter(CI_NID=self.citacion,
                 CAMP_NID=self.campo_peso).order_by("-id")

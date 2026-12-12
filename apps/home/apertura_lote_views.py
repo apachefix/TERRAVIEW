@@ -142,12 +142,18 @@ def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
             guardado = apertura.detalle_con_sui_comun(citacion, guardado)
             return JsonResponse({'message': 'Datos de lotes guardados en TerraView', 'detalle': guardado})
         except apertura.CodigosSernapescaInvalidos as exc:
-            return JsonResponse({'message': exc.messages[0], 'errores_sernapesca': exc.filas}, status=400)
+            return JsonResponse({'message': '\n'.join(f['mensaje'] for f in exc.filas),
+                                 'errores_sernapesca': exc.filas}, status=400)
         except apertura.CatalogoSernapescaNoDisponible as exc:
+            logger.exception('No se pudo consultar catálogo Sernapesca para citación %s', citacion.pk)
             return JsonResponse({'message': str(exc)}, status=503)
         except (ValidationError, ValueError, TypeError, AttributeError) as exc:
             mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else 'Detalle inválido.'
             return JsonResponse({'message': mensaje}, status=400)
+        except Exception:
+            logger.exception('Error al guardar apertura de lotes para citación %s', citacion.pk)
+            return JsonResponse({'message': 'No fue posible guardar la apertura por un problema del servidor. '
+                                 'Conservamos lo ingresado en pantalla. Inténtalo nuevamente.'}, status=500)
     detalle = apertura.cargar(citacion)
     numero, documentos, sernapesca = datos_ventana(citacion)
     detalle['numero_guia'] = detalle['numero_guia'] or numero
@@ -162,9 +168,14 @@ def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
     item_code = views.detalle_operacional_dict(citacion).get('codigo')
     volver_url = (reverse('pla_listone', args=[citacion.PL_NID_id])
                   + f'?_empresa_id=2&tipo=RECEPCION&flujo=INGRESO_MERCADERIA&revision_citacion={citacion.pk}&revision_seccion=validacion')
+    volver_texto = 'Volver a la recepción'
+    if new_jersey and request.GET.get('origen') == 'asistente_cd':
+        volver_url = (views._url_notificacion_asistente_cd(citacion, incluir_evento=False)
+                      + '&abrir_ingreso=1&ingreso_seccion=lotes')
+        volver_texto = 'Volver al ingreso de camión'
     return render(request, 'home/PLANIFICACION/apertura_lote.html', {
         'citacion': citacion, 'detalle': detalle, 'documentos': documentos,
-        'volver_url': volver_url, 'item_code': item_code,
+        'volver_url': volver_url, 'volver_texto': volver_texto, 'item_code': item_code,
         'cantidad_original': pedido_sap.get('cantidad_original'),
         'unidad_sap': unidad,
         'unidad_sin_confirmar': unidad_sin_confirmar,

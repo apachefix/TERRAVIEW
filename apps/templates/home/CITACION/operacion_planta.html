@@ -1,6 +1,7 @@
 {% extends "layouts/base.html" %}
 {% load static %}
 {% load permission_filters %}
+{% load unidades_peso %}
 
 {% block title %} Operacion Planta {% endblock %}
 
@@ -2942,10 +2943,10 @@
 
                                         <div class="operacion-ticket-grid">
                                             <div class="operacion-ticket-card">
-                                                <div class="operacion-ticket-card-title">Peso ticket</div>
+                                                <div class="operacion-ticket-card-title">Peso ticket{% if es_new_jersey_p1 %} (MT){% endif %}</div>
                                                 <input type="text"
                                                        class="form-control operacion-ticket-peso"
-                                                       value="{{ paso.ticket_pesaje.peso_neto|default:'' }}"
+                                                       value="{% if es_new_jersey_p1 %}{{ paso.ticket_pesaje.peso_neto|kg_a_mt }}{% else %}{{ paso.ticket_pesaje.peso_neto|default:'' }}{% endif %}"
                                                        placeholder="Sin ticket"
                                                        readonly>
                                             </div>
@@ -8725,7 +8726,7 @@
 
     function actualizarTicketEstandarOperacion(ticketBox, response) {
         ticketBox.attr('data-ticket-obtenido', 'true').data('ticket-obtenido', true);
-        ticketBox.find('.operacion-ticket-peso').val(response.peso_neto || '');
+        ticketBox.find('.operacion-ticket-peso').val(pesoTicketParaPantalla(response.peso_neto));
         ticketBox.find('.operacion-ticket-folio').text(response.folio || 'Sin ticket');
         ticketBox.find('.operacion-ticket-observacion')
             .text(response.observacion || 'Sin observacion')
@@ -8913,6 +8914,20 @@
         return $('<div>').text(valor == null ? '' : String(valor)).html();
     }
 
+    function pesoTicketParaPantalla(valor) {
+        if (!{% if es_new_jersey_p1 %}true{% else %}false{% endif %}) return valor || '';
+        // Desplaza tres decimales sin redondear con Number. El ticket y su PDF siguen en kg.
+        const partes = String(valor ?? '').replace(',', '.').match(/^(\d+)(?:\.(\d+))?$/);
+        if (!partes) return '';
+        const entero = partes[1].padStart(4, '0');
+        const decimal = (entero.slice(-3) + (partes[2] || '')).replace(/0+$/, '');
+        return entero.slice(0, -3).replace(/^0+(?=\d)/, '') + (decimal ? ',' + decimal : '');
+    }
+
+    function unidadTicketParaPantalla() {
+        return {% if es_new_jersey_p1 %}'MT'{% else %}'kg'{% endif %};
+    }
+
     function datosSolicitudTicket(paso) {
         return {
             citacion_id: "{{ citacion.id }}",
@@ -8934,7 +8949,7 @@
         Swal.fire({
             icon: 'success',
             title: 'Ticket ' + tipoTicket + ' confirmado y congelado',
-            text: 'Peso obtenido: ' + (response.peso_neto || '')
+            text: 'Peso obtenido: ' + pesoTicketParaPantalla(response.peso_neto){% if es_new_jersey_p1 %} + ' MT'{% endif %}
         }).then(function () {
             if (response.recargar_operacion) window.location.reload();
         });
@@ -8962,7 +8977,7 @@
             '<p><strong>Folio:</strong> ' + htmlSeguroTicket(response.folio) + '</p>' +
             '<p><strong>Fecha:</strong> ' + htmlSeguroTicket(response.fecha_ticket) + '</p>' +
             '<p><strong>Hora:</strong> ' + htmlSeguroTicket(response.hora_ticket) + '</p>' +
-            '<p><strong>Peso:</strong> ' + htmlSeguroTicket(response.peso_neto) + ' kg</p>' +
+            '<p><strong>Peso:</strong> ' + htmlSeguroTicket(pesoTicketParaPantalla(response.peso_neto)) + ' ' + unidadTicketParaPantalla() + '</p>' +
             '<p><strong>Archivo:</strong> ' + htmlSeguroTicket(response.nombre_archivo_pdf) + '</p>' +
             advertencias +
             '<hr><p class="mb-0"><strong>USTED ESTÁ APROBANDO UN TICKET CON FECHA/HORA: ' +

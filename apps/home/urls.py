@@ -121,6 +121,7 @@ urlpatterns = [
     path('pla-citacion-estanque/<int:pk>/', login_required(views.PLANIFICACION_CITACION_ESTANQUE), name='pla_citacion_estanque'),
     path('pla-citacion/<int:pk>/generar-lote-sap/', login_required(views.PLANIFICACION_PROSESA_PISO1_GENERAR_LOTE_SAP), name='pla_citacion_prosesa_piso1_generar_lote_sap'),
     path('pla-citacion/<int:pk>/generar-lote-sap-new-jersey/', login_required(views.PLANIFICACION_NEW_JERSEY_P1_GENERAR_LOTE_SAP), name='pla_citacion_new_jersey_p1_generar_lote_sap'),
+    path('pla-citacion/<int:pk>/new-jersey/ingreso-sap/', login_required(views.PLANIFICACION_NEW_JERSEY_P1_CREAR_INGRESO_SAP), name='pla_citacion_new_jersey_p1_ingreso_sap'),
     path('pla-citacion-borrador-sap-peso-guia/<int:pk>/', login_required(views.PLANIFICACION_BORRADOR_SAP_PESO_GUIA), name='pla_citacion_borrador_sap_peso_guia'),
     path('pla-citacion-borrador-sap-peso-guia/<int:pk>/enviar/', login_required(views.PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR), name='pla_citacion_borrador_sap_peso_guia_enviar'),
     path('pla-citacion-estanque-avanzar/<int:pk>/', login_required(views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA), name='pla_citacion_estanque_avanzar'),

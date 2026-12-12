@@ -154,7 +154,8 @@ class AperturaNewJerseyTests(TestCase):
             ['LOTE-MP-950105-800-01-01', 'LOTE-MP-950105-800-01-02'])
         self.assertEqual([b['Quantity'] for b in linea['BatchNumbers']], [10.125001, 13.874999])
         self.assertEqual(linea['BatchNumbers'][1]['ManufacturingDate'], '2026-11-02')
-        self.assertEqual(linea['BatchNumbers'][1]['U_SUI'], 'SUI-QA')
+        self.assertEqual(linea['U_SUI'], 'SUI-QA')
+        self.assertNotIn('U_SUI', linea['BatchNumbers'][1])
         self.assertEqual(linea['BatchNumbers'][1]['U_ItemSerna'], '44799')
         self.assertTrue(sap.send_purchase_delivery_note_new_jersey_p1_to_sap(self.citacion, self.actor)['reused'])
         self.client.post_purchase_delivery_note.assert_called_once()
@@ -224,7 +225,8 @@ class AperturaNewJerseyTests(TestCase):
         self.client.post_purchase_delivery_note.side_effect = self.sap_post
         result = sap.send_purchase_delivery_note_new_jersey_p1_to_sap(self.citacion, self.cd)
         self.assertTrue(result['success'], result)
-        self.assertEqual(self.posted['DocumentLines'][0]['BatchNumbers'][0]['U_SUI'], 'SUI-QA')
+        self.assertEqual(self.posted['DocumentLines'][0]['U_SUI'], 'SUI-QA')
+        self.assertNotIn('U_SUI', self.posted['DocumentLines'][0]['BatchNumbers'][0])
 
     def test_resultado_incierto_sin_documento_mantiene_bloqueo(self):
         self.guardar()

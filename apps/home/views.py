@@ -768,7 +768,7 @@ def es_recepcion_prosesa_piso_2(citacion):
 
 
 def unidad_peso_guia_revision_recepcion(citacion):
-    """Unidad del peso de guía capturado por Asistente Recepción."""
+    """Unidad persistida del peso de guía; New Jersey la presenta en MT."""
     if (
         getattr(citacion, 'EP_NID_id', None) != ID_ACEITES_SBH
         or str(getattr(citacion, 'CI_CTIPO', '') or '').strip().upper() != CIT_RECEPCION
@@ -787,6 +787,19 @@ def unidad_peso_guia_revision_recepcion(citacion):
     }:
         return ''
     return 'MT' if es_recepcion_prosesa_descarga_camion(citacion) else 'kg'
+
+
+def peso_guia_para_presentacion(citacion, valor):
+    """No reinterpreta históricos: SAP_PESO_INFORMADO_GUIA de NJ P1 está en kg."""
+    if not es_recepcion_new_jersey_p1(citacion) or not str(valor or '').strip():
+        return valor
+    try:
+        peso = Decimal(str(valor).strip().replace(',', '.'))
+        return format(peso / Decimal('1000'), 'f') if peso.is_finite() else ''
+    except (InvalidOperation, ValueError):
+        logger.error('Peso de guía ilegible en citación New Jersey %s', citacion.pk)
+        return ''
+
 
 def _ultimo_camion_patio_prosesa(citacion):
     return CAMION_PATIO.objects.filter(CI_NID=citacion).order_by(
@@ -13598,6 +13611,9 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                 })
         peso_guia_unidad_revision = unidad_peso_guia_revision_recepcion(citacion)
         peso_informado_guia_revision = dato(CAMPO_PESO_INFORMADO_GUIA)
+        if es_recepcion_new_jersey_p1(citacion):
+            peso_guia_unidad_revision = 'MT'
+            peso_informado_guia_revision = peso_guia_para_presentacion(citacion, peso_informado_guia_revision)
         if peso_guia_unidad_revision and peso_informado_guia_revision:
             validacion_asistente['Peso informado en guia'] = f'{peso_informado_guia_revision} {peso_guia_unidad_revision}'
 
@@ -13672,6 +13688,7 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             'transferencia_movimientos_revision': sap_recepcion_transferencia.movimientos_revision(citacion),
             'es_flujo_recepcion_estanque_sbh': es_recepcion_estanque_sbh,
             'requiere_peso_informado_guia': bool(peso_guia_unidad_revision),
+            'es_recepcion_new_jersey_p1': es_recepcion_new_jersey_p1(citacion),
             'requiere_contenedor_new_jersey_con_calidad': es_recepcion_new_jersey_p1_con_calidad(citacion),
             'peso_informado_guia_unidad': peso_guia_unidad_revision,
             'peso_informado_guia': peso_informado_guia_revision,
@@ -13733,7 +13750,11 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                 'patente': contexto_ingreso['camion'].CPA_CPATENTE if contexto_ingreso['camion'] else '',
                 'numero_guia': contexto_ingreso['camion'].CPA_CNUMERO_GUIA if contexto_ingreso['camion'] else '',
                 'bl': contexto_ingreso['camion'].CPA_CBL if contexto_ingreso['camion'] else '',
-                'lote_contenedor': contexto_ingreso['camion'].CPA_CLOTE_CONTENEDOR if contexto_ingreso['camion'] else '',
+                'lote_contenedor': (
+                    _lote_contenedor_revision_new_jersey_p1(citacion)
+                    if es_recepcion_new_jersey_p1(citacion)
+                    else contexto_ingreso['camion'].CPA_CLOTE_CONTENEDOR if contexto_ingreso['camion'] else ''
+                ),
                 **({
                     'es_recepcion_sbh': True,
                     'tipo_recepcion': contexto_ingreso['camion'].CPA_CTIPO_RECEPCION or '',
@@ -13820,8 +13841,8 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             'campos_validacion': {
                 'bl': bl,
                 'lote_contenedor': (
-                    _contenedor_descarga_new_jersey_con_calidad(citacion)
-                    if es_recepcion_new_jersey_p1_con_calidad(citacion)
+                    _lote_contenedor_revision_new_jersey_p1(citacion)
+                    if es_recepcion_new_jersey_p1(citacion)
                     else dato('ING_LOTE_CONTENEDOR')
                 ),
             },
@@ -14455,7 +14476,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
             peso_informado_guia = None
             if peso_guia_unidad_revision:
                 peso_informado_guia, error_peso = _validar_peso_informado_guia(
-                    request.POST.get('peso_informado_guia')
+                    request.POST.get('peso_informado_guia'),
+                    unidad='MT' if es_recepcion_new_jersey_p1(citacion) else 'kg',
                 )
                 if error_peso:
                     mensaje = ('Debe ingresar el peso informado en la guía.' if not str(request.POST.get('peso_informado_guia') or '').strip() else error_peso)
@@ -14471,11 +14493,13 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                     return JsonResponse({'success': False, 'message': str(exc)}, status=400)
             bl_validado = '' if es_despacho_aprobacion else str(request.POST.get('bl') or '').strip()
             lote_contenedor_validado = str(request.POST.get('lote_contenedor') or '').strip()
-            if es_recepcion_new_jersey_p1_con_calidad(citacion):
-                if not lote_contenedor_validado:
+            if es_recepcion_new_jersey_p1(citacion):
+                # Reutilizar el identificador real guardado; solo P1 con Calidad lo exige.
+                lote_contenedor_validado = lote_contenedor_validado or _lote_contenedor_revision_new_jersey_p1(citacion)
+                if es_recepcion_new_jersey_p1_con_calidad(citacion) and not lote_contenedor_validado:
                     return JsonResponse({
-                        'success': False,
-                        'message': 'Debe ingresar el Lote / Contenedor antes de aprobar.'
+                        'success': False, 'field': 'lote_contenedor',
+                        'message': 'Ingresa el lote o contenedor para enviar a Asistente_C_D',
                     }, status=400)
                 if len(lote_contenedor_validado) > 128:
                     return JsonResponse({
@@ -14494,6 +14518,14 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                     'success': False,
                     'message': 'Debe guardar la ruta del transportista antes de aprobar.'
                 }, status=400)
+
+            if es_recepcion_new_jersey_p1(citacion):
+                from apps.home.services import apertura_lote_new_jersey as apertura_nj
+                try:
+                    apertura_nj.validar_total_revision(citacion, peso_informado_guia)
+                except ValidationError as exc:
+                    return JsonResponse({'success': False, 'field': 'apertura_new_jersey',
+                                         'message': ' '.join(exc.messages)}, status=400)
 
             if es_envio_cd_despacho_sbh:
                 guardar_dato_operacion_codigo(
@@ -15635,7 +15667,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'message': 'Estanque confirmado desde planificación. No se realizaron cambios.',
                     'estanque': estanque,
                     'estanque_confirmado': estanque_confirmado,
-                    'peso_informado_guia': format(peso_informado, 'f'),
+                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
                     'sap_recepcion_draft': estado_sap_recepcion_para_citacion(citacion),
                     'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion),
                 })
@@ -15654,7 +15686,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'message': 'Estanque confirmado correctamente.',
                     'estanque': estanque_guardado,
                     'estanque_confirmado': True,
-                    'peso_informado_guia': format(peso_informado, 'f'),
+                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
                     'sap_recepcion_draft': estado_borrador_recepcion,
                     'borrador_sap_interno': False,
                     'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion),
@@ -15824,7 +15856,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 'ocupado_por_citacion': reserva_ocupada.CI_NID_id if reserva_ocupada else None,
                 'ocupacion_info': ocupacion_info,
                 'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion, almacen, estanque),
-                'peso_informado_guia': format(peso_informado, 'f'),
+                'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
                 'sap_recepcion_draft': estado_sap_recepcion_para_citacion(citacion) if es_recepcion else {},
                 'borrador_sap_interno': False,
                 'estanque_confirmado': es_flujo_recepcion_sbh,
@@ -15956,8 +15988,12 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'es_recepcion_prosesa_descarga_camion': es_recepcion_prosesa_camion,
             'es_recepcion_prosesa_contenedor_piso_1': es_recepcion_prosesa_piso_1_sap,
             'es_recepcion_new_jersey_p1': es_recepcion_new_jersey_p1_sap,
+            'ingreso_sap_new_jersey_url': (
+                reverse('pla_citacion_new_jersey_p1_ingreso_sap', args=[citacion.pk])
+                if es_recepcion_new_jersey_p1_sap else ''
+            ),
             'apertura_new_jersey_url': (
-                reverse('new_jersey_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2'
+                reverse('new_jersey_apertura_lote', args=[citacion.PL_NID_id, citacion.pk]) + '?_empresa_id=2&origen=asistente_cd'
                 if es_recepcion_new_jersey_p1_sap else ''
             ),
             'di_ingreso_sap': (
@@ -16001,7 +16037,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 )
             ),
             'opciones_almacen': opciones_almacen_recepcion_operacional(citacion),
-            'peso_unidad': peso_guia_unidad_revision or ('MT' if es_recepcion_prosesa_camion else 'kg'),
+            'peso_unidad': 'MT' if es_recepcion_new_jersey_p1_sap else (peso_guia_unidad_revision or ('MT' if es_recepcion_prosesa_camion else 'kg')),
             'peso_capturado_en_revision': bool(peso_guia_unidad_revision),
             'opciones_estanque': opciones_estanque_reserva,
             'opciones_estanque_origen': [{'valor': valor, 'texto': valor} for valor in opciones_estanque],
@@ -16015,7 +16051,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'sap_despacho_draft': {} if es_despacho_sbh else sap_despacho_draft,
             'sap_recepcion_draft': sap_recepcion_draft,
             'estanque_confirmado': estanque_confirmado,
-            'peso_informado_guia': peso_informado_recepcion,
+            'peso_informado_guia': peso_guia_para_presentacion(citacion, peso_informado_recepcion),
             'enviado_siguiente': enviado_siguiente,
             'es_trasvasije': almacen == 'TRASVASIJE',
             'puede_editar': (
@@ -16235,7 +16271,7 @@ def _validar_borrador_sap_peso_guia_disponible(citacion, usuario):
     return ''
 
 
-def _validar_peso_informado_guia(valor):
+def _validar_peso_informado_guia(valor, *, unidad='kg'):
     texto = str(valor or '').strip().replace(',', '.')
     if not texto:
         return None, 'Debe ingresar el peso informado en guia antes de continuar.'
@@ -16245,6 +16281,11 @@ def _validar_peso_informado_guia(valor):
         return None, 'El peso informado en guia debe ser numerico.'
     if not peso.is_finite() or peso <= 0:
         return None, 'El peso informado en guia debe ser mayor a 0.'
+    if unidad == 'MT':
+        # Solo la captura NJ P1 usa este límite de presentación; el almacenamiento sigue en kg.
+        if peso > Decimal('1000'):
+            return None, 'El peso informado en guía (MT) supera el límite razonable permitido.'
+        peso *= Decimal('1000')
     if peso > Decimal('1000000'):
         return None, 'El peso informado en guia supera el limite razonable permitido.'
     return peso, ''
@@ -16815,6 +16856,17 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
     })
 
 
+@transaction.non_atomic_requests(using='default')
+def PLANIFICACION_NEW_JERSEY_P1_CREAR_INGRESO_SAP(request, pk):
+    """Entrada exclusiva P1: el sender confirma su intención antes del POST SAP."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
+    citacion = CITACION.objects.select_related('SC_NID').filter(pk=pk, EP_NID_id=2).first()
+    if Verificar_empresa(request) != 2 or not es_recepcion_new_jersey_p1(citacion):
+        return JsonResponse({'success': False, 'message': 'Esta acción solo aplica a Recepción New Jersey P1 de SBH.'}, status=404)
+    return PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk)
+
+
 def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -16841,6 +16893,26 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
         return JsonResponse({'success': False, 'message': 'Este borrador SAP solo aplica para citaciones de RECEPCION.'}, status=400)
 
     if es_recepcion_new_jersey_p1(citacion):
+        if getattr(getattr(request, 'resolver_match', None), 'url_name', None) == 'pla_citacion_borrador_sap_peso_guia_enviar':
+            # Pestañas anteriores todavía pueden llamar esta ruta transaccional.
+            # No entrar al sender durable ni redirigir/repetir el POST de ingreso.
+            logger.warning('Ingreso NJ P1 bloqueado en ruta antigua: citacion=%s planificacion=%s usuario=%s',
+                           citacion.pk, citacion.PL_NID_id, request.user.pk)
+            estado = get_purchase_delivery_note_new_jersey_p1_status(citacion)
+            mensaje = ('Esta pantalla usa una ruta anterior para el ingreso New Jersey. '
+                       'No se envió esta solicitud a SAP. Recargue la planificación y vuelva a abrir Ingreso de camión.')
+            if estado.get('outcome_unknown'):
+                mensaje = ('El ingreso SAP tiene un resultado incierto y requiere conciliación. '
+                           'No vuelva a contabilizarlo. Esta pantalla usa una ruta anterior; recargue para consultar su estado.')
+            elif estado.get('sent'):
+                mensaje = 'El ingreso SAP ya está confirmado. Recargue la planificación para consultar su DocEntry.'
+            return JsonResponse({
+                'success': False,
+                'code': 'NJ_P1_RUTA_ANTIGUA',
+                'message': mensaje,
+                'status': estado,
+                'ingreso_sap_new_jersey_url': reverse('pla_citacion_new_jersey_p1_ingreso_sap', args=[citacion.pk]),
+            }, status=409)
         mensaje_etapa = _validar_borrador_sap_peso_guia_disponible(citacion, request.user)
         if mensaje_etapa:
             return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
@@ -21702,9 +21774,9 @@ def _obtener_estanque_confirmado_recepcion_estanque_sbh(citacion):
     return confirmado
 
 
-def _contenedor_descarga_new_jersey_con_calidad(citacion):
-    """Recupera el contenedor fisico validado para P1 con Calidad."""
-    if not es_recepcion_new_jersey_p1_con_calidad(citacion):
+def _lote_contenedor_revision_new_jersey_p1(citacion):
+    """Identificador real opcional de P1, sin usar grupos ni lotes SAP."""
+    if not es_recepcion_new_jersey_p1(citacion):
         return ''
     detalle = obtener_detalle_operacional_citacion(citacion)
     valor = str(getattr(detalle, 'CDO_CBL_CONTENEDOR', '') or '').strip()
@@ -21719,6 +21791,13 @@ def _contenedor_descarga_new_jersey_con_calidad(citacion):
             return valor
     camion = CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-id').first()
     return str(getattr(camion, 'CPA_CLOTE_CONTENEDOR', '') or '').strip()
+
+
+def _contenedor_descarga_new_jersey_con_calidad(citacion):
+    """Conserva las reglas de descarga posteriores para P1 con Calidad."""
+    if not es_recepcion_new_jersey_p1_con_calidad(citacion):
+        return ''
+    return _lote_contenedor_revision_new_jersey_p1(citacion)
 
 
 def _payload_descarga_contenedor_new_jersey(citacion):

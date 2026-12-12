@@ -29,6 +29,11 @@ class CitacionArchivadaMiddleware:
                 return self.get_response(request)
             citacion_id = self._citacion_id(request, match, match.kwargs)
             if citacion_id:
+                if match.url_name == 'pla_citacion_new_jersey_p1_ingreso_sap':
+                    # Ruta exclusiva NJ P1. Su sender serializa con archivo y
+                    # confirma la intención durable antes del POST; process_view
+                    # conserva la prohibición de operar citaciones archivadas.
+                    return self.get_response(request)
                 if match.url_name == 'ingreso_sbh_accion' and match.kwargs.get('accion') == 'borrador':
                     # El servicio confirma ENVIANDO antes del POST SAP y concilia
                     # los reintentos. process_view sigue bloqueando archivadas.

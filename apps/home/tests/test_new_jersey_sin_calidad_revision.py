@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -100,12 +101,15 @@ class NewJerseySinCalidadRevisionTests(SimpleTestCase):
         request = self.factory.get('/pla-citacion-revision-asistente/38748/')
         request.user = self.usuario
         with ExitStack() as stack:
+            # Estos dobles aíslan revisión/peso/ruta; la apertura tiene fixtures de BD propios.
+            stack.enter_context(patch('apps.home.services.apertura_lote.aplica', return_value=False))
+            stack.enter_context(patch('apps.home.services.apertura_lote_new_jersey.aplica', return_value=False))
             stack.enter_context(patch.object(views, 'usuario_es_asistente_recepcion', return_value=True))
             stack.enter_context(patch.object(views, 'usuario_es_guardia', return_value=False))
             stack.enter_context(patch.object(views, 'usuario_es_guardia_porteria', return_value=False))
             stack.enter_context(patch.object(views, 'Verificar_empresa', return_value=2))
             stack.enter_context(patch.object(views, 'detalle_operacional_dict', return_value={}))
-            stack.enter_context(patch.object(views, '_contenedor_descarga_new_jersey_con_calidad', return_value=''))
+            stack.enter_context(patch.object(views, '_lote_contenedor_revision_new_jersey_p1', return_value=''))
             stack.enter_context(patch.object(views, 'obtener_datos_operacion_citacion', return_value=({}, [])))
             stack.enter_context(patch.object(views, 'documentos_revision_camion', return_value=[]))
             stack.enter_context(patch.object(views, 'obtener_valores_ingreso_camion', return_value={'transportista': 'Transportes Saez'}))
@@ -212,9 +216,11 @@ class NewJerseySinCalidadRevisionTests(SimpleTestCase):
                 return_value={'requiere_ruta_transportista': requiere_ruta},
             ))
             stack.enter_context(patch.object(views, 'obtener_detalle_operacional_citacion', return_value=None))
+            stack.enter_context(patch.object(views, '_lote_contenedor_revision_new_jersey_p1', return_value=''))
             stack.enter_context(patch.object(views, 'obtener_datos_operacion_citacion', return_value=({}, [])))
             stack.enter_context(patch.object(views, 'obtener_almacen_planificacion', return_value='TK-06'))
             stack.enter_context(patch.object(views, 'obtener_usuarios_asistente_cd', return_value=[]))
+            stack.enter_context(patch('apps.home.services.apertura_lote_new_jersey.validar_total_revision'))
             stack.enter_context(patch.object(views, 'registrar_log_camion_no_planificado'))
             guardar = stack.enter_context(patch.object(views, 'guardar_dato_operacion_codigo'))
             ruta_guardada = stack.enter_context(patch.object(views, 'ruta_transportista_asistente_guardada', return_value=False))
@@ -244,12 +250,12 @@ class NewJerseySinCalidadRevisionTests(SimpleTestCase):
                 self.assertFalse(rutas)
 
     def test_sin_calidad_aprueba_sin_ruta_guarda_peso_y_actor_y_usa_avance_existente(self):
-        response, guardar, avance, rutas = self.aprobar('28650,5')
+        response, guardar, avance, rutas = self.aprobar('28,6505')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(rutas)
         peso = [call for call in guardar if call.args[1] == views.CAMPO_PESO_INFORMADO_GUIA]
         self.assertEqual(len(peso), 1)
-        self.assertEqual(peso[0].args[2], '28650.5')
+        self.assertEqual(Decimal(peso[0].args[2]), Decimal('28650.5'))
         self.assertIs(peso[0].args[3], self.usuario)
         self.assertEqual(len(avance), 1)
         self.assertIs(avance[0].kwargs['usuario'], self.usuario)
@@ -257,16 +263,16 @@ class NewJerseySinCalidadRevisionTests(SimpleTestCase):
 
     def test_con_calidad_exige_contenedor_antes_de_aprobar(self):
         response, guardar, avance, rutas = self.aprobar(
-            '28650', 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD', contenedor='  '
+            '28,65', 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD', contenedor='  '
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn(b'Debe ingresar el Lote / Contenedor', response.content)
+        self.assertIn(b'Ingresa el lote o contenedor para enviar a Asistente_C_D', response.content)
         self.assertFalse(guardar)
         self.assertFalse(avance)
         self.assertFalse(rutas)
 
     def test_con_calidad_no_acepta_aprobacion_sin_ruta(self):
-        response, guardar, avance, rutas = self.aprobar('28650', 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD')
+        response, guardar, avance, rutas = self.aprobar('28,65', 'RECEPCION_NEW_JERSEY_P1_CON_CALIDAD')
         self.assertEqual(response.status_code, 400)
         self.assertIn(b'Debe guardar la ruta', response.content)
         self.assertFalse(guardar)

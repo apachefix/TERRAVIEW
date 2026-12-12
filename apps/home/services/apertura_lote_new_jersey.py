@@ -156,7 +156,6 @@ def guardar(citacion, usuario, datos, unidad=None, *, pedido_sap=None):
     unidad = 'MT'
     datos = detalle_con_sui_comun(citacion, datos, obligatorio=True)
     limpio = comun.validar(datos)
-    productos = comun.validar_catalogo_sernapesca(limpio['grupos'])
     previos = {g['id']: g for g in anterior['grupos']}
     siguiente = anterior.get('siguiente_referencia', len(previos) + 1)
     for grupo in limpio['grupos']:
@@ -165,6 +164,7 @@ def guardar(citacion, usuario, datos, unidad=None, *, pedido_sap=None):
         grupo['lotes_sap'] = []
         if not previo:
             siguiente += 1
+    productos = comun.validar_catalogo_sernapesca(limpio['grupos'])
     limpio.update(version=anterior['version'] + 1, unidad=unidad, sui_comun=datos['sui_comun'],
                   productos_sernapesca=productos, identidad=identidad(citacion),
                   siguiente_referencia=siguiente, actualizado=timezone.now().isoformat(),
@@ -183,9 +183,33 @@ def guardar(citacion, usuario, datos, unidad=None, *, pedido_sap=None):
 
 def resumen(citacion):
     detalle = cargar(citacion)
+    total_mt, error_total = None, detalle.get('error_apertura', '')
+    if detalle['version'] and not error_total:
+        try:
+            filas = [fila for grupo in detalle['grupos'] for fila in grupo['filas']]
+            cantidades = comun.cantidades_en_unidad_sap(filas, detalle['unidad'], 'MT')
+            total_mt = format(sum(cantidades, Decimal('0')), 'f')
+        except (ValueError, ValidationError) as exc:
+            error_total = str(exc)
     return {'estado': detalle.get('error_apertura') or ('Apertura guardada en TerraView'
             if detalle['version'] else 'Sin apertura; regularización pendiente si ya está en curso'),
-            'grupos': len(detalle['grupos'])}
+            'grupos': len(detalle['grupos']), 'version': detalle['version'],
+            'total_mt': total_mt, 'error_total': error_total}
+
+
+def validar_total_revision(citacion, peso_guia_kg):
+    """Exige la apertura guardada y compara en MT, sin reservar lotes ni consultar SAP."""
+    datos = resumen(citacion)
+    if datos['error_total']:
+        raise ValidationError(datos['error_total'])
+    if not datos['version']:
+        raise ValidationError('Guarda la apertura de lotes New Jersey antes de enviar a Asistente_C_D.')
+    if datos['version']:
+        guia_mt = Decimal(str(peso_guia_kg)) / Decimal('1000')
+        if Decimal(datos['total_mt']) != guia_mt:
+            raise ValidationError(
+                f"La apertura suma {datos['total_mt']} MT y la guía informa {guia_mt:f} MT. "
+                'Corrige la apertura o el peso informado antes de enviar a Asistente_C_D.')
 
 
 def validar_para_contabilizar(citacion, cantidad_mt):
@@ -202,6 +226,9 @@ def validar_para_contabilizar(citacion, cantidad_mt):
     detalle = detalle_para_captura(citacion, detalle)
     detalle = detalle_con_sui_comun(citacion, detalle, obligatorio=True)
     limpio = comun.validar(detalle)
+    # validar() depura las referencias del cliente; aquí provienen del registro persistido.
+    for grupo, guardado in zip(limpio['grupos'], detalle['grupos']):
+        grupo['referencia'] = guardado['referencia']
     comun.validar_catalogo_sernapesca(limpio['grupos'])
     filas = [f for g in limpio['grupos'] for f in g['filas']]
     try:

@@ -3240,7 +3240,6 @@
                 <button type="button" class="btn btn-success" id="btn_patio_ingreso" onclick="accionIngresoPatio('borrador')" style="display:none;">Generar borrador SAP</button>
                 <button type="button" class="btn btn-outline-info" id="btn_preview_borrador_sap_despacho_carga" onclick="cargaSbh.preview()" style="display:none;">Previsualizar Borrador SAP</button>
                 <button type="button" class="btn btn-outline-primary" id="btn_generar_lote_sap_prosesa_piso1" onclick="generarLoteSapProsesaPiso1()" style="display:none;">Generar lote SAP</button>
-                <button type="button" class="btn btn-outline-primary" id="btn_generar_lote_sap_new_jersey_p1" onclick="generarLoteSapNewJerseyP1()" style="display:none;">Generar lote SAP</button>
                 <button type="button" class="btn btn-outline-info" id="btn_preview_borrador_sap_recepcion" onclick="previsualizarBorradorSapRecepcion()" style="display:none;">Previsualizar Borrador SAP</button>
                 <button type="button" class="btn btn-outline-success btn-sm" id="btn_crear_borrador_sap_recepcion" onclick="crearBorradorSapRecepcion()" style="display:none;">Crear Borrador SAP</button>
                 <button type="button" class="btn btn-outline-success" id="btn_crear_borrador_sap_despacho" onclick="crearBorradorSapDespacho()" style="display:none;">Crear Borrador SAP</button>
@@ -3503,6 +3502,8 @@
     let estanqueCamionEsRecepcionProsesaCamion = false;
     let estanqueCamionEsRecepcionProsesaPiso1 = false;
     let estanqueCamionEsRecepcionNewJerseyP1 = false;
+    let estanqueCamionIngresoNewJerseyUrl = '';
+    let ingresoNewJerseyPendiente = false;
     let estanqueCamionPreviewRecepcionHabilitado = false;
     let estanqueCamionPesoInformadoGuardado = false;
     let borradorSapGuiaCitacionId = null;
@@ -3512,7 +3513,10 @@
     let revisionRequiereRutaTransportista = true;
     let revisionCondicionEntregaPermiteRuta = true;
     let revisionRequierePesoInformadoGuia = false;
+    let revisionEsNewJerseyP1 = false;
     let revisionRequiereContenedorNewJerseyConCalidad = false;
+    let revisionAperturaNewJersey = null;
+    let revisionEnvioNewJerseyPendiente = false;
     let revisionRequiereConfirmacionDatos = false;
     let revisionRequiereTiposDocumentoDespacho = false;
     let revisionAprobadoAsistente = false;
@@ -6310,8 +6314,39 @@
             const numero = Number(String($(input).val()).replace(',', '.'));
             return !Number.isFinite(numero) || numero <= 0;
         });
-        const contenedorPendiente = revisionRequiereContenedorNewJerseyConCalidad && !normalizarTexto($('#revision_lote_contenedor').val());
-        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || pesosMovimientosPendientes || contenedorPendiente || !confirmado);
+        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || pesosMovimientosPendientes || !confirmado);
+        if (revisionEsNewJerseyP1) {
+            const motivos = bloqueosRevisionNewJersey();
+            $('#btn_revision_aprobar').prop('disabled', motivos.length > 0 || revisionEnvioNewJerseyPendiente);
+            $('#revision_nj_bloqueos').toggle(motivos.length > 0).html(
+                motivos.length ? '<ul class="mb-0">' + motivos.map(m => '<li>' + escapeHtml(m) + '</li>').join('') + '</ul>' : '');
+            if (revisionRequiereContenedorNewJerseyConCalidad) {
+                const faltaContenedor = !normalizarTexto($('#revision_lote_contenedor').val());
+                $('#revision_lote_contenedor').toggleClass('is-invalid', faltaContenedor).attr('aria-invalid', String(faltaContenedor));
+                $('#revision_lote_contenedor_error').toggle(faltaContenedor);
+            }
+        }
+    }
+
+    function bloqueosRevisionNewJersey() {
+        const motivos = [];
+        const peso = Number(normalizarTexto($('#revision_peso_informado_guia').val()).replace(',', '.'));
+        const contenedor = normalizarTexto($('#revision_lote_contenedor').val());
+        if (revisionAprobadoAsistente) motivos.push('Esta citación ya fue enviada por Asistente Recepción.');
+        else if (!revisionPuedeEditar) motivos.push('No tiene permisos para enviar esta citación.');
+        if (revisionRequiereRutaTransportista && !revisionRutaGuardada) motivos.push('Guarda la ruta del transportista para enviar a Asistente_C_D.');
+        if (revisionRequierePesoInformadoGuia && (!Number.isFinite(peso) || peso <= 0)) motivos.push('Ingresa un peso informado de guía válido en MT.');
+        else if (peso > 1000) motivos.push('El peso informado en guía (MT) supera el límite razonable permitido.');
+        if (contenedor.length > 128) motivos.push('El Lote / Contenedor no puede superar 128 caracteres.');
+        if (revisionRequiereContenedorNewJerseyConCalidad && !contenedor) motivos.push('Ingresa el lote o contenedor para enviar a Asistente_C_D');
+        if (revisionAperturaNewJersey?.error_total) motivos.push(revisionAperturaNewJersey.error_total);
+        else if (!revisionAperturaNewJersey?.version) motivos.push('Guarda la apertura de lotes New Jersey antes de enviar a Asistente_C_D.');
+        else if (revisionAperturaNewJersey?.version && Number.isFinite(peso) && peso > 0
+                && Number(revisionAperturaNewJersey.total_mt) !== peso) {
+            motivos.push('La apertura suma ' + revisionAperturaNewJersey.total_mt + ' MT y la guía informa ' + peso + ' MT. Corrige la apertura o el peso informado antes de enviar a Asistente_C_D.');
+        }
+        if (revisionRequiereConfirmacionDatos && !$('#revisionDatosValidados').is(':checked')) motivos.push('Confirma que revisaste los datos de recepción.');
+        return motivos;
     }
 
     function actualizarEstadoRutaRevision(mensaje) {
@@ -6824,11 +6859,12 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                     `}
                     <div class="form-group col-md-6">
                         <label for="revision_lote_contenedor">Lote / Contenedor${data.requiere_contenedor_new_jersey_con_calidad ? ' <span class="text-danger">*</span>' : ''}</label>
-                        <input type="text" class="form-control" id="revision_lote_contenedor" value="${escapeHtml(campos.lote_contenedor || '')}" ${data.requiere_contenedor_new_jersey_con_calidad ? 'required maxlength="128"' : ''}>
+                        <input type="text" class="form-control" id="revision_lote_contenedor" value="${escapeHtml(campos.lote_contenedor || '')}" ${data.es_recepcion_new_jersey_p1 ? 'maxlength="128"' : ''} ${data.requiere_contenedor_new_jersey_con_calidad ? 'required aria-describedby="revision_lote_contenedor_error"' : ''}>
+                        ${data.requiere_contenedor_new_jersey_con_calidad ? '<div id="revision_lote_contenedor_error" class="invalid-feedback" role="alert">Ingresa el lote o contenedor para enviar a Asistente_C_D</div>' : ''}
                     </div>
                     ${data.requiere_peso_informado_guia ? `
                     <div class="form-group col-md-6">
-                        <label for="revision_peso_informado_guia">${pesoEstanqueMt ? 'Peso informado de guía (MT)' : (data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)')} <span class="text-danger">*</span></label>
+                        <label for="revision_peso_informado_guia">${pesoEstanqueMt || data.es_recepcion_new_jersey_p1 ? 'Peso informado de guía (MT)' : (data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)')} <span class="text-danger">*</span></label>
                         <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" data-estanque-mt="${pesoEstanqueMt}" value="${escapeHtml(pesoVisible)}" ${movimientos.length > 1 ? 'readonly' : ''} required>
                     </div>
                     ` : ''}
@@ -6852,11 +6888,13 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                     <div class="form-group col-md-12">
                         <label>Apertura de lotes New Jersey</label>
                         <p>${escapeHtml(data.apertura_new_jersey.resumen.estado)} · ${escapeHtml(data.apertura_new_jersey.resumen.grupos)} grupos</p>
+                        ${data.apertura_new_jersey.resumen.total_mt != null ? `<p id="revision_nj_total_mt">Total apertura: ${escapeHtml(data.apertura_new_jersey.resumen.total_mt)} MT</p>` : ''}
                         <a class="btn btn-outline-primary" href="${escapeHtml(data.apertura_new_jersey.url || data.apertura_new_jersey.detalle_url)}">${data.apertura_new_jersey.url ? 'Apertura de lote' : 'Ver apertura'}</a>
                     </div>` : ''}
                     ${pesosPorMovimiento}
                     ${data.requiere_ruta_transportista ? renderRevisionRutaTransportistaCampo(rutas, rutaMensaje) : ''}
                 </div>
+                ${data.es_recepcion_new_jersey_p1 ? '<div class="alert alert-warning" id="revision_nj_bloqueos" role="status" style="display:none;"></div>' : ''}
             </div>
         `;
     }
@@ -6869,7 +6907,10 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         revisionRequiereRutaTransportista = true;
         revisionCondicionEntregaPermiteRuta = true;
         revisionRequierePesoInformadoGuia = false;
+        revisionEsNewJerseyP1 = false;
         revisionRequiereContenedorNewJerseyConCalidad = false;
+        revisionAperturaNewJersey = null;
+        revisionEnvioNewJerseyPendiente = false;
         revisionRequiereConfirmacionDatos = false;
         revisionRequiereTiposDocumentoDespacho = false;
         revisionAprobadoAsistente = false;
@@ -6910,7 +6951,9 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 revisionCondicionEntregaPermiteRuta = String(response.condicion_entrega || '').toUpperCase() !== 'CLIENTE';
                 revisionRequiereRutaTransportista = !!response.requiere_ruta_transportista && !response.es_flujo_terramar;
                 revisionRequierePesoInformadoGuia = !!response.requiere_peso_informado_guia;
+                revisionEsNewJerseyP1 = !!response.es_recepcion_new_jersey_p1;
                 revisionRequiereContenedorNewJerseyConCalidad = !!response.requiere_contenedor_new_jersey_con_calidad;
+                revisionAperturaNewJersey = response.apertura_new_jersey?.resumen || null;
                 revisionRutaGuardada = !!response.ruta_transportista_guardada;
                 const esDespachoRevision = String(response.tipo_citacion || '').toUpperCase() === 'DESPACHO';
                 const esVistaGuardia = !!response.vista_resumida_guardia;
@@ -7016,6 +7059,15 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         if (!revisionAsistenteCitacionId) {
             return;
         }
+        if (revisionEsNewJerseyP1) {
+            if (revisionEnvioNewJerseyPendiente) return;
+            const motivos = bloqueosRevisionNewJersey();
+            if (motivos.length) {
+                actualizarEstadoAprobacionRevision();
+                Swal.fire({icon: 'warning', title: 'Datos pendientes', text: motivos.join('\n')});
+                return;
+            }
+        }
         if (revisionRequiereConfirmacionDatos && !$('#revisionDatosValidados').is(':checked')) {
             Swal.fire({ icon: 'warning', title: 'Confirmación requerida', text: 'Debes confirmar que validaste los datos antes de aprobar.' });
             return;
@@ -7039,13 +7091,9 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             Swal.fire({ icon: 'warning', title: 'Peso requerido', text: 'Debe ingresar un peso informado en guía numérico y mayor a 0.' });
             return;
         }
-        if (revisionRequiereContenedorNewJerseyConCalidad && !normalizarTexto($('#revision_lote_contenedor').val())) {
-            Swal.fire({ icon: 'warning', title: 'Contenedor requerido', text: 'Debe ingresar el Lote / Contenedor antes de aprobar.' });
-            $('#revision_lote_contenedor').trigger('focus');
-            return;
-        }
         const boton = $('#btn_revision_aprobar');
         const textoOriginalBoton = boton.text();
+        if (revisionEsNewJerseyP1) revisionEnvioNewJerseyPendiente = true;
         boton.prop('disabled', true).text('Procesando...');
         const pesoParaGuardar = $('#revision_peso_informado_guia').attr('data-estanque-mt') === 'true'
             ? String(pesoInformadoNumero * 1000) : pesoInformadoGuia;
@@ -7071,6 +7119,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             data: dataAprobacion,
             headers: { 'X-CSRFToken': '{{ csrf_token }}' },
             success: function (response) {
+                if (revisionEsNewJerseyP1) revisionAprobadoAsistente = true;
                 Swal.fire({ icon: 'success', title: revisionDerivarCalidadMuestreo ? 'Enviado a Calidad' : 'Aprobado', text: response.message || 'Camión aprobado correctamente.' }).then(function () { location.reload(); });
             },
             error: function (xhr) {
@@ -7078,6 +7127,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 Swal.fire({ icon: 'warning', title: 'No se pudo aprobar', text: message });
             },
             complete: function () {
+                revisionEnvioNewJerseyPendiente = false;
                 boton.text(textoOriginalBoton);
                 actualizarEstadoAprobacionRevision();
             }
@@ -8034,11 +8084,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         const esProsesaPiso1 = !!datos.es_recepcion_prosesa_contenedor_piso_1;
         const esNewJerseyP1 = !!datos.es_recepcion_new_jersey_p1;
         const loteSap = datos.lote_sap || {};
-        const loteSapNewJersey = datos.lote_sap_new_jersey || {};
         const etiquetaCantidad = esProsesaCamion
             ? 'Cantidad informada en gu&iacute;a (MT)'
             : 'Peso informado de gu&iacute;a (' + escapeHtml(unidadPeso) + ')';
-        const placeholderCantidad = esProsesaCamion ? 'Ej: 27.920' : 'Ej: 25, 25.5 o 28650';
+        const placeholderCantidad = esNewJerseyP1 ? 'Ej: 20 o 20,5 MT' : (esProsesaCamion ? 'Ej: 27.920' : 'Ej: 25, 25.5 o 28650');
         const ayudaCantidad = datos.peso_capturado_en_revision
             ? (datos.peso_informado_guia
                 ? 'Dato validado por Asistente Recepción. No es editable en esta etapa.'
@@ -8085,11 +8134,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     : 'Use Generar lote SAP para consultar el correlativo vigente.'}</small>
             </div>` : ''}` : ''}
             ${esNewJerseyP1 ? `
-            <div class="form-group">
-                <label for="lote_sap_new_jersey_p1">Lotes SAP</label>
+            <div class="form-group" id="nj_p1_lotes" tabindex="-1">
+                <label>Lotes SAP</label>
                 <p><a href="${escapeHtml(datos.apertura_new_jersey_url || '')}">Ver apertura de lotes New Jersey</a></p>
-                <input type="text" class="form-control" id="lote_sap_new_jersey_p1" value="${escapeHtml(loteSapNewJersey.batch_number || '')}" readonly>
-                <small class="form-text text-muted">Genere y guarde el lote antes de previsualizar el Ingreso SAP.</small>
+                <div id="nj_p1_ingreso_sap_estado" role="status" aria-live="polite"></div>
             </div>` : ''}
             <div class="form-group">
                 <label for="${pesoEstanqueMt ? 'recepcion_peso_informado_mt' : 'recepcion_peso_informado'}">${etiquetaCantidad} ${datos.peso_capturado_en_revision ? '' : '<span class="text-danger">*</span>'}</label>
@@ -8396,6 +8444,21 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             estanqueCamionPuedeEditar, estanqueCamionPersistido.resultado);
     }
 
+    function renderEstadoIngresoNewJersey(estado, respuesta) {
+        const confirmado = !!(estado.sent && estado.docentry);
+        const errores = [...new Set([...(respuesta.preview?.errors || []),
+            ...(!respuesta.success && respuesta.message ? [respuesta.message] : []),
+            ...(estado.sap_error?.message ? [estado.sap_error.message] : [])])];
+        const texto = confirmado ? 'Ingreso SAP confirmado'
+            : estado.outcome_unknown ? 'Ingreso SAP pendiente de conciliación. No se reenviará automáticamente.'
+            : (estado.local_status || 'Ingreso SAP pendiente de crear');
+        return `<div class="alert alert-${confirmado ? 'success' : errores.length ? 'danger' : 'info'} mb-0">
+            <strong>${escapeHtml(texto)}</strong>
+            ${confirmado ? `<div>DocEntry: ${escapeHtml(estado.docentry)}${estado.docnum ? ' · DocNum: ' + escapeHtml(estado.docnum) : ''}</div>` : ''}
+            ${errores.length ? '<ul class="mb-0 mt-2" style="white-space:pre-line">' + errores.map(error => '<li>' + escapeHtml(error) + '</li>').join('') + '</ul>' : ''}
+        </div>`;
+    }
+
     function actualizarEstadoSapRecepcionDraft(draft, estanqueGuardado, puedeEditar, resultado) {
         if (estanqueCamionPersistido) {
             estanqueCamionPersistido.draft = draft;
@@ -8437,14 +8500,14 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             return;
         }
         if (estanqueCamionEsRecepcionNewJerseyP1) {
-            $('#btn_generar_lote_sap_new_jersey_p1')
-                .prop('disabled', !puedeEditar || !estanqueGuardado || creado || !!estado.outcome_unknown);
             $('#btn_crear_borrador_sap_recepcion')
                 .show()
                 .prop('disabled', !puedeEditar || !estanqueGuardado || creado || !!estado.outcome_unknown)
                 .text(creado ? 'Ingreso SAP creado' : 'Crear Ingreso SAP');
-            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !creado);
-            $('#sap_recepcion_draft_panel').html(renderSapRecepcionDraftPanel(estado, resultado)).show();
+            $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !estado.sent || !estado.docentry);
+            $('#sap_recepcion_draft_panel').empty().hide();
+            $('#nj_p1_ingreso_sap_estado').html(renderEstadoIngresoNewJersey(estado, respuesta));
+            if (creado || estado.outcome_unknown) $('#estanque_camion_bloqueo').hide();
             return;
         }
         $('#btn_crear_borrador_sap_recepcion')
@@ -8768,6 +8831,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         estanqueCamionEsRecepcionProsesaCamion = false;
         estanqueCamionEsRecepcionProsesaPiso1 = false;
         estanqueCamionEsRecepcionNewJerseyP1 = false;
+        estanqueCamionIngresoNewJerseyUrl = '';
         estanqueCamionPreviewRecepcionHabilitado = false;
         estanqueCamionPesoInformadoGuardado = false;
         estanqueCamionTipo = '';
@@ -8795,7 +8859,6 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         $('#btn_preview_borrador_sap_despacho_carga').hide().prop('disabled', true);
         $('#btn_crear_borrador_sap_recepcion').hide().prop('disabled', true).text('Crear Borrador SAP');
         $('#btn_generar_lote_sap_prosesa_piso1').hide().prop('disabled', true).text('Generar lote SAP');
-        $('#btn_generar_lote_sap_new_jersey_p1').hide().prop('disabled', true).text('Generar lote SAP');
         $('#btn_preview_borrador_sap_recepcion').hide().prop('disabled', true).text('Previsualizar Borrador SAP');
         $('#sap_recepcion_draft_panel').empty().hide();
         $('#nj_p1_di_section').hide();
@@ -8849,9 +8912,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 estanqueCamionEsRecepcionProsesaCamion = !!response.es_recepcion_prosesa_descarga_camion;
                 estanqueCamionEsRecepcionProsesaPiso1 = !!response.es_recepcion_prosesa_contenedor_piso_1;
                 estanqueCamionEsRecepcionNewJerseyP1 = !!response.es_recepcion_new_jersey_p1;
-                $('#btn_generar_lote_sap_new_jersey_p1')
-                    .toggle(estanqueCamionEsRecepcionNewJerseyP1)
-                    .prop('disabled', !puedeEditar || !response.estanque_guardado_operacional || !!((response.sap_recepcion_draft || {}).sent));
+                estanqueCamionIngresoNewJerseyUrl = response.ingreso_sap_new_jersey_url || '';
                 const ingresoProsesaPiso1Creado = !!((response.sap_recepcion_draft || {}).sent);
                 $('#btn_generar_lote_sap_prosesa_piso1')
                     .toggle(estanqueCamionEsRecepcionProsesaPiso1)
@@ -9048,6 +9109,26 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 if (response.enviado_siguiente) {
                     $('#estanque_camion_alert').show().text('Esta citación ya fue enviada a la siguiente etapa.');
                 }
+                const regresoIngreso = new URL(window.location.href);
+                if (response.es_recepcion_new_jersey_p1 && regresoIngreso.searchParams.get('abrir_ingreso') === '1'
+                    && regresoIngreso.searchParams.get('citacion') === String(citacionId)) {
+                    if (regresoIngreso.searchParams.get('ingreso_seccion') === 'lotes') {
+                        const enfocarLotes = function () {
+                            const seccion = document.getElementById('nj_p1_lotes');
+                            seccion?.focus();
+                            seccion?.scrollIntoView({block: 'center'});
+                        };
+                        const modal = $('#ModalEstanqueCamion');
+                        if (modal.data('bs.modal')?._isTransitioning) {
+                            modal.one('shown.bs.modal', enfocarLotes);
+                        } else {
+                            enfocarLotes();
+                        }
+                    }
+                    regresoIngreso.searchParams.delete('abrir_ingreso');
+                    regresoIngreso.searchParams.delete('ingreso_seccion');
+                    window.history.replaceState({}, '', regresoIngreso);
+                }
             },
             error: function (xhr) {
                 const message = xhr.responseJSON && xhr.responseJSON.message
@@ -9070,7 +9151,13 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     $(function () {
-        const regreso = new URLSearchParams(window.location.search).get('revision_citacion');
+        const parametros = new URLSearchParams(window.location.search);
+        const ingreso = parametros.get('citacion');
+        if (parametros.get('abrir_ingreso') === '1' && ingreso && /^\d+$/.test(ingreso)) {
+            openEstanqueCamionModal(Number(ingreso));
+            return;
+        }
+        const regreso = parametros.get('revision_citacion');
         if (regreso && /^\d+$/.test(regreso)) {
             openRevisionAsistenteModal(Number(regreso));
         }
@@ -9455,48 +9542,6 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         });
     }
 
-    function actualizarLoteSapNewJerseyP1(loteSap) {
-        const lote = loteSap || {};
-        $('#lote_sap_new_jersey_p1').val(lote.batch_number || '');
-    }
-
-    function generarLoteSapNewJerseyP1() {
-        if (!estanqueCamionCitacionId || !estanqueCamionEsRecepcionNewJerseyP1) {
-            return;
-        }
-        const boton = $('#btn_generar_lote_sap_new_jersey_p1');
-        boton.prop('disabled', true).html('<i class="fas fa-spinner fa-spin mr-1"></i> Generando...');
-        $.ajax({
-            url: '/pla-citacion/' + estanqueCamionCitacionId + '/generar-lote-sap-new-jersey/',
-            type: 'POST',
-            headers: {'X-CSRFToken': '{{ csrf_token }}'},
-            data: {
-                _empresa_id: '{{ empresa_id }}',
-                empresa_id: '{{ empresa_id }}'
-            },
-            success: function (response) {
-                actualizarLoteSapNewJerseyP1(response.lote_sap || {});
-                Swal.fire({
-                    icon: 'success',
-                    title: 'Lote SAP generado',
-                    text: response.batch_number || 'Lote SAP New Jersey generado correctamente.'
-                });
-            },
-            error: function (xhr) {
-                const response = xhr.responseJSON || {};
-                Swal.fire({
-                    icon: 'warning',
-                    title: 'No fue posible generar el lote SAP',
-                    text: response.message || 'No fue posible consultar o guardar el lote SAP.'
-                });
-            },
-            complete: function () {
-                const creado = ($('#btn_crear_borrador_sap_recepcion').text() || '').indexOf('creado') >= 0;
-                boton.prop('disabled', creado || !estanqueCamionPuedeEditar).text('Generar lote SAP');
-            }
-        });
-    }
-
     function previsualizarBorradorSapRecepcion() {
         if (!estanqueCamionCitacionId || !estanqueCamionPreviewRecepcionHabilitado) {
             return;
@@ -9521,9 +9566,6 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             headers: {'X-CSRFToken': '{{ csrf_token }}'},
             success: function (response) {
                 actualizarLoteSapProsesaPiso1((((response.preview || {}).source_data || {}).lote_sap) || {});
-                if (estanqueCamionEsRecepcionNewJerseyP1) {
-                    actualizarLoteSapNewJerseyP1((((response.preview || {}).source_data || {}).lote_sap) || {});
-                }
                 mostrarPreviewBorradorSapRecepcion(response);
             },
             error: function (xhr) {
@@ -9573,6 +9615,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         if (!estanqueCamionCitacionId || estanqueCamionTipo !== 'RECEPCION') {
             return;
         }
+        if (estanqueCamionEsRecepcionNewJerseyP1 && ingresoNewJerseyPendiente) return;
         if (estanqueCamionPersistido && !coincideEstanqueRecepcionPersistido()) {
             actualizarContinuacionEstanqueRecepcion();
             return;
@@ -9595,6 +9638,15 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             return;
         }
         const esIngresoSap = !!(estanqueCamionEsRecepcionProsesaPiso1 || estanqueCamionEsRecepcionNewJerseyP1);
+        const citacionIngreso = estanqueCamionCitacionId;
+        const esIngresoNewJersey = estanqueCamionEsRecepcionNewJerseyP1;
+        const urlIngreso = esIngresoNewJersey ? estanqueCamionIngresoNewJerseyUrl
+            : '/pla-citacion-borrador-sap-peso-guia/' + citacionIngreso + '/enviar/';
+        if (esIngresoNewJersey && !urlIngreso) {
+            Swal.fire('Actualice la pantalla', 'Recargue la planificación y vuelva a abrir Ingreso de camión para recuperar la ruta del ingreso New Jersey.', 'warning');
+            return;
+        }
+        if (estanqueCamionEsRecepcionNewJerseyP1) ingresoNewJerseyPendiente = true;
         Swal.fire({
             icon: 'question',
             title: esIngresoSap ? 'Crear Ingreso SAP' : 'Crear Borrador SAP',
@@ -9608,12 +9660,18 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             cancelButtonText: 'Cancelar'
         }).then(function (result) {
             if (!result.isConfirmed) {
+                ingresoNewJerseyPendiente = false;
+                return;
+            }
+            if (esIngresoNewJersey && citacionIngreso !== estanqueCamionCitacionId) {
+                ingresoNewJerseyPendiente = false;
+                Swal.fire('Citación modificada', 'Vuelva a abrir el ingreso de camión y confirme los datos de la citación.', 'warning');
                 return;
             }
             
             boton.prop('disabled', true).html('<i class="fas fa-spinner fa-spin mr-1"></i> Creando...');
             $.ajax({
-                url: '/pla-citacion-borrador-sap-peso-guia/' + estanqueCamionCitacionId + '/enviar/',
+                url: urlIngreso,
                 type: 'POST',
                 headers: {'X-CSRFToken': '{{ csrf_token }}'},
                 data: {
@@ -9630,7 +9688,6 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     const status = response.status || {};
                     actualizarLoteSapProsesaPiso1((((response.preview || {}).source_data || {}).lote_sap) || {});
                     $('#btn_generar_lote_sap_prosesa_piso1').prop('disabled', true);
-                    $('#btn_generar_lote_sap_new_jersey_p1').prop('disabled', true);
                     actualizarEstadoSapRecepcionDraft(status, true, true, response);
                     Swal.fire({
                         icon: 'success',
@@ -9647,13 +9704,16 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     Swal.fire({
                         icon: 'warning',
                         title: 'No se pudo crear',
-                        html: '<div class="text-left">' + escapeHtml(response.message || (esIngresoSap
+                        html: '<div class="text-left" style="white-space:pre-line">' + escapeHtml(response.message || (esIngresoNewJersey
+                            ? 'El servidor no pudo completar la solicitud de ingreso SAP (HTTP ' + xhr.status + '). Revise el estado del ingreso antes de reintentar.'
+                            : esIngresoSap
                             ? 'No fue posible crear el Ingreso SAP.'
                             : 'No fue posible crear el Borrador SAP.')) + '</div>',
                         width: '720px'
                     });
                 },
                 complete: function () {
+                    ingresoNewJerseyPendiente = false;
                     const creado = ($('#btn_crear_borrador_sap_recepcion').text() || '').indexOf('creado') >= 0;
                     if (!creado) {
                         boton.prop('disabled', false).text(
@@ -10180,7 +10240,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                             .text(estanqueCamionEsRecepcionEstanqueSbh
                                 ? 'Estanque confirmado correctamente.'
                                 : estanqueCamionEsRecepcionNewJerseyP1
-                                ? 'Datos guardados. Genere el lote SAP para continuar.'
+                                ? 'Datos revisados. Puede crear el Ingreso SAP con la apertura guardada.'
                                 : 'Datos guardados. Borrador SAP pendiente.');
                     } else {
                         $('#btn_enviar_estanque').prop('disabled', false);

@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -462,7 +463,7 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
         )
 
     def test_aprobacion_rechaza_ruta_pendiente(self):
-        request = RequestFactory().post('/pla-citacion-aprobar-asistente/', {'peso_informado_guia': '24000'})
+        request = RequestFactory().post('/pla-citacion-aprobar-asistente/', {'peso_informado_guia': '24', 'lote_contenedor': 'CONT-QA'})
         request.user = self.usuario
         with patch('apps.home.views.Verificar_empresa', return_value=2), patch(
             'apps.home.views.usuario_es_asistente_recepcion', return_value=True,
@@ -499,7 +500,7 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
     def _aprobar_con_peso_guia(self, valor):
         request = RequestFactory().post(
             '/pla-citacion-aprobar-asistente/',
-            {'peso_informado_guia': valor},
+            {'peso_informado_guia': valor, 'lote_contenedor': 'CONT-QA'},
         )
         request.user = self.usuario
         etapa = self.citacion.ETAPA_ACTUAL
@@ -511,7 +512,9 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
         ), patch(
             'apps.home.views.obtener_usuarios_asistente_cd', return_value=[],
         ), patch('apps.home.views.registrar_log_camion_no_planificado'):
-            return views.APROBAR_CAMION_ASISTENTE(request, self.citacion.id)
+            with patch('apps.home.services.apertura_lote_new_jersey.validar_total_revision'):
+                # Esta prueba aísla captura/unidad; la transición completa tiene su propia suite.
+                return views.APROBAR_CAMION_ASISTENTE(request, self.citacion.id)
 
     def test_asistente_bloquea_peso_guia_vacio_o_invalido(self):
         camion = CAMION_PATIO.objects.get(CI_NID=self.citacion)
@@ -527,10 +530,10 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
         camion = CAMION_PATIO.objects.get(CI_NID=self.citacion)
         camion.transporte_a_cargo = 'CLIENTE'
         camion.save(update_fields=['transporte_a_cargo'])
-        primera = self._aprobar_con_peso_guia('24000,5')
+        primera = self._aprobar_con_peso_guia('24,0005')
         self.assertEqual(primera.status_code, 200, primera.content)
-        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '24000.5')
-        corregida = self._aprobar_con_peso_guia('25000')
+        self.assertEqual(Decimal(views.obtener_peso_informado_guia(self.citacion)), Decimal('24000.5'))
+        corregida = self._aprobar_con_peso_guia('25')
         self.assertEqual(corregida.status_code, 200, corregida.content)
         datos = views.DATO_OPERACION.objects.filter(
             CI_NID=self.citacion,
@@ -539,7 +542,8 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
         self.assertEqual(datos.count(), 1)
         self.assertEqual(datos.get().DO_CVALOR, '25000')
         self.assertEqual(datos.get().US_NID_id, self.usuario.id)
-    def test_revision_muestra_peso_guia_kg(self):
+    def test_revision_muestra_historico_kg_en_mt_y_captura_20_mt(self):
+        views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '20000', self.usuario)
         request = RequestFactory().get('/pla-citacion-revision-asistente/')
         request.user = self.usuario
         with patch('apps.home.views.Verificar_empresa', return_value=2), patch(
@@ -551,7 +555,31 @@ class RecepcionNewJerseyRutaTransportistaTestCase(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         payload = json.loads(response.content)
         self.assertTrue(payload['requiere_peso_informado_guia'])
-        self.assertEqual(payload['peso_informado_guia_unidad'], 'kg')
+        self.assertEqual(payload['peso_informado_guia_unidad'], 'MT')
+        self.assertEqual(payload['peso_informado_guia'], '20')
+        self.assertEqual(payload['validacion_asistente']['Peso informado en guia'], '20 MT')
+        from apps.home.tests.test_revision_estanque_sbh_peso_mt import modal_en_chrome
+        modal, = modal_en_chrome([{'data': {**payload, 'requiere_ruta_transportista': False}, 'entrada': '20,123456'}])
+        self.assertEqual(modal['visible'], '20')
+        self.assertEqual(modal['etiqueta'], 'Peso informado de guía (MT) *')
+        self.assertEqual(modal['enviado']['peso_informado_guia'], '20,123456')
+
+    def test_aprobacion_20_mt_guarda_20000_kg_en_ambas_modalidades_sin_duplicar(self):
+        camion = CAMION_PATIO.objects.get(CI_NID=self.citacion)
+        camion.transporte_a_cargo = 'CLIENTE'
+        camion.save(update_fields=['transporte_a_cargo'])
+        for codigo in (views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_CON_CALIDAD,
+                       views.SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD):
+            self.secuencia.SE_CCODIGO = codigo
+            self.secuencia.save(update_fields=['SE_CCODIGO'])
+            for _ in range(2):
+                response = self._aprobar_con_peso_guia('20')
+                self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
+            self.assertEqual(views.peso_guia_para_presentacion(self.citacion, '20000'), '20')
+            self.assertEqual(views.DATO_OPERACION.objects.filter(CI_NID=self.citacion,
+                CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).count(), 1)
+
     def _usar_secuencia_recepcion(self, codigo):
         secuencia = SECUENCIA.objects.create(
             US_NID=self.usuario, EP_NID=self.empresa, SE_CTIPO='RECEPCION',

@@ -49,8 +49,9 @@ def validar_catalogo_sernapesca(grupos):
         raise CatalogoSernapescaNoDisponible('No se pudo validar el catálogo Sernapesca en SAP') from exc
     errores = []
     productos = {}
-    for grupo in grupos:
-        for fila in grupo['filas']:
+    for numero_grupo, grupo in enumerate(grupos, 1):
+        nombre_grupo = grupo.get('referencia') or referencia(numero_grupo)
+        for numero_fila, fila in enumerate(grupo['filas'], 1):
             codigo = fila['sernapesca']
             producto = catalogo.get(codigo)
             if producto is not None and producto['Canceled'] == 'N':
@@ -58,8 +59,10 @@ def validar_catalogo_sernapesca(grupos):
                 continue
             motivo = 'no existe en SAP' if producto is None else 'está cancelado en SAP'
             errores.append({
+                'grupo_id': grupo['id'], 'lote': nombre_grupo,
+                'fila': numero_fila, 'campo': 'sernapesca', 'codigo': codigo,
                 'fila_id': fila['id'],
-                'mensaje': (f'{grupo["referencia"]}: el código de producto Sernapesca {codigo} {motivo}. '
+                'mensaje': (f'{nombre_grupo}, fila {numero_fila}: el código de producto Sernapesca {codigo} {motivo}. '
                             'Verifica el código e inténtalo nuevamente.'),
             })
     if errores:
