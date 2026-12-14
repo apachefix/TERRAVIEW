@@ -9,6 +9,11 @@ from django.db import transaction
 from django.db.models import Sum
 from django.urls import reverse
 from django.utils import timezone
+from apps.home.services.camion_patio_modalidad import (
+    es_despacho_contractual_terramar,
+    resolver_contractual_despacho,
+    ModalidadTransporteInvalida,
+)
 
 from apps.home.models import (
     CAMION_PATIO,
@@ -454,6 +459,7 @@ def _misma_carpeta(proforma, otro):
 
 
 def _validar_citacion_carpeta(proforma, citacion):
+    _validar_contractual_carpeta(proforma, citacion)
     if (
         categoria_proforma(proforma.PRO_CTIPO) == 'FLETE'
         and CITACION_PROFORMA.objects.filter(
@@ -470,6 +476,16 @@ def _validar_citacion_carpeta(proforma, citacion):
         or citacion.PRO_NID_id not in {None, proforma.SN_NID_id}
     ):
         raise ProformaTerramarError('La citación no pertenece a la carpeta mensual de la Proforma.')
+
+
+def _validar_contractual_carpeta(proforma, citacion):
+    if es_despacho_contractual_terramar(citacion.EP_NID_id, citacion):
+        try:
+            contractual = resolver_contractual_despacho(citacion)
+        except ModalidadTransporteInvalida as exc:
+            raise ProformaTerramarError(str(exc)) from exc
+        if contractual.pk != proforma.SN_NID_id:
+            raise ProformaTerramarError('El transportista contractual no coincide con el de la Proforma.')
 
 
 def _borrador_extras_para_citacion(*, user, proforma, citacion):
@@ -731,6 +747,7 @@ def aprobar_borrador(*, user, proforma_id):
         citaciones = [item.CIE_NID.CI_NID for item in extras]
     esperado_periodo = (proforma.PRO_FPERIODO_INICIO, proforma.PRO_FPERIODO_FIN)
     for citacion in citaciones:
+        _validar_contractual_carpeta(proforma, citacion)
         if (
             citacion.EP_NID_id != EMPRESA_TERRAMAR
             or str(citacion.CI_CTIPO or '').upper() != tipo_operacion_proforma(proforma.PRO_CTIPO)
@@ -963,6 +980,12 @@ def detalle_operacional_citacion(citacion):
         or getattr(patio, 'CPA_CTRANSPORTISTA_DECLARADO', '')
         or getattr(citacion.PRO_NID, 'SN_CRAZONSOCIAL', '')
     )
+    if es_despacho_contractual_terramar(citacion.EP_NID_id, citacion):
+        transporte = getattr(citacion.PRO_NID, 'SN_CRAZONSOCIAL', '')
+        try:
+            transporte = resolver_contractual_despacho(citacion).SN_CRAZONSOCIAL
+        except ModalidadTransporteInvalida as exc:
+            _agregar(filas, 'Coherencia transporte contractual', str(exc))
     _agregar(filas, 'Transporte', transporte)
     conductor = getattr(recepcion, 'RTD_CCONDUCTOR', '') or getattr(despacho, 'CDD_CCONDUCTOR', '') or getattr(patio, 'CPA_CNOMBRE_CONDUCTOR', '')
     _agregar(filas, 'Conductor', conductor)

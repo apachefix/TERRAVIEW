@@ -4,7 +4,6 @@ from decimal import Decimal
 import unicodedata
 
 from django.db import IntegrityError, transaction
-from django.db.migrations.recorder import MigrationRecorder
 from django.db.models import Exists, OuterRef, Sum
 from django.utils import timezone
 
@@ -28,6 +27,12 @@ from apps.home.services.proforma_service import (
     usuario_tiene_permiso_pro_cit,
 )
 from apps.home.services.extras_combustible import debe_bloquear_extra_combustible
+from apps.home.services.camion_patio_modalidad import (
+    es_despacho_contractual_terramar,
+    es_historica_para_fallback_transporte,
+    resolver_contractual_despacho,
+    ModalidadTransporteInvalida,
+)
 
 
 EMPRESA_TERRAMAR = 1
@@ -83,18 +88,7 @@ def _resultado_error(codigo, mensaje, **extra):
 
 
 def _es_historica_para_fallback(citacion):
-    aplicada = (
-        MigrationRecorder.Migration.objects.filter(
-            app='home', name='0102_proforma_periodo_mensual_terramar'
-        )
-        .values_list('applied', flat=True)
-        .first()
-    )
-    return bool(
-        aplicada
-        and citacion.CI_FFECHAREGISTRO
-        and citacion.CI_FFECHAREGISTRO <= aplicada
-    )
+    return es_historica_para_fallback_transporte(citacion)
 
 
 def _validar_citacion(
@@ -102,7 +96,12 @@ def _validar_citacion(
     transporte_historico_id=None,
 ):
     transporte_coincide = citacion.PRO_NID_id == transporte_id
-    if (
+    if es_despacho_contractual_terramar(empresa_id, citacion):
+        try:
+            transporte_coincide = resolver_contractual_despacho(citacion).pk == transporte_id
+        except ModalidadTransporteInvalida as exc:
+            return _resultado_error(exc.codigo, str(exc))
+    elif (
         citacion.PRO_NID_id is None
         and transporte_historico_id == transporte_id
         and _es_historica_para_fallback(citacion)
@@ -123,6 +122,8 @@ def _validar_citacion(
         return _resultado_error('NO_ELEGIBLE', MENSAJE_CAMBIO_SELECCION)
     transporte = resolver_transporte_estructurado(citacion)
     if not transporte['es_terramar']:
+        if es_despacho_contractual_terramar(empresa_id, citacion):
+            return _resultado_error(transporte['codigo'], transporte['mensaje'])
         return _resultado_error('NO_ELEGIBLE', MENSAJE_CAMBIO_SELECCION)
     return {'ok': True}
 
@@ -483,7 +484,13 @@ def resolver_transporte_mensual(
     resueltos = []
     fuentes = {}
     for citacion in citaciones:
-        if citacion.PRO_NID_id is not None:
+        if es_despacho_contractual_terramar(empresa_id, citacion):
+            try:
+                socio = resolver_contractual_despacho(citacion)
+            except ModalidadTransporteInvalida as exc:
+                return _resultado_error(exc.codigo, str(exc), citacion=citacion.pk)
+            fuente = 'CITACION.PRO_NID' if citacion.PRO_NID_id else 'TARIFA_GLOBAL.SN_NID'
+        elif citacion.PRO_NID_id is not None:
             socio = socios.get(citacion.PRO_NID_id)
             fuente = 'CITACION.PRO_NID'
             if not socio_valido(socio):

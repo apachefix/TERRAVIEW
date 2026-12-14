@@ -81,7 +81,10 @@ class ProformaMensualTerramarTests(IniciarProformaFixtureMixin, TransactionTestC
             CI_BCONFORME=True,
         )
         self._preparar(citacion, fecha, transporte, tipo)
-        self.crear_camion(citacion, 'TERRAMAR', patente=f'T{citacion.pk:05d}')
+        camion = self.crear_camion(citacion, 'TERRAMAR', patente=f'T{citacion.pk:05d}')
+        if tipo == 'DESPACHO':
+            camion.CPA_CTRANSPORTISTA_DECLARADO = citacion.PRO_NID.SN_CRAZONSOCIAL
+            camion.save(update_fields=['CPA_CTRANSPORTISTA_DECLARADO'])
         return citacion
 
     def _crear(self, citaciones, **cambios):

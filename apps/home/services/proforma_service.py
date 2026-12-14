@@ -10,6 +10,11 @@ from apps.home.models import (
     SYSLOGGER,
     USERS_EMPRESA,
 )
+from apps.home.services.camion_patio_modalidad import (
+    es_despacho_contractual_terramar,
+    resolver_contractual_despacho,
+    validar_contractual_despacho,
+)
 
 
 PERFIL_PRO_CIT = 'PRO_CIT'
@@ -94,6 +99,16 @@ def resolver_transporte_estructurado(citacion):
             'valor': transporte,
             'mensaje': 'El transporte de la citación no está a cargo de Terramar.',
         }
+
+    if es_despacho_contractual_terramar(citacion.EP_NID_id, citacion, transporte):
+        validacion = validar_contractual_despacho(
+            citacion=citacion, transportista_declarado=camion.CPA_CTRANSPORTISTA_DECLARADO,
+        )
+        if not validacion.valido:
+            return {
+                'es_terramar': False, 'fuente': 'CITACION.PRO_NID',
+                'codigo': validacion.codigo, 'mensaje': validacion.mensaje,
+            }
 
     return {
         'es_terramar': True,
@@ -324,6 +339,15 @@ def evaluar_lote_inicio_proforma(
                 'codigo': 'TRANSPORTE_INVALIDO',
                 'mensaje': f'La citación {citacion.pk} no tiene transporte Terramar válido.',
             }
+        if es_despacho_contractual_terramar(empresa_id, citacion, camion.transporte_a_cargo):
+            validacion = validar_contractual_despacho(
+                citacion=citacion, transportista_declarado=camion.CPA_CTRANSPORTISTA_DECLARADO,
+            )
+            if not validacion.valido:
+                return {'ok': False, 'codigo': validacion.codigo, 'mensaje': validacion.mensaje}
+            transportista = _normalizar_transportista_lote(
+                resolver_contractual_despacho(citacion).SN_CRAZONSOCIAL,
+            )
         if transportista != transportista_esperado:
             return {
                 'ok': False,

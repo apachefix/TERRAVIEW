@@ -246,7 +246,7 @@ class HistoricosPorEmpresaTests(TestCase):
                 self.confirmar(empresa, 'Pesaje Salida', historico=False)
                 self.finalizar(empresa, 'Pesaje Salida', True)
 
-    def test_historico_rechaza_tipo_patente_pdf_folio_futuro_y_reutilizacion(self):
+    def test_historico_rechaza_tipo_patente_pdf_folio_y_futuro(self):
         viejo = self.ahora - timedelta(days=30)
         solo_sal = self.generar(2, 'SAL', viejo)
         self.assertEqual(self.ticket(2, 'Pesaje Entrada').status_code, 404)
@@ -269,11 +269,13 @@ class HistoricosPorEmpresaTests(TestCase):
                 self.assertEqual(resultado.status_code, 404, resultado.content)
                 self.assertIn(razon, resultado.json()['msg'])
                 ruta.unlink()
-        self.generar(2, 'ENT', viejo)
+
+    def test_qa_sbh_lista_ticket_ya_asociado(self):
+        ruta = self.generar(2, 'ENT', self.ahora - timedelta(days=30))
         with patch.object(views, '_citacion_que_ya_usa_ticket', return_value=1000):
             respuesta = self.ticket(2, 'Pesaje Entrada')
-            self.assertEqual(respuesta.status_code, 404, respuesta.content)
-            self.assertIn('asociados a otra', respuesta.json()['msg'])
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual([c['archivo'] for c in respuesta.json()['candidatos']], [ruta.name])
 
     @patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'PROD', 'SAP_SBH_COMPANY_DB': 'SBO_SBH_USD'})
     def test_fuera_qa_sal_exige_ent_asociado_orden_y_folio_del_ciclo(self):

@@ -17,6 +17,7 @@ from apps.home.models import (
     EMPRESA,
     PLANIFICACION,
     SECUENCIA,
+    SOCIONEGOCIO,
 )
 
 
@@ -126,11 +127,16 @@ class CamionPatioGuardiaMultipleModalTests(TestCase):
 
     @classmethod
     def _crear_citacion(cls, empresa, plan, secuencia, patente, cupo):
+        contractual, _ = SOCIONEGOCIO.objects.get_or_create(
+            EP_NID=empresa, SN_CRAZONSOCIAL='TRANSPORTISTA MULTIPLE',
+            defaults={'SN_CTIPO': 'S', 'SN_BHABILITADO': True},
+        )
         citacion = CITACION.objects.create(
             US_NID=cls.usuario,
             EP_NID=empresa,
             PL_NID=plan,
             SC_NID=secuencia,
+            PRO_NID=contractual,
             CI_FFECHACITACION=timezone.now(),
             CI_NCUPO=cupo,
             CI_CTIPO=views.CIT_DESPACHO,
@@ -318,7 +324,7 @@ class CamionPatioGuardiaMultipleModalTests(TestCase):
             response = views.CAMION_PATIO_ASOCIAR(request, camion.id)
         return response, asociar
 
-    def test_despacho_terramar_completa_faltantes_y_permite_asociacion(self):
+    def test_despacho_terramar_completa_otros_faltantes_sin_inferir_transportista(self):
         camion, citacion, conductor = self._preparar_planificacion_terramar_con_datos()
         response, asociar = self._post_asociar_terramar(camion, citacion)
 
@@ -330,7 +336,7 @@ class CamionPatioGuardiaMultipleModalTests(TestCase):
         self.assertEqual(camion.CPA_CNOMBRE_CONDUCTOR, 'YAKSON RAMIREZ')
         self.assertEqual(camion.CPA_CRUT_CONDUCTOR, '26200966-1')
         self.assertEqual(camion.CPA_CTELEFONO_CONDUCTOR, '933560575')
-        self.assertEqual(camion.CPA_CTRANSPORTISTA_DECLARADO, 'TRANSPORTISTA PLANIFICADO')
+        self.assertEqual(camion.CPA_CTRANSPORTISTA_DECLARADO, '')
         self.assertEqual(camion.CPA_CCLIENTE_DECLARADO, 'CLIENTE PLANIFICADO')
         self.assertEqual(camion.CPA_CINSUMO_DECLARADO_GUIA, 'HARINA DE VISCERA 65%')
         self.assertEqual(camion.CPA_CNUMERO_GUIA, 'GUIA-123')

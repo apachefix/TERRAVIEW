@@ -2,10 +2,11 @@ from django.db import connection
 from django.test import TestCase
 
 from apps.home.general_postgres import (
+    get_list_citaciones_proforma,
     get_list_citaciones_terminadas_proforma,
     get_transportistas_citaciones_terminadas_proforma,
 )
-from apps.home.models import CITACION, EMPRESA
+from apps.home.models import CITACION, EMPRESA, SOCIONEGOCIO
 from apps.home.tests.test_iniciar_proforma import IniciarProformaFixtureMixin
 
 
@@ -109,6 +110,35 @@ class ProformaTransportistasTests(IniciarProformaFixtureMixin, TestCase):
             [fila[0] for fila in self._filas('logistica & transporte pascal ltda')],
             [pascal.pk],
         )
+
+    def test_despacho_sin_tarifa_lista_y_filtra_por_pro_nid(self):
+        self._requiere_postgresql()
+        contractual = SOCIONEGOCIO.objects.create(
+            EP_NID=self.empresa, SN_CRAZONSOCIAL='CONTRACTUAL QA', SN_CTIPO='S',
+        )
+        self.citacion.CI_CTIPO = 'DESPACHO'
+        self.citacion.PRO_NID = contractual
+        self.citacion.TAR_NID = None
+        self.citacion.save(update_fields=['CI_CTIPO', 'PRO_NID', 'TAR_NID'])
+        filas = self._filas('CONTRACTUAL QA')
+        self.assertEqual([fila[0] for fila in filas], [self.citacion.pk])
+        self.assertEqual(filas[0][-2], 'CONTRACTUAL QA')
+        self.assertEqual(self._filas('TRANSPORTES SAEZ LIMITADA'), [])
+        self.citacion.CI_BCONFORME = True
+        self.citacion.save(update_fields=['CI_BCONFORME'])
+        iniciadas = get_list_citaciones_proforma(None, None, None, 'DESPACHO', self.empresa.pk)
+        self.assertEqual(iniciadas[0][7], 'CONTRACTUAL QA')
+
+    def test_despacho_catalogo_usa_contractual_aunque_patio_declare_otro(self):
+        self._requiere_postgresql()
+        contractual = SOCIONEGOCIO.objects.create(
+            EP_NID=self.empresa, SN_CRAZONSOCIAL='CONTRACTUAL QA', SN_CTIPO='S',
+        )
+        self.citacion.CI_CTIPO = 'DESPACHO'
+        self.citacion.PRO_NID = contractual
+        self.citacion.save(update_fields=['CI_CTIPO', 'PRO_NID'])
+        catalogo = get_transportistas_citaciones_terminadas_proforma(self.empresa.pk)
+        self.assertEqual(catalogo, [('CONTRACTUAL QA', 'CONTRACTUAL QA')])
 
     def test_cliente_no_es_elegible_ni_aparece_en_catalogo(self):
         self._requiere_postgresql()

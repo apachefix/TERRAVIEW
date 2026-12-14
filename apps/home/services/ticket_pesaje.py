@@ -143,7 +143,9 @@ def extraer_folio(lineas):
 
 
 def extraer_patente(lineas):
-    patron = r'(?:[A-Z]{2,4}[- ]?\d{2,4}|[A-Z]{2}\d{3}[A-Z]{2})'
+    # Admite tambien patentes alfanumericas como RHN8E49; exige letras y digitos.
+    patron = (r'(?:[A-Z]{2,4}[- ]?\d{2,4}|[A-Z]{2}\d{3}[A-Z]{2}'
+              r'|(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{5,8})')
     for indice, linea in enumerate(lineas):
         match = re.search(
             rf'Patente(?:\s+Cami[oó]n)?\s*:?\s+({patron})\b',
@@ -422,7 +424,8 @@ def motivo_invalidez(
         return 'FECHA_FUTURA'
     if qa_sbh_sin_ventana:
         # El backend habilita esta política solo para SBH QA. La identidad,
-        # el tipo, la lectura del PDF y su uso en otra citación se conservan.
+        # el tipo y la lectura del PDF se conservan. El uso previo se admite
+        # solo con esta misma politica QA validada por el backend.
         return ''
     if tipo == 'SAL':
         entrada = instante_ticket(timestamp_entrada)
@@ -512,7 +515,7 @@ def seleccionar_candidato(
         if not motivo and buscar_uso:
             citacion_asociada = buscar_uso(candidato)
 
-            if citacion_asociada:
+            if citacion_asociada and not qa_sbh_sin_ventana:
                 motivo = 'YA_ASOCIADO_OTRA_CITACION'
 
         if not motivo and validar_pdf:

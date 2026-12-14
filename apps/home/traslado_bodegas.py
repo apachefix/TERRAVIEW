@@ -346,7 +346,7 @@ def crear_planificacion(usuario, datos):
         )
         citacion = CITACION.objects.create(
             US_NID=usuario, EP_NID=empresa, PL_NID=planificacion,
-            SN_NID=transportista, CON_NID=conductor, SC_NID=secuencia,
+            SN_NID=transportista, PRO_NID=transportista, CON_NID=conductor, SC_NID=secuencia,
             RUT_NID=tarifa.RUT_NID, TAR_NID=tarifa,
             CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=fecha_citacion,
             CI_NCUPO=1, CI_CTIPO='DESPACHO', CI_CESTADO='PLANIFICADO',

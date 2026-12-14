@@ -30,6 +30,7 @@ if __name__ == '__main__':
             test_ticket_pesaje_lectura_sin_recursion
             test_ticket_entrada_servicio
             test_patio_asociacion_destino
+            test_despacho_transportista_contractual
             test_limpieza_notificaciones_guardia
             test_tarjeta_guardia_despacho_terramar
         '''.split()

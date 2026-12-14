@@ -170,6 +170,7 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
                 contenido = DecodedStreamObject()
                 contenido.set_data(
                     b'BT /F1 12 Tf 50 700 Td (Folio Nro: 12345) Tj '
+                    b'0 -20 Td (Patente: HSTH18) Tj '
                     b'0 -20 Td (15-07-2026 08:54 15.000) Tj ET'
                 )
                 pagina[NameObject('/Contents')] = writer._add_object(contenido)
@@ -196,7 +197,8 @@ class HistoricosTicketPesajeQATests(SimpleTestCase):
                 self.assertIsNone(views._seleccionar_ticket_operacional(citacion, 'SAL', 'HSTH18').candidato)
 
     def test_vista_pasa_el_flag_efectivo_y_valida_pdf_solo_en_qa(self):
-        viejo = candidato('COM_ENT_HSTH18_26_07_15_08_54.pdf')
+        from dataclasses import replace
+        viejo = replace(candidato('COM_ENT_HSTH18_26_07_15_08_54.pdf'), patente_pdf='HSTH18')
         citacion = SimpleNamespace(id=1, EP_NID_id=2)
         for qa in (False, True):
             with self.subTest(qa=qa), override_settings(QA_PESAJE_SBH=qa), patch.object(

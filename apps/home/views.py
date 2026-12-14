@@ -143,6 +143,8 @@ from .services.camion_patio_modalidad import (
     exigir_citacion_camiones_validos,
     exigir_modalidad_transporte,
     normalizar_modalidad,
+    es_despacho_contractual_terramar,
+    resolver_contractual_despacho,
 )
 from .sap_despacho import (
     LOG_BORRADOR_SAP_DESPACHO_ENVIO,
@@ -6954,6 +6956,10 @@ def _datos_faltantes_camion_patio_despacho_terramar(camion, citacion):
         'CPA_CNUMERO_GUIA': 'guia_esperada',
         'CPA_CLOTE_CONTENEDOR': 'contenedor_crt',
     }
+    if es_despacho_contractual_terramar(camion.EP_NID_id, citacion, getattr(camion, 'transporte_a_cargo', None)):
+        # El destino seleccionado no puede fabricar la identidad física que
+        # después se comparará con ese mismo destino.
+        campos.pop('CPA_CTRANSPORTISTA_DECLARADO')
     if identidad_compatible:
         campos.update({
             'CPA_CNOMBRE_CONDUCTOR': 'conductor_nombre',
@@ -39619,7 +39625,8 @@ def _metadata_ticket_entrada_asociada(citacion, patente):
     return metadata
 
 
-def _citacion_que_ya_usa_ticket(citacion, candidato):
+def _dato_que_ya_usa_ticket(citacion, candidato):
+    """Encuentra la evidencia original sin alterar su citacion ni su archivo."""
     coincidencia = Q(DO_CVALOR__icontains=candidato.nombre)
     if candidato.folio:
         coincidencia |= Q(DO_CVALOR__icontains=str(candidato.folio))
@@ -39629,6 +39636,7 @@ def _citacion_que_ya_usa_ticket(citacion, candidato):
             _codigo_campo_ticket_pesaje('SAL'),
         ),
     ).filter(coincidencia).exclude(CI_NID_id=citacion.id).select_related('CI_NID').order_by('CI_NID_id', 'id')
+    dato_mismo_ciclo = None
     for dato in posibles:
         metadata = _leer_metadata_ticket_dato(dato) or {}
         nombres = {
@@ -39641,9 +39649,16 @@ def _citacion_que_ya_usa_ticket(citacion, candidato):
             and str(metadata.get('folio') or '').strip() == str(candidato.folio).strip()
             and _normalizar_patente(metadata.get('patente')) == _normalizar_patente(candidato.patente)
         )
-        if candidato.nombre.casefold() in nombres or mismo_ciclo:
-            return dato.CI_NID_id
-    return None
+        if candidato.nombre.casefold() in nombres:
+            return dato
+        if mismo_ciclo and dato_mismo_ciclo is None:
+            dato_mismo_ciclo = dato
+    return dato_mismo_ciclo
+
+
+def _citacion_que_ya_usa_ticket(citacion, candidato):
+    dato = _dato_que_ya_usa_ticket(citacion, candidato)
+    return dato.CI_NID_id if dato else None
 
 
 def _nombres_ticket_reemplazados(citacion, tipo_ticket):
@@ -39681,7 +39696,7 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
         return ticket_pesaje_service.ResultadoSeleccion(None, (), None, diagnostico)
 
     def validar_pdf(candidato):
-        return _extraer_datos_ticket_pesaje(
+        datos = _extraer_datos_ticket_pesaje(
             candidato.ruta, tipo_ticket,
             semantica_despacho_sbh=es_despacho_sbh_operacion(citacion),
             conservar_pesos_brutos=(
@@ -39689,6 +39704,10 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
                 or es_recepcion_prosesa_piso_2(citacion)
             ),
         )
+
+        if qa_sbh and not _normalizar_patente(candidato.patente_pdf):
+            raise ValueError('No fue posible leer la patente del PDF de pesaje.')
+        return datos
 
     ahora = timezone.now()
     entrada = _metadata_ticket_entrada_asociada(citacion, patente) if tipo_ticket == 'SAL' else {}
@@ -40031,7 +40050,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
 
         with transaction.atomic():
             _bloquear_confirmacion_ticket_pesaje(candidato.nombre, candidato.folio, candidato.patente)
-            if _citacion_que_ya_usa_ticket(citacion, candidato):
+            citacion_uso_previo = _citacion_que_ya_usa_ticket(citacion, candidato)
+            if citacion_uso_previo and not qa_sbh:
                 return JsonResponse({
                     'valid': False,
                     'msg': 'El ticket fue asociado a otra citación mientras se confirmaba. Utilice "Buscar nuevamente".',
@@ -40048,6 +40068,22 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
             metadata['timestamp_origen'] = candidato.timestamp_origen
             metadata['patente_pdf'] = candidato.patente_pdf
             metadata['fecha_emision'] = candidato.fecha_emision.isoformat() if candidato.fecha_emision else ''
+            uso_previo = (
+                _dato_que_ya_usa_ticket(citacion, candidato)
+                if qa_sbh and citacion_uso_previo else None
+            )
+            if uso_previo:
+                origen = _leer_metadata_ticket_dato(uso_previo) or {}
+                metadata['reutilizacion_qa_sbh'] = {
+                    'citacion_origen_id': uso_previo.CI_NID_id,
+                    'empresa_origen_id': uso_previo.EP_NID_id,
+                    'dato_operacion_origen_id': uso_previo.id,
+                    'ruta_pdf_original': origen.get('ruta_real_pdf') or '',
+                }
+                logger.info(
+                    'TICKET_REUTILIZADO_QA_SBH citacion=%s citacion_origen=%s dato_origen=%s archivo=%s',
+                    citacion.id, uso_previo.CI_NID_id, uso_previo.id, candidato.nombre,
+                )
             dato, _ = DATO_OPERACION.objects.update_or_create(
                 CI_NID=citacion,
                 SC_NID=citacion.SC_NID,
@@ -45027,11 +45063,17 @@ def CITACION_INICIAR_PROFORMA(request, pk):
                 'La citación debe tener exactamente un CAMION_PATIO asociado.',
                 status=400,
             )
+        transportista_esperado = patios[0].CPA_CTRANSPORTISTA_DECLARADO
+        if es_despacho_contractual_terramar(citacion.EP_NID_id, citacion):
+            try:
+                transportista_esperado = resolver_contractual_despacho(citacion).SN_CRAZONSOCIAL
+            except ModalidadTransporteInvalida as exc:
+                return HttpResponse(str(exc), status=400)
         resultado = continuar_borrador_desde_terminadas(
             user=request.user,
             citacion_ids=[citacion.pk],
             empresa_id=citacion.EP_NID_id,
-            transportista_esperado=patios[0].CPA_CTRANSPORTISTA_DECLARADO,
+            transportista_esperado=transportista_esperado,
         )
         if not resultado['ok']:
             status = (

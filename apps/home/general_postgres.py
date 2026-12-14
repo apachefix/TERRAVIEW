@@ -1086,7 +1086,11 @@ def get_list_citaciones_proforma(
                         COALESCE(cl."SN_CRAZONSOCIAL", cliente_etapa_0."cliente_snapshot", '') "cliente",
                         COALESCE(cp."conductor", '') "conductor",
                         COALESCE(cp."patente", '') "patente",
-                        COALESCE(cp."transportista", '') "transportista",
+                        CASE WHEN "CITACION"."EP_NID_id" = 1
+                            AND "CITACION"."CI_CTIPO" = 'DESPACHO'
+                            AND COALESCE(sc."SE_CCODIGO", '') <> 'DESPACHO_SERVICIO'
+                        THEN COALESCE(MAX(pro."SN_CRAZONSOCIAL"), MAX(pro_tarifa."SN_CRAZONSOCIAL"), '')
+                        ELSE COALESCE(cp."transportista", '') END AS "transportista",
                         COALESCE(tg."TAR_CNOMBRETARIFA", '') "nombre_tarifa",
                         COALESCE("CITACION"."CI_NVALORTARIFA", 0) "tarifa",
                         COALESCE(tg."TAR_CDIVISA", '') "divisa",
@@ -1136,6 +1140,7 @@ def get_list_citaciones_proforma(
                     ) AS extras ON extras."CI_NID_id" = "CITACION"."id"
                     LEFT JOIN "SOCIONEGOCIO" AS pro ON "CITACION"."PRO_NID_id" = pro."id"
                     LEFT JOIN "TARIFA_GLOBAL" AS tg ON "CITACION"."TAR_NID_id" = tg."id"
+                    LEFT JOIN "SOCIONEGOCIO" AS pro_tarifa ON tg."SN_NID_id" = pro_tarifa."id"
                     LEFT JOIN "DATO_OPERACION" ON "CITACION"."id" = "DATO_OPERACION"."CI_NID_id" AND "DATO_OPERACION"."CAMP_NID_id" = 38
                     INNER JOIN (
                         SELECT
@@ -1240,6 +1245,24 @@ def get_list_citaciones_proforma(
         traceback.print_exc()
         return None
 
+_TRANSPORTE_PROFORMA_SQL = '''CASE
+    WHEN c."EP_NID_id" = 1 AND c."CI_CTIPO" = 'DESPACHO'
+        AND COALESCE(secuencia_contractual."SE_CCODIGO", '') <> 'DESPACHO_SERVICIO'
+    THEN contractual."SN_CRAZONSOCIAL"
+    ELSE cp."transportista" END'''
+_TRANSPORTE_PROFORMA_NORMALIZADO_SQL = f'UPPER(TRIM(COALESCE({_TRANSPORTE_PROFORMA_SQL}, \'\')))'
+_TRANSPORTE_PROFORMA_JOINS_SQL = '''
+    LEFT JOIN "SECUENCIA" AS secuencia_contractual
+        ON secuencia_contractual."id" = c."SC_NID_id"
+    LEFT JOIN "TARIFA_GLOBAL" AS tarifa_contractual
+        ON tarifa_contractual."id" = c."TAR_NID_id"
+        AND tarifa_contractual."EP_NID_id" = c."EP_NID_id"
+    LEFT JOIN "SOCIONEGOCIO" AS contractual
+        ON contractual."id" = COALESCE(c."PRO_NID_id", tarifa_contractual."SN_NID_id")
+        AND contractual."EP_NID_id" = c."EP_NID_id"
+'''
+
+
 def get_list_citaciones_terminadas_proforma(
     fecha_desde,
     fecha_hasta,
@@ -1251,7 +1274,7 @@ def get_list_citaciones_terminadas_proforma(
     """Lista citaciones elegibles que todavía no han iniciado proforma."""
     try:
         with connection.cursor() as cursor:
-            query = '''
+            query = f'''
                 SELECT
                     c."id" AS "numero_citacion",
                     TO_CHAR(c."CI_FFECHACITACION", 'DD/MM/YYYY HH24:MI') AS "fecha_citacion",
@@ -1274,9 +1297,10 @@ def get_list_citaciones_terminadas_proforma(
                     ) AS "guia",
                     COALESCE(cp."patente", '') AS "patente",
                     empresa."EP_CRAZONSOCIAL" AS "empresa",
-                    cp."transportista" AS "transportista",
-                    cp."transportista_normalizado" AS "transportista_normalizado"
+                    {_TRANSPORTE_PROFORMA_SQL} AS "transportista",
+                    {_TRANSPORTE_PROFORMA_NORMALIZADO_SQL} AS "transportista_normalizado"
                 FROM "CITACION" AS c
+                {_TRANSPORTE_PROFORMA_JOINS_SQL}
                 INNER JOIN "EMPRESA" AS empresa
                     ON empresa."id" = c."EP_NID_id"
                 LEFT JOIN "CITACION_DESPACHO_DETALLE" AS cdd
@@ -1350,7 +1374,7 @@ def get_list_citaciones_terminadas_proforma(
                 params.append(fecha_minima_citacion)
 
             if transportista and transportista != 'None':
-                query += ' AND cp."transportista_normalizado" = %s'
+                query += f' AND {_TRANSPORTE_PROFORMA_NORMALIZADO_SQL} = %s'
                 params.append(str(transportista).strip().upper())
 
             query += ' ORDER BY c."id" DESC'
@@ -1367,11 +1391,12 @@ def get_transportistas_citaciones_terminadas_proforma(
     """Catálogo de transportistas con al menos una citación pendiente elegible."""
     try:
         with connection.cursor() as cursor:
-            query = '''
-                SELECT DISTINCT ON (cp."transportista_normalizado")
-                    cp."transportista_normalizado",
-                    cp."transportista"
+            query = f'''
+                SELECT DISTINCT ON ({_TRANSPORTE_PROFORMA_NORMALIZADO_SQL})
+                    {_TRANSPORTE_PROFORMA_NORMALIZADO_SQL} AS "transportista_normalizado",
+                    {_TRANSPORTE_PROFORMA_SQL} AS "transportista"
                 FROM "CITACION" AS c
+                {_TRANSPORTE_PROFORMA_JOINS_SQL}
                 INNER JOIN (
                     SELECT
                         "CI_NID_id",
@@ -1415,7 +1440,7 @@ def get_transportistas_citaciones_terminadas_proforma(
                         WHERE cip."CI_NID_id" = c."id"
                     )
                 ORDER BY
-                    cp."transportista_normalizado",
+                    {_TRANSPORTE_PROFORMA_NORMALIZADO_SQL},
                     c."CI_FFECHACITACION" DESC,
                     c."id" DESC
             '''

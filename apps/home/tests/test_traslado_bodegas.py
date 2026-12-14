@@ -125,6 +125,11 @@ class TrasladoBodegasTests(TestCase):
         self.assertEqual(respuesta.status_code, 302, respuesta.content[:1000])
         return TRASLADO_BODEGA_DETALLE.objects.get(TBD_CPATENTE=patente)
 
+    def test_planificacion_conserva_identidad_contractual_del_transportista(self):
+        detalle = self.crear(patente='TBCONT1')
+        self.assertEqual(detalle.CI_NID.PRO_NID_id, detalle.SN_TRANSPORTISTA_NID_id)
+        self.assertEqual(detalle.CI_NID.PRO_NID_id, detalle.CI_NID.TAR_NID.SN_NID_id)
+
     def avanzar_hasta_carga(self, detalle):
         usuarios = {
             tb.PERFIL_GUARDIA: self.guardia,

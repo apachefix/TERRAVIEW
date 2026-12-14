@@ -143,10 +143,11 @@ class TicketQaSbhTests(TestCase):
         self.assertNotIn('candidatos', respuesta.json())
         self.assertIn('8 horas', respuesta.json()['msg'])
 
-    def test_ticket_ya_asociado_no_puede_confirmarse(self):
+    def test_qa_sbh_permite_confirmar_aunque_se_detecte_uso_previo(self):
         ruta = self.generar(2, 'SAL', self.ahora - timedelta(days=30), folio='111222')
         previo = self.elegir(ruta.name)
         with patch.object(views, '_citacion_que_ya_usa_ticket', return_value=999):
             respuesta = self.elegir(token=previo.json()['preview_token'])
-        self.assertEqual(respuesta.status_code, 404)
-        self.assertIsNone(views._dato_ticket_pesaje(self.citacion, self.paso))
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertTrue(respuesta.json()['guardado'])
+        self.assertTrue(views._ticket_pesaje_obligatorio_guardado(self.citacion, self.paso))

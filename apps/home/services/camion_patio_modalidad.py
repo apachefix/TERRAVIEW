@@ -6,6 +6,7 @@ import unicodedata
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import connection
+from django.db.migrations.recorder import MigrationRecorder
 
 from apps.home.models import CAMION_PATIO, SOCIONEGOCIO
 
@@ -50,6 +51,93 @@ def _error(codigo, mensaje, modalidad=''):
     return ResultadoValidacionModalidad(False, codigo, mensaje, modalidad)
 
 
+def es_despacho_contractual_terramar(empresa_id, citacion, modalidad='TERRAMAR'):
+    aplica = bool(
+        str(empresa_id) == '1'
+        and citacion is not None
+        and str(getattr(citacion, 'EP_NID_id', None)) == '1'
+        and str(getattr(citacion, 'CI_CTIPO', '') or '').strip().upper() == 'DESPACHO'
+        and normalizar_modalidad(modalidad) == MODALIDAD_TERRAMAR
+    )
+    if not aplica:
+        return False
+    # Despacho Servicio conserva su modelo de transportista en el detalle;
+    # queda expresamente fuera del flujo contractual de este incidente.
+    secuencia = getattr(citacion, 'SC_NID', None)
+    return getattr(secuencia, 'SE_CCODIGO', '') != 'DESPACHO_SERVICIO'
+
+
+def es_historica_para_fallback_transporte(citacion):
+    # Mismo corte de adopción ya usado por Proformas. Sin evidencia del corte
+    # no se permite interpretar una citación nueva como histórica.
+    aplicada = MigrationRecorder.Migration.objects.filter(
+        app='home', name='0102_proforma_periodo_mensual_terramar',
+    ).values_list('applied', flat=True).first()
+    fecha = getattr(citacion, 'CI_FFECHAREGISTRO', None)
+    return bool(aplicada and fecha and fecha <= aplicada)
+
+
+def resolver_contractual_despacho(citacion):
+    """Identidad contractual; nunca se deduce del patio ni modifica históricos."""
+    def rechazar(codigo, mensaje):
+        raise ModalidadTransporteInvalida(_error(codigo, mensaje, MODALIDAD_TERRAMAR))
+
+    tarifa = getattr(citacion, 'TAR_NID', None)
+    proveedor_id = getattr(citacion, 'PRO_NID_id', None)
+    if proveedor_id:
+        socio = getattr(citacion, 'PRO_NID', None)
+    else:
+        if not es_historica_para_fallback_transporte(citacion):
+            rechazar('PRO_NID_REQUERIDO', 'La citación requiere un transportista contractual en PRO_NID.')
+        socio = getattr(tarifa, 'SN_NID', None)
+    if (
+        socio is None or str(socio.EP_NID_id) != '1'
+        or socio.SN_CTIPO != 'S'
+    ):
+        rechazar('TRANSPORTISTA_CONTRACTUAL_INVALIDO', 'No fue posible resolver el transportista contractual de la citación.')
+    if getattr(citacion, 'TAR_NID_id', None) and (
+        tarifa is None or str(tarifa.EP_NID_id) != '1'
+        or tarifa.SN_NID_id != socio.pk
+    ):
+        rechazar(
+            'TRANSPORTISTA_NO_COINCIDE_TARIFA',
+            'El transportista contractual de la citación no coincide con el transportista de la tarifa.'
+            f'\nPlanificado: {socio.SN_CRAZONSOCIAL}'
+            f'\nTarifa: {getattr(getattr(tarifa, "SN_NID", None), "SN_CRAZONSOCIAL", "Sin transportista")}',
+        )
+    return socio
+
+
+def validar_contractual_despacho(*, citacion, transportista_declarado):
+    """Barrera para Empresa 1 / DESPACHO / TERRAMAR, independiente de TAR_NID."""
+    try:
+        contractual = resolver_contractual_despacho(citacion)
+    except ModalidadTransporteInvalida as exc:
+        return exc.resultado
+    nombre = _normalizar_texto(_nombre_transportista(transportista_declarado))
+    coincidencias = [
+        socio for socio in SOCIONEGOCIO.objects.filter(
+            EP_NID_id=1, SN_BHABILITADO=True, SN_CTIPO='S',
+        ).only('id', 'SN_CRAZONSOCIAL')
+        if _normalizar_texto(socio.SN_CRAZONSOCIAL) == nombre
+    ]
+    if len(coincidencias) != 1 or coincidencias[0].pk != contractual.pk:
+        return _error(
+            'TRANSPORTISTA_NO_COINCIDE_PROVEEDOR',
+            'El transportista del camión no coincide con el transportista planificado de la citación.'
+            f'\n\nPlanificado: {contractual.SN_CRAZONSOCIAL}'
+            f'\nCamión: {str(transportista_declarado or "").strip() or "Sin transportista"}'
+            + ('\nNo fue posible identificar de forma única el transportista del camión.' if len(coincidencias) != 1 else ''),
+            MODALIDAD_TERRAMAR,
+        )
+    tarifa = getattr(citacion, 'TAR_NID', None)
+    ruta_tarifa = getattr(tarifa, 'RUT_NID_id', None)
+    ruta_citacion = getattr(citacion, 'RUT_NID_id', None)
+    if ruta_tarifa and ruta_citacion and ruta_tarifa != ruta_citacion:
+        return _error('RUTA_NO_COINCIDE_TARIFA', 'La ruta de la citación no coincide con la ruta de la tarifa seleccionada.', MODALIDAD_TERRAMAR)
+    return ResultadoValidacionModalidad(True, 'MODALIDAD_TRANSPORTE_VALIDA', '', MODALIDAD_TERRAMAR, contractual.pk)
+
+
 def validar_modalidad_transporte(
     *, modalidad, transportista_declarado, empresa_id, citacion=None,
     validar_coherencia=False, permitir_transportista_manual=False,
@@ -80,6 +168,11 @@ def validar_modalidad_transporte(
             'EMPRESA_TRANSPORTE_INVALIDA',
             'No fue posible validar la empresa activa del transporte.',
             modalidad_normalizada,
+        )
+
+    if validar_coherencia and es_despacho_contractual_terramar(empresa_id, citacion, modalidad):
+        return validar_contractual_despacho(
+            citacion=citacion, transportista_declarado=transportista_declarado,
         )
 
     # Excepción explícita para Servicio Despacho: el nombre declarado es el

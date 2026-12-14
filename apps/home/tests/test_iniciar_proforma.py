@@ -399,7 +399,7 @@ class IniciarProformaTests(IniciarProformaFixtureMixin, TransactionTestCase):
 
     def test_template_detalle_usa_formulario_post_csrf_y_estado_iniciado(self):
         ruta = (
-            Path(settings.BASE_DIR).parent
+            Path(__file__).resolve().parents[3]
             / 'apps'
             / 'templates'
             / 'home'
