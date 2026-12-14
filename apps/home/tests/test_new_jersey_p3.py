@@ -40,6 +40,57 @@ from apps.home.models import (
 
 
 class NewJerseyProceso3Tests(TestCase):
+    def test_planificador_sbh_multiperfil_inicia_y_registra_p3_sin_ser_admin(self):
+        from apps.home.services.permisos_planificacion import PERFIL_PRIORIZAR_PLANIFICACION_SBH
+
+        actor = get_user_model().objects.create_user('recepcion_plan_test', password='test')
+        USERS_EMPRESA.objects.create(US_NID=actor, EP_NID=self.empresa)
+        for codigo in ('PLAN', 'ASISTENTE_RECEPCION', PERFIL_PRIORIZAR_PLANIFICACION_SBH):
+            perfil = PERFIL.objects.create(
+                US_NID=self.usuario, PR_CCODIGO=codigo, PR_CNOMBRE=codigo,
+            )
+            PERFIL_USUARIO.objects.create(US_NID=actor, PR_NID=perfil)
+        self.client.force_login(actor)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+        cola = self.client.get(reverse('planificacion_new_jersey_p2'), {'_empresa_id': 2})
+        self.assertContains(cola, 'Iniciar P3')
+        response = self.client.post(
+            reverse('planificacion_iniciar_new_jersey_p3', args=[self.operacion.id]),
+            {'_empresa_id': 2, 'transportista_id': self.transportista.id, 'patente': 'SDS45'},
+        )
+        self.assertEqual(response.status_code, 302)
+        relacion = OPERACION_NEW_JERSEY_PROCESO.objects.get(
+            ONJ_NID=self.operacion, ONJP_CTIPO='PROCESO_3',
+        )
+        citacion = relacion.CI_NID
+        buscar = {'_empresa_id': 2, 'tipo_busqueda': 'patente', 'busqueda': 'SDS45'}
+        response = self.client.get(reverse('recepcion_servicio_registro'), buscar)
+        self.assertContains(response, 'Confirmar camión New Jersey P3')
+        self.assertFalse(CAMION_PATIO.objects.filter(CI_NID=citacion).exists())
+        datos = {
+            **buscar, 'citacion_id': citacion.id, 'patente': 'SDS45',
+            'transportista_id': self.transportista.id, 'empresa_transporte': 'TRANSPORTE P3',
+            'nombre_conductor': 'Conductor de prueba', 'rut_conductor': '12.345.678-5',
+            'codigo_pais': '+56', 'telefono_conductor': '912345678',
+        }
+        response = self.client.post(reverse('recepcion_servicio_registro'), datos)
+        self.assertEqual(response.status_code, 302)
+        camion = CAMION_PATIO.objects.get(CI_NID=citacion)
+        self.assertEqual(camion.CPA_CNOMBRE_CONDUCTOR, 'Conductor de prueba')
+        self.assertEqual(camion.US_ASOCIA_ID, actor)
+        self.assertFalse(views.citacion_habilitada_operacion(citacion))
+        self.assertTrue(SYSLOGGER.objects.filter(
+            LOG_CADD1=str(citacion.id), LOG_COPERACION='APRUEBA_AR',
+        ).exists())
+        request = RequestFactory().post('/', {'_empresa_id': 2})
+        request.user = actor
+        request.session = {'empresa_id': 2}
+        self.assertEqual(views.ENVIAR_GUARDIA_PORTERIA(request, citacion.id).status_code, 403)
+        self.assertFalse(actor.is_staff)
+        self.assertFalse(actor.is_superuser)
+
     @classmethod
     def setUpTestData(cls):
         cls.usuario = get_user_model().objects.create_superuser(
@@ -322,7 +373,20 @@ class NewJerseyProceso3Tests(TestCase):
             patente,
         )
 
-    def _confirmar_p3(self):
+    def _autorizar_ingreso_p3(self, citacion):
+        for codigo in ('GUARDIA', 'GUARDIA_PORTERIA'):
+            actor = get_user_model().objects.create_user(f'{codigo}_{get_user_model().objects.count()}')
+            perfil, _ = PERFIL.objects.get_or_create(
+                PR_CCODIGO=codigo, defaults={'US_NID': self.usuario, 'PR_CNOMBRE': codigo},
+            )
+            PERFIL_USUARIO.objects.create(US_NID=actor, PR_NID=perfil)
+            USERS_EMPRESA.objects.create(US_NID=actor, EP_NID=self.empresa)
+            request = RequestFactory().post('/', {'_empresa_id': 2})
+            request.user, request.session = actor, {'empresa_id': 2}
+            response = views.ENVIAR_GUARDIA_PORTERIA(request, citacion.id)
+            self.assertEqual(response.status_code, 200, response.content)
+
+    def _confirmar_p3(self, *, autorizar=True):
         citacion = self._iniciar()['citacion']
         camion, _ = p3.confirmar_camion_p3(
             citacion.id,
@@ -335,6 +399,8 @@ class NewJerseyProceso3Tests(TestCase):
             codigo_pais='+56',
             telefono_conductor='912345678',
         )
+        if autorizar:
+            self._autorizar_ingreso_p3(citacion)
         return citacion, camion
 
     def _aprobar_p3(self, citacion, guardias=None):
@@ -903,6 +969,8 @@ class NewJerseyProceso3Tests(TestCase):
         self.assertTrue(creado)
         self.assertEqual(camion_p1.CPA_CESTADO, CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA)
         self.assertEqual(camion_p3.CI_NID_id, citacion_p3.id)
+        self.assertFalse(views.citacion_habilitada_operacion(citacion_p3))
+        self._autorizar_ingreso_p3(citacion_p3)
         self.assertTrue(views.citacion_habilitada_operacion(citacion_p3))
 
     def test_p3_confirmado_aparece_en_operacion_planta_e_indicador(self):
@@ -917,6 +985,8 @@ class NewJerseyProceso3Tests(TestCase):
         self.assertFalse(views.usuario_tiene_acciones_operacion_planta(romana, 2))
 
         p3.confirmar_camion_p3(citacion.id, 'SDS45', self.usuario)
+        self.assertFalse(views.usuario_tiene_acciones_operacion_planta(romana, 2))
+        self._autorizar_ingreso_p3(citacion)
         self.assertTrue(views.usuario_tiene_acciones_operacion_planta(romana, 2))
         self.assertEqual(views._buscar_recepcion_servicio_new_jersey_p3('SDS45', 'patente'), [])
         self.p1.CI_BHABILITADO = False
@@ -1061,13 +1131,18 @@ class NewJerseyProceso3Tests(TestCase):
         self.assertIn('@media (max-width: 767.98px)', servicio)
         self.assertIn("datos.flujo_codigo == 'NEW_JERSEY_P3'", servicio)
 
-    def test_confirmar_p3_activa_pesaje_tara_sin_revision_asistente(self):
-        citacion, camion = self._confirmar_p3()
+    def test_confirmar_p3_exige_guardia_y_porteria_antes_de_pesaje_tara(self):
+        citacion, camion = self._confirmar_p3(autorizar=False)
+        self.assertFalse(views.citacion_habilitada_operacion(citacion))
+        self.assertFalse(ETAPA_LOG.objects.filter(
+            CI_NID=citacion, ET_NID__ET_CCODIGO=p3.ETAPA_P3_PESAJE_TARA,
+        ).exists())
+        self._autorizar_ingreso_p3(citacion)
 
         logs = list(ETAPA_LOG.objects.filter(CI_NID=citacion).order_by('EL_FFECHAINICIO', 'id'))
         self.assertEqual(len(logs), 2)
         self.assertEqual(logs[0].ET_NID.ET_CCODIGO, p3.ETAPA_P3_PROGRAMADO)
-        self.assertEqual(logs[0].EL_CACCION, 'CAMION_P3_CONFIRMADO')
+        self.assertEqual(logs[0].EL_CACCION, 'AUTORIZA_INGRESO_PLANTA')
         self.assertIsNotNone(logs[0].EL_FFECHAFIN)
         self.assertEqual(logs[1].ET_NID.ET_CCODIGO, p3.ETAPA_P3_PESAJE_TARA)
         self.assertEqual(logs[1].EL_CACCION, 'ACTIVA_PESAJE_TARA_P3')
@@ -1082,8 +1157,8 @@ class NewJerseyProceso3Tests(TestCase):
             'preparar_revision_asistente_p3',
             p3.confirmar_camion_p3.__code__.co_names,
         )
-        self.assertFalse(SYSLOGGER.objects.filter(
-            LOG_COPERACION__in=['APRUEBA_AR', 'ENVIA_CD_NEXT', 'ENVIA_GUARDIA_PORTERIA'],
+        self.assertTrue(SYSLOGGER.objects.filter(
+            LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
             LOG_CADD1=str(citacion.id),
         ).exists())
 
@@ -1138,6 +1213,8 @@ class NewJerseyProceso3Tests(TestCase):
 
         p3.confirmar_camion_p3(citacion_p3.id, 'SDS45', self.usuario)
 
+        self._autorizar_ingreso_p3(citacion_p3)
+
         self.client.force_login(self.usuario)
         with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
             views, 'obtener_clientes_aceite', return_value=[]
@@ -1157,7 +1234,6 @@ class NewJerseyProceso3Tests(TestCase):
         inicio_fila = html.index(f'citacion-row-{citacion_p3.id}')
         fin_fila = html.index('</tr>', inicio_fila)
         fila_p3 = html[inicio_fila:fin_fila]
-        self.assertNotIn(f'openRevisionAsistenteModal({citacion_p3.id})', fila_p3)
         self.assertNotIn('Aprobar y enviar a Guardia', fila_p3)
         self.assertIn('Pesaje tara camión', fila_p3)
         self.assertFalse(CITACION_ITEM.objects.filter(CI_NID=self.p2).exists())

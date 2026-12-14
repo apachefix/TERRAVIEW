@@ -9,11 +9,12 @@ from apps.integrations.sap_b1.document_destination import citation_destination
 import json
 import logging
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.utils import timezone
 from requests import HTTPError
+from apps.integrations.sap_b1.features import qa_feature_enabled
 
 from apps.integrations.sap_b1.sap_recepcion import get_exit_weight_from_citation, obtener_fecha_sistema_sap
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
@@ -66,9 +67,54 @@ def _docentry_valido(value):
     return not isinstance(value, bool) and str(value or '').isdigit() and int(value) > 0
 
 
+def pesos_qa_habilitados(citacion):
+    from . import views
+    return (flujo.es_nuevo(citacion) and qa_feature_enabled(2, 'QA_PESAJE')
+            and views._qa_sbh_tickets_sin_ventana(citacion))
+
+
+def _originales_pesos(citacion, salida):
+    from . import views
+    originales = {}
+    for clave, paso in (('entrada', 'Pesaje Entrada'), ('salida', 'Pesaje Salida')):
+        dato = views._dato_ticket_pesaje(citacion, paso)
+        metadata = views._leer_metadata_ticket_dato(dato) or {}
+        peso = salida if clave == 'salida' else metadata.get('peso_neto') or getattr(dato, 'DO_NPESO', None)
+        originales[clave] = {
+            'dato_id': getattr(dato, 'pk', None), 'peso_kg': str(peso) if peso is not None else '',
+            'archivo': metadata.get('nombre_archivo_pdf', ''),
+            'folio': metadata.get('folio', ''), 'fecha': metadata.get('fecha_hora_ticket', ''),
+        }
+    return originales
+
+
+def puede_editar_pesos_qa(citacion, usuario):
+    from . import views
+    if not (pesos_qa_habilitados(citacion) and usuario.is_active
+            and views._usuario_tiene_acceso_empresa(usuario, 2)
+            and views.usuario_es_asistente_recepcion(usuario)
+            and citacion.CI_BHABILITADO and not citacion.CI_BARCHIVADO
+            and citacion.CI_CESTADO != 'TERMINADO'):
+        return False
+    final = estado(citacion, 'final')
+    return (final['estado'] in {'NO_CREADO', 'RECHAZADO'} and not final.get('docentry')
+            and views.obtener_paso_activo_operacion(citacion)[0] == 'Autorizar Salida')
+
+
 def resumen_peso_final(citacion):
-    """Peso del ticket congelado y eventual ajuste QA, sin alterar el pesaje."""
+    """El SAL de Recepción ya aporta neto: nunca se vuelve a restar el ENT."""
+    final = estado(citacion, 'final')
+    # Una intención reservada conserva exactamente los pesos que la respaldan,
+    # incluso si posteriormente cambia la bandera QA o un ticket local.
+    fuente_intento = final.get('source') or {}
+    if final.get('blocked') and fuente_intento.get('peso_utilizado_sap_kg'):
+        return {k: v for k, v in fuente_intento.items() if k in {
+            'peso_real_kg', 'peso_sap_qa_kg', 'peso_utilizado_sap_kg', 'cantidad_solicitada_mt',
+            'cantidad_transferida_mt', 'peso_qa_modificado', 'usuario_modificacion',
+            'fecha_modificacion', 'pesajes', 'base_calculo', 'peso_original_sap_mt',
+        }}
     real = get_exit_weight_from_citation(citacion)
+    originales = _originales_pesos(citacion, real)
     raw = DATO_OPERACION.objects.filter(
         CI_NID=citacion, CAMP_NID__CA_CCODIGO=CAMPO_PESO_QA_FINAL,
     ).values_list('DO_CVALOR', flat=True).first()
@@ -79,11 +125,21 @@ def resumen_peso_final(citacion):
     except (ValueError, TypeError):
         ajuste = {}
     real_texto = str(real) if real is not None else ''
-    qa = ajuste.get('peso_sap_qa_kg') if preview_habilitado() and ajuste.get('peso_real_kg') == real_texto else None
+    vigente = pesos_qa_habilitados(citacion) and ajuste.get('originales') == originales
+    ajustes = ajuste.get('ajustes_kg', {}) if vigente else {}
+    qa = ajustes.get('salida')
     usado = flujo.numero(qa, 'Peso SAP QA') if qa is not None else real
     solicitud = estado(citacion, 'solicitud')
     lineas = (solicitud.get('payload') or {}).get('StockTransferLines') or []
     solicitado = sum((Decimal(str(line.get('Quantity') or 0)) for line in lineas), Decimal(0))
+    pesajes = []
+    for clave, nombre in (('entrada', 'Peso Entrada'), ('salida', 'Peso Salida (neto del SAL)')):
+        original = originales[clave]['peso_kg']
+        valor_qa = ajustes.get(clave)
+        efectivo = valor_qa if valor_qa is not None else original
+        mt = lambda v: format(Decimal(str(v)) / 1000, 'f') if v not in (None, '') else ''
+        pesajes.append({'clave': clave, 'nombre': nombre, 'peso_original_mt': mt(original),
+                        'peso_qa_mt': mt(valor_qa), 'peso_efectivo_mt': mt(efectivo)})
     return {
         'peso_real_kg': real_texto,
         'peso_sap_qa_kg': str(qa) if qa is not None else '',
@@ -91,8 +147,12 @@ def resumen_peso_final(citacion):
         'cantidad_solicitada_mt': str(solicitado),
         'cantidad_transferida_mt': str(usado / 1000) if usado is not None else '',
         'excede_solicitud': bool(usado is not None and solicitado and usado / 1000 > solicitado),
-        'peso_qa_modificado': qa is not None and usado != real,
-        'usuario_modificacion': ajuste.get('usuario_modificacion') if qa is not None else None,
+        'peso_qa_modificado': any(ajustes.get(k) is not None for k in ('entrada', 'salida')),
+        'usuario_modificacion': ajuste.get('usuario_modificacion') if vigente else None,
+        'fecha_modificacion': ajuste.get('fecha_modificacion') if vigente else None,
+        'pesajes': pesajes, 'base_calculo': 'NETO_SAL',
+        'peso_original_sap_mt': str(real / 1000) if real is not None else '',
+        'ajuste_desactualizado': bool(ajuste and pesos_qa_habilitados(citacion) and not vigente),
     }
 
 
@@ -110,6 +170,16 @@ def _mensaje_solicitud(status):
                 'La operación no puede continuar mientras la integración SAP no sea confirmada. '
                 'Contacte inmediatamente a TI. Detalle SAP: ' + detalle)
     return 'La solicitud SAP aún no está confirmada.'
+
+
+def _mensaje_final(status):
+    if status['created']:
+        return 'Transferencia SAP confirmada.'
+    if status['estado'] == 'RECHAZADO':
+        return 'SAP rechazó la transferencia. Detalle: ' + (status.get('error_sap') or 'Detalle SAP no registrado.')
+    if status['blocked']:
+        return MENSAJE_INCIERTO
+    return 'La transferencia SAP aún no está confirmada.'
 
 
 def schema_sap():
@@ -207,11 +277,15 @@ def estado(citacion, tipo):
                 'estado': value, 'docentry': response.get('DocEntry'), 'docnum': response.get('DocNum'),
                 'payload': audit.get('payload') or {}, 'source': audit.get('source') or {},
                 'endpoint': endpoint}
+        status['status_code'] = audit.get('status_code')
+        status['sap_error_code'] = audit.get('sap_error_code')
+        legacy_error = str(audit.get('error') or '').split('Detalle=', 1)
+        status['error_sap'] = detalle_sap_seguro(audit.get('error_sap') or (legacy_error[1] if len(legacy_error) == 2 else ''))
         if tipo == 'solicitud':
-            legacy_error = str(audit.get('error') or '').split('Detalle=', 1)
-            status['error_sap'] = detalle_sap_seguro(audit.get('error_sap') or (legacy_error[1] if len(legacy_error) == 2 else ''))
             if value in {'RECHAZADO', 'INCIERTO', 'ENVIANDO', 'PENDIENTE_CONCILIACION'}:
                 status['message'] = _mensaje_solicitud(status)
+        else:
+            status['message'] = _mensaje_final(status)
         return status
     except (ValueError, TypeError, AttributeError):
         return {'created': False, 'blocked': True, 'estado': 'INCIERTO', 'endpoint': endpoint}
@@ -249,34 +323,44 @@ def validar_continuacion(citacion, final=False):
             raise ValueError('TK, ItemCode u origen difieren de la transferencia SAP final confirmada.')
 
 
-def guardar_peso_qa_final(citacion, usuario, valor):
-    """Ajuste aislado del payload final; nunca modifica ticket ni peso operacional."""
+def guardar_peso_qa_final(citacion, usuario, valor, peso_entrada_qa_kg=''):
+    """Ajustes en kg, separados de Romana. Guardar no envía ni autoriza salida."""
     from . import views
-    if not preview_habilitado():
+    if not (pesos_qa_habilitados(citacion) and usuario.is_active
+            and views._usuario_tiene_acceso_empresa(usuario, 2)
+            and views.usuario_es_asistente_recepcion(usuario)):
         raise PermissionError(MENSAJE_QA_DESHABILITADO)
     with transaction.atomic():
         locked = CITACION.objects.select_for_update().select_related('SC_NID').get(pk=citacion.pk)
         status_final = estado(locked, 'final')
-        if (not flujo.es_nuevo(locked) or status_final['estado'] not in {'NO_CREADO', 'RECHAZADO'}
+        if (not puede_editar_pesos_qa(locked, usuario) or status_final['estado'] not in {'NO_CREADO', 'RECHAZADO'}
                 or status_final.get('docentry')):
             raise ValueError('El peso QA solo puede ajustarse antes de crear la transferencia definitiva.')
         if views.obtener_paso_activo_operacion(locked)[0] != 'Autorizar Salida':
             raise ValueError('Autorizar Salida no es la etapa activa.')
-        if not views._ticket_pesaje_obligatorio_guardado(locked, 'Pesaje Salida'):
-            raise ValueError('Debe existir un ticket de Pesaje Salida válido y congelado.')
+        if not all(views._ticket_pesaje_obligatorio_guardado(locked, paso)
+                   for paso in ('Pesaje Entrada', 'Pesaje Salida')):
+            raise ValueError('Deben existir tickets de entrada y salida válidos y congelados.')
+        validar_continuacion(locked)
         real = flujo.numero(get_exit_weight_from_citation(locked), 'Peso real de salida')
-        qa = flujo.numero(valor, 'Peso SAP QA') if str(valor or '').strip() else None
-        if qa is not None and qa != qa.to_integral_value():
-            raise ValueError('El peso SAP QA debe expresarse en kilogramos enteros.')
+        qa = flujo.numero(valor, 'Peso SAP QA') if str(valor if valor is not None else '').strip() else None
+        entrada = flujo.numero(peso_entrada_qa_kg, 'Peso Entrada QA') if str(peso_entrada_qa_kg if peso_entrada_qa_kg is not None else '').strip() else None
+        if any(p is not None and (p != p.to_integral_value() or p > 1000000) for p in (entrada, qa)):
+            raise ValueError('Los pesos QA deben ser kilogramos enteros positivos, hasta 1000000 kg.')
         solicitado = Decimal(resumen_peso_final(locked)['cantidad_solicitada_mt'])
         if not solicitado:
             raise ValueError('La Solicitud de Traslado SAP no tiene cantidad confirmada.')
-        if qa is not None and qa / 1000 > solicitado:
+        usado = qa if qa is not None else real
+        if (qa is not None or entrada is not None) and usado / 1000 > solicitado:
             raise ValueError(
                 'El peso final supera la cantidad autorizada en la Solicitud de Traslado SAP. '
-                f'Solicitud: {solicitado} MT. Peso QA: {qa / 1000} MT.'
+                f'Solicitud: {solicitado} MT. Peso efectivo: {usado / 1000} MT.'
             )
         metadata = {
+            'version': 2, 'base_calculo': 'NETO_SAL',
+            'originales': _originales_pesos(locked, real),
+            'ajustes_kg': {'entrada': str(entrada) if entrada is not None else None,
+                           'salida': str(qa) if qa is not None else None},
             'peso_real_kg': str(real), 'peso_sap_qa_kg': str(qa) if qa is not None else None,
             'usuario_modificacion': usuario.pk, 'fecha_modificacion': timezone.now().isoformat(),
         }
@@ -351,6 +435,61 @@ def resolver_lineas_base_solicitud(lineas_guia, lineas_confirmadas, lineas_sap, 
     return resueltas
 
 
+def consultar_stock_lote_transferencia(schema, item_code, origen, lote):
+    """Saldo del lote exacto en origen; ninguna búsqueda de lotes alternativos."""
+    try:
+        rows = _rows(f'''SELECT SUM(Q."Quantity") AS "stock", SUM(Q."CommitQty") AS "committed"
+            FROM "{schema}"."OBTQ" Q JOIN "{schema}"."OBTN" B
+              ON B."ItemCode" = Q."ItemCode" AND B."SysNumber" = Q."SysNumber"
+            WHERE Q."ItemCode" = ? AND Q."WhsCode" = ? AND B."DistNumber" = ?
+            GROUP BY B."DistNumber"''', [item_code, origen, lote], empresa_id=2)
+    except Exception as exc:
+        logger.exception('No fue posible verificar lote Transferencia SBH item=%s lote=%s origen=%s',
+                         item_code, lote, origen)
+        raise ValueError(f'No fue posible verificar el lote {lote} del artículo {item_code} en {origen}. No se enviará la transferencia.') from exc
+    if len(rows) != 1:
+        raise ValueError(f'El lote {lote} del artículo {item_code} no tiene un registro verificable en {origen}. No se enviará la transferencia.')
+    try:
+        stock, committed = (Decimal(str(rows[0][k])) for k in ('stock', 'committed'))
+        if not stock.is_finite() or not committed.is_finite():
+            raise ValueError()
+    except (KeyError, InvalidOperation, ValueError):
+        raise ValueError(f'El saldo del lote {lote} en {origen} no es válido.')
+    return {'stock': stock, 'committed': committed, 'available': stock - committed}
+
+
+def _lotes_para_transferir(schema, linea, cantidad, origen, consumos, indice):
+    """Reparte solo dentro de los lotes verificados de la guía, en su orden."""
+    from .sap_despacho import distribuir_cantidad_secuencial
+    lotes = linea.get('batches') or []
+    codigos = [str(b.get('batch_number') or '').strip() for b in lotes]
+    if not lotes or not all(codigos) or len(set(codigos)) != len(codigos):
+        raise ValueError(f'Línea {indice}: faltan lotes únicos verificables de la guía SAP.')
+    cantidades = [flujo.numero(b.get('quantity'), 'Cantidad de lote de la guía') for b in lotes]
+    if sum(cantidades, Decimal(0)) != flujo.numero(linea['quantity']):
+        raise ValueError(f'Línea {indice}: la suma de lotes de la guía no coincide exactamente con su cantidad.')
+    reparto = distribuir_cantidad_secuencial(cantidades, cantidad)
+    batches, saldos = [], []
+    for codigo, asignado in zip(codigos, reparto):
+        if asignado <= 0:
+            continue
+        saldo = consultar_stock_lote_transferencia(schema, linea['item_code'], origen, codigo)
+        key = (linea['item_code'], codigo)
+        consumos[key] = consumos.get(key, Decimal(0)) + asignado
+        requerido = consumos[key]
+        if saldo['available'] < requerido:
+            raise ValueError(f'Lote {codigo} en {origen}: saldo insuficiente. '
+                             f'Disponible: {saldo["available"]} MT; requerido acumulado: {requerido} MT. '
+                             'No se enviará la transferencia ni se asignarán otros lotes.')
+        batches.append({'BatchNumber': codigo, 'Quantity': float(asignado)})
+        saldos.append({'linea': indice, 'item_code': linea['item_code'], 'lote': codigo,
+                      'stock_mt': str(saldo['stock']), 'comprometido_mt': str(saldo['committed']),
+                      'disponible_mt': str(saldo['available']), 'cantidad_mt': str(asignado)})
+    if sum((Decimal(str(b['Quantity'])) for b in batches), Decimal(0)) != cantidad:
+        raise ValueError(f'Línea {indice}: las cantidades de lote no suman exactamente la cantidad a transferir.')
+    return batches, saldos
+
+
 @citation_destination
 def build_documento(citacion, tipo):
     """Construye sin escrituras; la solicitud se puede revisar antes de Calidad."""
@@ -397,6 +536,8 @@ def build_documento(citacion, tipo):
             if not views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'):
                 raise ValueError('Debe existir un ticket de Pesaje Salida válido y congelado.')
             peso_info = resumen_peso_final(citacion)
+            if peso_info.get('ajuste_desactualizado'):
+                raise ValueError('Los tickets cambiaron desde el ajuste QA. Revise y guarde nuevamente los pesos.')
             quantity_final = flujo.numero(peso_info['peso_utilizado_sap_kg'], 'Peso final') / 1000
             request = solicitud_base['payload']
             expected = [{'ItemCode': l['item_code'], 'Quantity': float(flujo.numero(l['quantity'])),
@@ -420,7 +561,7 @@ def build_documento(citacion, tipo):
                 solicitud_base['docentry'],
             )
         result['source_data'] = {'guia': snapshot, 'origen': virtual, 'destino': destino,
-                                 'cantidad_fuente': 'PESAJE_SALIDA_KG/1000' if tipo == 'final' else 'WTR1.Quantity',
+                                 'cantidad_fuente': 'NETO_SAL_EFECTIVO_KG/1000' if tipo == 'final' else 'WTR1.Quantity',
                                  'peso_informado_guia_kg': views.obtener_peso_informado_guia(citacion),
                                  'cantidad_guia_sap_mt': str(sum(flujo.numero(l['quantity']) for l in lineas)),
                                  'peso_final_kg': str(quantity_final * 1000) if quantity_final is not None else None,
@@ -432,7 +573,7 @@ def build_documento(citacion, tipo):
                 base_type_service_layer=BASE_TYPE_SOLICITUD_SL,
                 base_line=lineas_base[0]['base_line'] if len(lineas_base) == 1 else None,
                 solicitud_docentry=int(solicitud_base['docentry']), solicitud_docnum=solicitud_base.get('docnum'),
-                lineas_base=[], tratamiento_lotes='NO_ENVIADOS_DOCUMENTO_BASE',
+                lineas_base=[], tratamiento_lotes='LOTES_GUIA_VERIFICADOS_EN_ORIGEN', stock_lotes=[],
             )
         lines, consumos = [], {}
         for indice, line in enumerate(lineas):
@@ -459,6 +600,10 @@ def build_documento(citacion, tipo):
                     'item_code': line['item_code'], 'cantidad_solicitada_mt': str(flujo.numero(base['quantity'])),
                     'cantidad_transferida_mt': str(quantity),
                 })
+                if line['managed_batches']:
+                    built['BatchNumbers'], saldos = _lotes_para_transferir(
+                        schema, line, quantity, virtual, consumos, indice)
+                    result['source_data']['stock_lotes'].extend(saldos)
             if tipo == 'final' and not line['managed_batches']:
                 key = (line['item_code'], None)
                 consumos[key] = consumos.get(key, Decimal(0)) + quantity
@@ -553,9 +698,21 @@ def enviar_documento(citacion, usuario, tipo, *, origen_envio=None):
                 raise ValueError('Respuesta SAP sin DocEntry; resultado incierto.')
             audit.update(estado='CONFIRMADO', response=data, status_code=response.get('status_code'))
     except Exception as exc:
-        status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        http_response = getattr(exc, 'response', None)
+        status = getattr(http_response, 'status_code', None)
         rejected = isinstance(exc, HTTPError) and status and 400 <= status < 500
         audit.update(estado='RECHAZADO' if rejected else 'INCIERTO', error=str(exc), status_code=status)
+        if rejected:
+            try:
+                error = http_response.json().get('error') or {}
+                mensaje = error.get('message')
+                detalle = detalle_sap_seguro(mensaje.get('value') if isinstance(mensaje, dict) else mensaje)
+                codigo_sap = str(error.get('code', ''))
+                audit['sap_error_code'] = codigo_sap if re.fullmatch(r'-?\d+', codigo_sap) else None
+            except (ValueError, TypeError, AttributeError):
+                detalle = ''
+            audit['error_sap'] = detalle or detalle_sap_seguro(str(exc).split('Detalle=', 1)[-1])
+            audit['response'] = {'error': {'code': audit.get('sap_error_code'), 'message': audit['error_sap']}}
         logger.exception('Error SAP Transferencia SBH citacion=%s log=%s', citacion.pk, log.pk)
     finally:
         # Persistir resultado antes de cerrar sesión; un fallo de Logout no borra evidencia.
@@ -571,8 +728,8 @@ def enviar_documento(citacion, usuario, tipo, *, origen_envio=None):
             except Exception:
                 logger.exception('Logout SAP falló; resultado conservado citacion=%s', citacion.pk)
     success = audit['estado'] == 'CONFIRMADO'
-    return {'success': success, 'status': estado(citacion, tipo),
-            'message': 'Documento SAP confirmado.' if success else 'No se confirmó el documento SAP. Contacte a TI; no reintente un resultado incierto.'}
+    actual = estado(citacion, tipo)
+    return {'success': success, 'status': actual, 'message': _mensaje_final(actual)}
 
 
 def solicitud_post_calidad(citacion_id, usuario_id):

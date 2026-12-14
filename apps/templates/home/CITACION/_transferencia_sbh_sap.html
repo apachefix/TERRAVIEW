@@ -6,7 +6,7 @@
         <p>Guía {{ transferencia_sbh_guia.folio }} · DocEntry {{ transferencia_sbh_guia.doc_entry }} ·
             Origen documental {{ transferencia_sbh_guia.from_warehouse }} → {{ transferencia_sbh_guia.to_warehouse }}</p>
         <p><strong>TK confirmado:</strong> {{ transferencia_sbh_tk|default:'Sin información' }} (solo lectura)</p>
-        <p><strong>Solicitud:</strong> {{ transferencia_sbh_solicitud.estado }}
+        <p><strong>Solicitud:</strong> <span data-transferencia-sbh-estado>{{ transferencia_sbh_solicitud.estado }}</span>
             {% if transferencia_sbh_solicitud.created %} · DocEntry {{ transferencia_sbh_solicitud.docentry }} · DocNum {{ transferencia_sbh_solicitud.docnum }}{% endif %}</p>
         {% if transferencia_sbh_solicitud.message %}<p class="text-warning">{{ transferencia_sbh_solicitud.message }}</p>{% endif %}
         {% if transferencia_sbh_puede_solicitud and not transferencia_sbh_solicitud.created %}
@@ -31,6 +31,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const panel = boton.closest('.transferencia-sbh-sap');
             const mensaje = panel.querySelector('.transferencia-sbh-mensaje');
             const salida = panel.querySelector('.transferencia-sbh-json');
+            let bloqueado = false;
             salida.textContent = '';
             salida.classList.add('d-none');
             try {
@@ -39,6 +40,10 @@ document.addEventListener('DOMContentLoaded', function () {
                     headers:{'X-CSRFToken': token ? token.value : ''},
                     body:new URLSearchParams({_empresa_id:'2'})});
                 const data = await response.json();
+                const estado = panel.querySelector('[data-transferencia-sbh-estado]');
+                if (estado && data.status && data.status.estado) estado.textContent = data.status.estado;
+                bloqueado = !!(data.status && data.status.blocked);
+                if (bloqueado) panel.querySelectorAll('.transferencia-sbh-peso-qa, .transferencia-sbh-guardar-peso, .transferencia-sbh-restaurar-peso, .transferencia-sbh-editar-pesos, .transferencia-sbh-accion').forEach(control => control.disabled = true);
                 const payload = data.preview && data.preview.payload;
                 const previewValido = response.ok && data.success && payload && typeof payload === 'object'
                     && !Array.isArray(payload) && Object.keys(payload).length > 0;
@@ -59,7 +64,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     ? 'No fue posible confirmar la respuesta. Contacte a TI antes de reintentar.'
                     : 'No fue posible construir la previsualización. Contacte a TI.';
                 mensaje.classList.remove('d-none');
-            } finally { boton.disabled = false; }
+            } finally { boton.disabled = bloqueado; }
         });
     });
 });

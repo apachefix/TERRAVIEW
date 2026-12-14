@@ -6362,10 +6362,13 @@ def _generar_base_control_patio():
 
 
 def _camion_patio_asociado_citacion(citacion):
-    return CAMION_PATIO.objects.select_related('US_ASOCIA_ID', 'US_GUARDIA_ID').filter(
+    camiones = CAMION_PATIO.objects.select_related('US_ASOCIA_ID', 'US_GUARDIA_ID').filter(
         CI_NID=citacion,
         CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION
-    ).order_by('-CPA_FFECHAASOCIACION', '-id').first()
+    )
+    if es_recepcion_new_jersey_p3(citacion):
+        camiones = camiones.filter(EP_NID_id=ID_ACEITES_SBH)
+    return camiones.order_by('-CPA_FFECHAASOCIACION', '-id').first()
 
 
 def _sui_camion_patio_asociado_citacion(citacion):
@@ -12488,6 +12491,8 @@ def obtener_valores_ingreso_camion(citacion):
     patente = valor('ING_PATENTE')
     if not patente and citacion.CA_NID:
         patente = citacion.CA_NID.CAM_CPATENTE or ''
+    if es_recepcion_new_jersey_p3(citacion):
+        patente = obtener_patente_operacional_vigente(citacion)
 
     return {
         'transportista': valor('ING_EMPRESA_TRANSPORTE'),
@@ -12501,6 +12506,9 @@ def obtener_valores_ingreso_camion(citacion):
 
 def obtener_patente_operacional_vigente(citacion, valores_ingreso=None):
     camion_patio = _camion_patio_asociado_citacion(citacion)
+    if es_recepcion_new_jersey_p3(citacion):
+        # P3 confirma su propio camión; nunca hereda la patente de P1/P2.
+        return str(getattr(camion_patio, 'CPA_CPATENTE', '') or '').strip()
     if camion_patio and str(camion_patio.CPA_CPATENTE or '').strip():
         return str(camion_patio.CPA_CPATENTE).strip()
     valores_ingreso = (
@@ -13435,6 +13443,8 @@ def construir_resumen_guardia_revision(
         detalle_despacho.get('patente') if tipo == CIT_DESPACHO else '',
         getattr(getattr(citacion, 'CA_NID', None), 'CAM_CPATENTE', ''),
     )
+    if es_recepcion_new_jersey_p3(citacion):
+        patente = obtener_patente_operacional_vigente(citacion)
 
     def visible(valor):
         return primero_visible(valor) or 'Sin información'
@@ -13774,8 +13784,8 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                     'sui': contexto_ingreso['camion'].CPA_CSUI or '',
                 } if contexto_ingreso['camion'] and es_citacion_recepcion_sbh(citacion) else {}),
             },
-            'guardia_puede_enviar_porteria': not es_recepcion_prosesa_piso_2(citacion) and usuario_es_guardia(request.user) and not usuario_es_guardia_porteria(request.user) and bool(log_envio_estanque) and not bool(log_guardia_porteria),
-            'guardia_porteria_puede_autorizar': usuario_es_guardia_porteria(request.user) and bool(log_guardia_porteria) and not bool(log_autoriza_planta),
+            'guardia_puede_enviar_porteria': not es_recepcion_prosesa_piso_2(citacion) and usuario_es_guardia(request.user) and not usuario_es_guardia_porteria(request.user) and bool(log_envio_estanque) and not bool(log_guardia_porteria) and (not es_recepcion_new_jersey_p3(citacion) or nj_p3.puede_ingreso_p3(request.user, {'GUARDIA', 'GUA'})),
+            'guardia_porteria_puede_autorizar': usuario_es_guardia_porteria(request.user) and bool(log_guardia_porteria) and not bool(log_autoriza_planta) and (not es_recepcion_new_jersey_p3(citacion) or nj_p3.puede_ingreso_p3(request.user, {'GUARDIA PORTERIA'})),
             'guardia_porteria_enviado': bool(log_guardia_porteria),
             'guardia_porteria_autorizado': bool(log_autoriza_planta),
             'planificacion': build_datos_planificacion_terramar(
@@ -14883,6 +14893,15 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
             raise CITACION.DoesNotExist
         if _estado_citacion_no_vigente(citacion):
             return JsonResponse({'success': False, 'message': 'La citacion no se encuentra activa.'}, status=400)
+        if es_recepcion_new_jersey_p3(citacion):
+            try:
+                nj_p3.validar_transicion_ingreso_p3(
+                    citacion, request.user, autorizar=usuario_es_guardia_porteria(request.user),
+                )
+            except PermissionError as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=403)
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=409)
         if es_recepcion_prosesa_piso_2(citacion) and not usuario_es_guardia_porteria(request.user):
             return JsonResponse({'success': False, 'message': 'Solo Guardia Porteria confirma el ingreso Piso 2.'}, status=403)
 
@@ -14919,7 +14938,10 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
             fecha_autorizacion = timezone.localtime(timezone.now()).strftime('%d/%m/%Y %H:%M:%S')
 
             NOTIFICACION.objects.filter(
-                USER_RECEIVER_ID=request.user,
+                USER_RECEIVER_ID__in=(
+                    nj_p3.receptores_ingreso_p3(citacion, porteria=True)
+                    if es_recepcion_new_jersey_p3(citacion) else [request.user]
+                ),
                 EP_NID=citacion.EP_NID,
                 NOT_BREAD=False,
                 NOT_BHABILITADO=True,
@@ -14967,6 +14989,9 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
                 EL_COBSERVACION='Guardia_Porteria autoriza ingreso y habilita Operacion Planta.',
             )
 
+            if es_recepcion_new_jersey_p3(citacion):
+                nj_p3.activar_pesaje_tara_p3(citacion, request.user)
+
             return JsonResponse({
                 'success': True,
                 'message': 'Ingreso a planta autorizado.'
@@ -14985,15 +15010,26 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
 
         fecha_envio = timezone.localtime(timezone.now()).strftime('%d/%m/%Y %H:%M:%S')
 
-        etapa_origen, etapa_destino = avanzar_citacion_a_siguiente_etapa(
-            citacion,
-            usuario=request.user,
-            accion='ENVIA_GUARDIA_PORTERIA',
-            observacion=f'Guardia envia a Guardia_Porteria para autorizacion final. Patente: {patente}'
-        )
+        if es_recepcion_new_jersey_p3(citacion):
+            # La etapa técnica de tara se abre únicamente al autorizar el ingreso.
+            etapa_origen = etapa_destino = citacion.ETAPA_ACTUAL
+            ETAPA_LOG.objects.filter(CI_NID=citacion, EL_FFECHAFIN=None).update(
+                EL_CACCION='ENVIA_GUARDIA_PORTERIA',
+                EL_COBSERVACION='Pendiente autorización ingreso a planta de Guardia Portería.',
+            )
+        else:
+            etapa_origen, etapa_destino = avanzar_citacion_a_siguiente_etapa(
+                citacion,
+                usuario=request.user,
+                accion='ENVIA_GUARDIA_PORTERIA',
+                observacion=f'Guardia envia a Guardia_Porteria para autorizacion final. Patente: {patente}'
+            )
 
         NOTIFICACION.objects.filter(
-            USER_RECEIVER_ID=request.user,
+            USER_RECEIVER_ID__in=(
+                nj_p3.receptores_ingreso_p3(citacion)
+                if es_recepcion_new_jersey_p3(citacion) else [request.user]
+            ),
             EP_NID=citacion.EP_NID,
             NOT_BREAD=False,
             NOT_BHABILITADO=True,
@@ -15005,7 +15041,10 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
         )
 
         mensaje_porteria = contenido_notificacion_ingreso_planta(citacion, patente, autorizar_ingreso=True)
-        guardias_porteria = obtener_usuarios_guardia_porteria(citacion.EP_NID_id)
+        guardias_porteria = (
+            nj_p3.receptores_ingreso_p3(citacion, porteria=True)
+            if es_recepcion_new_jersey_p3(citacion) else obtener_usuarios_guardia_porteria(citacion.EP_NID_id)
+        )
         for guardia_porteria in guardias_porteria:
             crear_notificacion_interna(
                 USER_SENDER_ID=request.user,
@@ -15043,6 +15082,8 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
         return JsonResponse({'success': False, 'message': 'Citacion no encontrada.'}, status=404)
     except Exception as e:
         print('ERROR ENVIAR_GUARDIA_PORTERIA:', e)
+        if 'citacion' in locals() and es_recepcion_new_jersey_p3(citacion):
+            transaction.set_rollback(True)
         return JsonResponse({'success': False, 'message': str(e)}, status=500)
 
 
@@ -18667,6 +18708,8 @@ def citacion_habilitada_operacion(citacion):
         return CAMION_PATIO.objects.filter(
             CI_NID=citacion, CPA_CESTADO__in=CAMION_PATIO.ESTADOS_ACTIVOS,
         ).exists()
+    if es_recepcion_new_jersey_p3(citacion) and not nj_p3.ingreso_autorizado_p3(citacion):
+        return False
     if hasattr(citacion, '_operacion_habilitada_precargada'):
         return citacion._operacion_habilitada_precargada
     if es_recepcion_new_jersey_p1(citacion):
@@ -29626,6 +29669,9 @@ def _datos_fila_planificacion_citacion(row, citacion_item, valores_ingreso, cami
         (patente_maestro, 'citacion'),
         (camion_patio.get('patente'), 'camion_patio'),
     )
+    if es_recepcion_new_jersey_p3(row):
+        patente = obtener_patente_operacional_vigente(row)
+        patente_fuente = 'camion_patio' if patente else ''
     transportista, transportista_fuente = _seleccionar_valor_fila_planificacion(
         (valores_ingreso.get('transportista'), 'dato_operacion'),
         (detalle_despacho.get('empresa_transporte'), 'detalle_despacho'),
@@ -29924,8 +29970,8 @@ def PLANIFICACION_LISTONE(request, pk):
                 LOG_CADD1=str(row.pk)
             ).order_by('-LOG_FFECHAREGISTRO').first()
             aprobado_asistente = bool(
-                not es_recepcion_new_jersey_p3(row)
-                and (log_aprobacion_asistente or detalle_secuencia.SE_NPASO > 2)
+                log_aprobacion_asistente
+                or (not es_recepcion_new_jersey_p3(row) and detalle_secuencia.SE_NPASO > 2)
             )
             aprobado_usuario = log_aprobacion_asistente.US_NID.username if log_aprobacion_asistente and log_aprobacion_asistente.US_NID else ''
             aprobado_fecha = log_aprobacion_asistente.LOG_FFECHAREGISTRO if log_aprobacion_asistente else None
@@ -32617,6 +32663,7 @@ def _precargar_candidatas_indicador_operacion(citaciones, empresa_id, autorizada
                     citacion.id, OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_3,
                 )) in estados_proceso_activo
                 and citacion.id in ids_pesaje_tara_p3
+                and nj_p3.ingreso_autorizado_p3(citacion)
             )
         elif es_recepcion_new_jersey_p2(citacion):
             citacion._operacion_habilitada_precargada = procesos.get((
@@ -33987,7 +34034,11 @@ def OPERACION_PLANTA_CITACION(request, pk):
 
     if not citacion_habilitada_operacion(citacion):
         if es_recepcion_new_jersey_p3(citacion):
-            messages.error(request, 'La llegada física del camión P3 aún no ha sido confirmada por Asistente Recepción.')
+            messages.error(request, (
+                'P3 requiere la autorización de ingreso de Guardia Portería antes del pesaje de tara.'
+                if CAMION_PATIO.objects.filter(CI_NID=citacion).exists()
+                else 'La llegada física del camión P3 aún no ha sido confirmada por Asistente Recepción.'
+            ))
         else:
             messages.error(request, 'La citacion aun no fue autorizada por Guardia_Porteria para operar en planta.')
         return redirect('/cit_listall_despachos/' if citacion.CI_CTIPO == CIT_DESPACHO else '/cit_listall_recepciones/')
@@ -34657,6 +34708,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'transferencia_sbh_tk': str(getattr(obtener_detalle_operacional_citacion(citacion), 'CDO_CESTANQUE_DESTINO', '') or '') if tsbh.es_nuevo(citacion) else '',
         'transferencia_sbh_origen': tsbh.bodega_virtual() if tsbh.es_nuevo(citacion) else '',
         'transferencia_sbh_peso': sap_tsbh.resumen_peso_final(citacion) if tsbh.es_nuevo(citacion) else {},
+        'transferencia_sbh_editar_pesos_qa': bool(not modo_consulta_operacion and not operacion_solo_lectura
+            and sap_tsbh.puede_editar_pesos_qa(citacion, request.user)) if tsbh.es_nuevo(citacion) else False,
         'transferencia_sbh_guia': tsbh.guia_citacion(citacion),
         'transferencia_sbh_puede_solicitud': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and usuario_puede_paso_operacion(request.user, ['CALIDAD', 'ASISTENTE RECEPCION'])),
         'transferencia_sbh_puede_final': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and paso_actual_visible == PASO_AUTORIZAR_SALIDA and usuario_puede_paso_operacion(request.user, ['ASISTENTE RECEPCION'])),
@@ -39528,6 +39581,10 @@ def _validar_operacion_planta_ticket_request(request, citacion_id, paso_nombre):
     tipo_ticket = _tipo_ticket_pesaje(paso_nombre)
     if not tipo_ticket:
         return None, None, JsonResponse({'valid': False, 'msg': 'El paso indicado no requiere ticket de pesaje.'}, status=400)
+    if es_recepcion_new_jersey_p3(citacion) and not citacion_habilitada_operacion(citacion):
+        return None, None, JsonResponse({
+            'valid': False, 'msg': 'P3 requiere autorización de ingreso de Guardia Portería antes del pesaje.',
+        }, status=409)
     if (
         paso_nombre == 'Pesaje Salida'
         and es_recepcion_prosesa_piso_1(citacion)
@@ -40354,6 +40411,9 @@ def ajax_operacion_planta_descargar_ticket_pesaje(request):
         )
     except DATO_OPERACION.DoesNotExist:
         return JsonResponse({'valid': False, 'msg': 'Ticket no encontrado.'}, status=404)
+
+    if es_recepcion_new_jersey_p3(dato.CI_NID) and not citacion_habilitada_operacion(dato.CI_NID):
+        return JsonResponse({'valid': False, 'msg': 'P3 requiere autorización de ingreso de Guardia Portería antes del pesaje.'}, status=409)
 
     if not (
         usuario_puede_leer_documento_operacion_planta(request.user, Empresa)
@@ -49045,6 +49105,11 @@ def asegurar_notificaciones_guardia_porteria_pendientes(user, empresa_id):
         except CITACION.DoesNotExist:
             continue
 
+        if es_recepcion_new_jersey_p3(citacion) and not nj_p3.puede_ingreso_p3(
+            user, {'GUARDIA PORTERIA'}, permitir_superusuario=False,
+        ):
+            continue
+
         notificacion_url = f'/pla_listone/{citacion.PL_NID_id}?citacion={citacion.id}'
         if NOTIFICACION.objects.filter(
             USER_RECEIVER_ID=user,
@@ -49201,6 +49266,52 @@ def _urls_notificaciones_asistente_cd_sbh_para_campana(notificaciones):
     return resultado
 
 
+def _presentar_notificaciones_ingreso_new_jersey_p3(notificaciones, empresa_id):
+    """Actualiza la presentación de avisos guardados, sin escribir ni reenviarlos."""
+    if empresa_id != ID_ACEITES_SBH or not notificaciones:
+        return notificaciones
+    candidatos = {}
+    for indice, aviso in enumerate(notificaciones):
+        if 'debe ingresar a planta' not in str(aviso[1] or '').lower():
+            continue
+        try:
+            partes = urlsplit(str(aviso[2] or ''))
+            ruta = re.fullmatch(r'/pla_listone/(\d+)/?', partes.path)
+            parametros = parse_qs(partes.query)
+        except ValueError:
+            continue
+        citaciones = parametros.get('citacion', [])
+        if (
+            partes.scheme or partes.netloc or not ruta or len(citaciones) != 1
+            or not citaciones[0].isdigit()
+            or ('_empresa_id' in parametros and parametros['_empresa_id'] != [str(empresa_id)])
+        ):
+            continue
+        candidatos[indice] = (int(ruta.group(1)), int(citaciones[0]))
+    if not candidatos:
+        return notificaciones
+    citaciones = {
+        citacion.id: citacion
+        for citacion in CITACION.objects.select_related('SC_NID').filter(
+            pk__in={citacion_id for _, citacion_id in candidatos.values()},
+            EP_NID_id=ID_ACEITES_SBH, CI_CTIPO=CIT_RECEPCION,
+            SC_NID__SE_CCODIGO=SECUENCIA_RECEPCION_NEW_JERSEY_P3,
+        )
+    }
+    resultado = list(notificaciones)
+    for indice, (planificacion_id, citacion_id) in candidatos.items():
+        citacion = citaciones.get(citacion_id)
+        if not citacion or citacion.PL_NID_id != planificacion_id:
+            continue
+        aviso = list(resultado[indice])
+        aviso[1] = contenido_notificacion_ingreso_planta(
+            citacion, texto_sin_informacion(obtener_patente_operacional_vigente(citacion)),
+            autorizar_ingreso='autorizar ingreso' in str(aviso[1] or '').lower(),
+        )
+        resultado[indice] = tuple(aviso)
+    return resultado
+
+
 def CHECK_NOTIFICATIONS(request):
     empresa_id = None
     try:
@@ -49225,6 +49336,7 @@ def CHECK_NOTIFICATIONS(request):
         asegurar_notificaciones_guardia_porteria_pendientes(request.user, empresa_id)
         resolver_notificaciones_operacionales_obsoletas(empresa_id)
         notificaciones = get_notificaciones(request.user.id, empresa_id)
+        notificaciones = _presentar_notificaciones_ingreso_new_jersey_p3(notificaciones, empresa_id)
         if empresa_id == ID_ACEITES_SBH and usuario_es_asistente_cd(request.user):
             notificaciones = _urls_notificaciones_asistente_cd_sbh_para_campana(notificaciones)
         response = JsonResponse({'notificaciones': notificaciones, 'user_id': request.user.id,
@@ -49271,8 +49383,11 @@ def _avisos_ingreso_guardia_pendientes(user, empresa_id, avisos):
         EP_NID_id=empresa_id,
         CI_BHABILITADO=True,
         CI_BARCHIVADO=False,
-        CI_CESTADO=CIT_EN_PROCESO,
         CI_FFECHATERMINO__isnull=True,
+    ).filter(
+        Q(CI_CESTADO=CIT_EN_PROCESO)
+        | Q(EP_NID_id=2, SC_NID__SE_CCODIGO=SECUENCIA_RECEPCION_NEW_JERSEY_P3,
+            CI_CESTADO=nj_p3.ESTADO_CITACION_P3_CAMION_CONFIRMADO)
     ))
     acciones_envio = {
         SYSLOGGER_OP_ENVIA_BODEGA_GUARDIA: 'ENVIA_BODEGA_GUARDIA',
@@ -52388,6 +52503,21 @@ def _estado_preoperacional_camion_terramar(citacion):
 
 
 def _estado_camion_payload(citacion):
+    if es_recepcion_new_jersey_p3(citacion) and not citacion_habilitada_operacion(citacion):
+        porteria = SYSLOGGER.objects.filter(
+            EP_NID_id=2, LOG_CADD1=str(citacion.pk), LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
+        ).exists()
+        etapa = obtener_etapa_actual_operacional_citacion(citacion)
+        url = f'/pla_listone/{citacion.PL_NID_id}?_empresa_id=2&citacion={citacion.pk}'
+        return {
+            'tipo_resultado': 'PROCESO_ACTIVO', 'citacion': citacion.pk, 'citacion_id': citacion.pk,
+            'empresa_id': 2, 'tipo': CIT_RECEPCION, 'flujo': 'NEW JERSEY P3',
+            'patente': obtener_valores_ingreso_camion(citacion).get('patente') or '',
+            'estado_actual': etapa, 'responsable_actual': 'GUARDIA PORTERIA' if porteria else 'GUARDIA',
+            'proxima_accion': 'Autorizar ingreso a planta' if porteria else 'Enviar a Guardia Portería',
+            'accion_url': url, 'url_operacion': url, 'accion_label': 'Abrir revisión de camión',
+            'mensaje': 'P3 pendiente de autorización de ingreso a planta; pesaje de tara bloqueado.',
+        }
     if tsbh.es_nuevo(citacion) and not citacion_habilitada_operacion(citacion):
         eventos = set(SYSLOGGER.objects.filter(LOG_CADD1=str(citacion.pk)).values_list('LOG_COPERACION', flat=True))
         responsable = ('GUARDIA PORTERIA' if 'ENVIA_GUARDIA_PORTERIA' in eventos
@@ -53339,6 +53469,8 @@ def RECEPCION_SERVICIO_REGISTRO(request):
             )
         except (CITACION.DoesNotExist, OPERACION_NEW_JERSEY_PROCESO.DoesNotExist):
             return mostrar_error('El proceso New Jersey P3 no existe.', 404)
+        except PermissionError as exc:
+            return mostrar_error(str(exc), 403)
         except ValueError as exc:
             return mostrar_error(str(exc))
         return redirect(f'{reverse("recepcion_servicio_registro")}?_empresa_id={empresa_id}&registrado={camion.id}')

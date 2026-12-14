@@ -3,16 +3,22 @@
     <div class="op-lab-title mb-2"><i class="fas fa-exchange-alt mr-1"></i> TRANSFERENCIA SAP DEFINITIVA</div>
     <div class="op-transferencia-sbh-final-status">
         <div><strong>Solicitud:</strong> {{ transferencia_sbh_solicitud.estado }}{% if transferencia_sbh_solicitud.created %} · DocEntry {{ transferencia_sbh_solicitud.docentry }} · DocNum {{ transferencia_sbh_solicitud.docnum }}{% endif %}</div>
-        <div><strong>Transferencia definitiva:</strong> {{ transferencia_sbh_final.estado }}{% if transferencia_sbh_final.created %} · DocEntry {{ transferencia_sbh_final.docentry }} · DocNum {{ transferencia_sbh_final.docnum }}{% endif %}</div>
+        <div><strong>Transferencia definitiva:</strong> <span data-transferencia-sbh-estado>{{ transferencia_sbh_final.estado }}</span>{% if transferencia_sbh_final.created %} · DocEntry {{ transferencia_sbh_final.docentry }} · DocNum {{ transferencia_sbh_final.docnum }}{% endif %}</div>
     </div>
+    {% if transferencia_sbh_final.estado == 'RECHAZADO' %}<div class="alert alert-warning mt-3">{{ transferencia_sbh_final.message }}</div>{% endif %}
     <div class="op-transferencia-sbh-final-details">
         <div><span class="op-field-summary-label">Origen SAP:</span><span class="op-field-summary-value">{{ transferencia_sbh_origen }}</span></div>
         <div><span class="op-field-summary-label">Destino confirmado:</span><span class="op-field-summary-value">{{ transferencia_sbh_tk|default:'Sin información' }}</span></div>
-        <div><span class="op-field-summary-label">Peso real de salida:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.peso_real_kg|default:'Sin información' }} kg</span></div>
+        <div><span class="op-field-summary-label">Neto original del SAL:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.peso_original_sap_mt|default:'Sin información' }} MT</span></div>
         <div><span class="op-field-summary-label">Cantidad solicitada:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.cantidad_solicitada_mt }} MT</span></div>
-        <div><span class="op-field-summary-label">Peso utilizado SAP:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.peso_utilizado_sap_kg|default:'Sin información' }} kg</span></div>
+        <div><span class="op-field-summary-label">Peso utilizado SAP:</span><span class="op-field-summary-value" id="transferencia-sbh-peso-sap">{{ transferencia_sbh_peso.cantidad_transferida_mt|default:'Sin información' }} MT</span></div>
         <div><span class="op-field-summary-label">Cantidad a transferir:</span><span class="op-field-summary-value">{{ transferencia_sbh_peso.cantidad_transferida_mt|default:'Sin información' }} MT</span></div>
     </div>
+    <p class="text-muted mt-2">El ticket SAL ya contiene el peso neto. SAP usa el Peso Salida efectivo, sin volver a restar el Peso Entrada.</p>
+    {% if transferencia_sbh_peso.usuario_modificacion %}
+    <p class="text-muted">Ajuste QA: usuario #{{ transferencia_sbh_peso.usuario_modificacion }} · {{ transferencia_sbh_peso.fecha_modificacion }}</p>
+    {% endif %}
+    {% if transferencia_sbh_peso.ajuste_desactualizado %}<div class="alert alert-warning">Los tickets cambiaron desde el ajuste QA. Revise y guarde nuevamente los pesos.</div>{% endif %}
     {% if transferencia_sbh_peso.excede_solicitud %}
     <div class="alert alert-warning mt-3">El peso final supera la cantidad autorizada en la Solicitud de Traslado SAP. No es posible completar la transferencia con este peso.</div>
     {% endif %}
@@ -20,20 +26,28 @@
     <div class="alert alert-warning mt-3">Resultado SAP pendiente o incierto. No vuelva a enviar; contacte a TI para conciliación.</div>
     {% endif %}
     {% if transferencia_sbh_puede_final and not transferencia_sbh_final.created and not transferencia_sbh_final.blocked %}
-    {% if transferencia_sbh_preview_enabled %}
+    {% if transferencia_sbh_editar_pesos_qa %}
     <div class="mt-3">
-        <label for="transferencia-sbh-peso-qa">Peso SAP QA a utilizar (kg)</label>
-        <div class="d-flex flex-wrap align-items-center">
-            <input type="number" id="transferencia-sbh-peso-qa" class="form-control form-control-sm mr-2 mb-2 transferencia-sbh-peso-qa" style="max-width:180px" min="1" step="1" value="{{ transferencia_sbh_peso.peso_sap_qa_kg }}" placeholder="{{ transferencia_sbh_peso.peso_real_kg }}">
-            <button type="button" class="btn btn-outline-warning btn-sm mr-2 mb-2 transferencia-sbh-guardar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Guardar peso QA</button>
-            <button type="button" class="btn btn-outline-secondary btn-sm mb-2 transferencia-sbh-restaurar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Restaurar peso real</button>
+        <button type="button" class="btn btn-outline-warning btn-sm transferencia-sbh-editar-pesos" aria-expanded="false" aria-controls="transferencia-sbh-editor-qa">Editar pesos QA</button>
+        <div id="transferencia-sbh-editor-qa" class="mt-3" hidden>
+            <table class="table table-sm">
+                <thead><tr><th>Pesaje</th><th>Peso original (MT)</th><th>Peso QA (MT)</th></tr></thead>
+                <tbody>{% for pesaje in transferencia_sbh_peso.pesajes %}<tr>
+                    <th scope="row"><label for="transferencia-sbh-qa-{{ pesaje.clave }}">{{ pesaje.nombre }}</label></th>
+                    <td>{{ pesaje.peso_original_mt|default:'Sin información' }}</td>
+                    <td><input type="text" inputmode="decimal" class="form-control form-control-sm transferencia-sbh-peso-qa" id="transferencia-sbh-qa-{{ pesaje.clave }}" name="peso_{{ pesaje.clave }}_qa_mt" value="{{ pesaje.peso_qa_mt }}" placeholder="{{ pesaje.peso_original_mt }}" aria-label="{{ pesaje.nombre }} QA en MT"></td>
+                </tr>{% endfor %}</tbody>
+            </table>
+            <p class="text-muted">Deja un ajuste vacío para usar el peso original de ese ticket. Guardar no crea la transferencia ni autoriza la salida.</p>
+            <button type="button" class="btn btn-outline-warning btn-sm mr-2 mb-2 transferencia-sbh-guardar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Guardar pesos QA</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm mb-2 transferencia-sbh-restaurar-peso" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'peso-qa' %}">Restaurar pesos originales</button>
         </div>
-        <small class="text-muted">Solo afecta el payload SAP de prueba. El ticket y el peso operacional no cambian.</small>
+        <small class="text-muted">Los ajustes se guardan aparte con usuario y fecha. Los PDF y los pesajes confirmados de Romana no cambian.</small>
     </div>
     {% endif %}
     <div class="mt-3">
         {% if transferencia_sbh_preview_enabled %}<button type="button" class="btn btn-outline-info btn-sm transferencia-sbh-accion" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'preview' %}">Previsualizar transferencia SAP</button>{% endif %}
-        <button type="button" class="btn btn-success btn-sm transferencia-sbh-accion" data-enviar="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'crear' %}" {% if transferencia_sbh_peso.excede_solicitud %}disabled{% endif %}>COMPLETAR TRANSFERENCIA SAP</button>
+        <button type="button" class="btn btn-success btn-sm transferencia-sbh-accion" data-enviar="1" data-url="{% url 'transferencia_sbh_documento' citacion.pk 'final' 'crear' %}" {% if transferencia_sbh_peso.excede_solicitud or transferencia_sbh_peso.ajuste_desactualizado %}disabled{% endif %}>COMPLETAR TRANSFERENCIA SAP</button>
     </div>
     {% endif %}
     <div class="alert alert-info mt-3 d-none transferencia-sbh-mensaje" role="status"></div>
@@ -43,24 +57,38 @@
 document.addEventListener('DOMContentLoaded', function () {
     const panel = document.getElementById('transferencia-sbh-final');
     if (!panel) return;
-    const input = panel.querySelector('.transferencia-sbh-peso-qa');
-    if (!input) return;
+    const inputs = panel.querySelectorAll('.transferencia-sbh-peso-qa');
+    if (!inputs.length) return;
+    panel.querySelector('.transferencia-sbh-editar-pesos').addEventListener('click', function () {
+        const editor = panel.querySelector('#transferencia-sbh-editor-qa');
+        editor.hidden = !editor.hidden;
+        this.setAttribute('aria-expanded', String(!editor.hidden));
+    });
     const botonesSap = panel.querySelectorAll('.transferencia-sbh-accion');
-    input.addEventListener('input', function () { botonesSap.forEach(b => b.disabled = true); });
-    async function guardar(url, peso) {
+    inputs.forEach(input => input.addEventListener('input', function () { botonesSap.forEach(b => b.disabled = true); }));
+    let guardando = false;
+    async function guardar(url, restaurar) {
+        if (guardando) return;
+        guardando = true;
+        const botones = panel.querySelectorAll('.transferencia-sbh-guardar-peso, .transferencia-sbh-restaurar-peso');
+        botones.forEach(b => b.disabled = true);
+        try {
         const token = document.querySelector('[name=csrfmiddlewaretoken]');
+        const datos = new URLSearchParams({_empresa_id:'2'});
+        inputs.forEach(input => datos.set(input.name, restaurar ? '' : input.value));
         const response = await fetch(url, {method:'POST', credentials:'same-origin',
             headers:{'X-CSRFToken': token ? token.value : ''},
-            body:new URLSearchParams({_empresa_id:'2', peso_sap_qa_kg:peso})});
+            body:datos});
         const data = await response.json();
         if (!response.ok || !data.success) throw new Error(data.message || 'No fue posible guardar el peso QA.');
         window.location.reload();
+        } finally { guardando = false; botones.forEach(b => b.disabled = false); }
     }
     panel.querySelector('.transferencia-sbh-guardar-peso').addEventListener('click', function () {
-        guardar(this.dataset.url, input.value).catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
+        guardar(this.dataset.url, false).catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
     });
     panel.querySelector('.transferencia-sbh-restaurar-peso').addEventListener('click', function () {
-        guardar(this.dataset.url, '').catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
+        guardar(this.dataset.url, true).catch(e => { panel.querySelector('.transferencia-sbh-mensaje').textContent=e.message; panel.querySelector('.transferencia-sbh-mensaje').classList.remove('d-none'); });
     });
 });
 </script>

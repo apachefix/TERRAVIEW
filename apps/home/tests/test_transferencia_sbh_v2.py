@@ -143,6 +143,7 @@ class TransferenciaV2Tests(TestCase):
             ('_articulo_y_bodegas', {'unidad': 'MT'}), ('obtener_fecha_sistema_sap', '2026-10-30'),
             ('buscar_existente', None),
             ('get_exit_weight_from_citation', Decimal(27330)),
+            ('consultar_stock_lote_transferencia', {'stock': Decimal(100), 'committed': Decimal(0), 'available': Decimal(100)}),
         ):
             self.stack.enter_context(patch.object(sap, name, return_value=value))
         self.stack.enter_context(patch.object(views, 'citacion_habilitada_operacion', return_value=True))
@@ -290,7 +291,10 @@ class TransferenciaV2Tests(TestCase):
         self.assertEqual([linea['BaseLine'] for linea in lineas], [0, 1])
         self.assertEqual([linea['BaseEntry'] for linea in lineas], [123, 123])
         self.assertEqual([linea['Quantity'] for linea in lineas], [5.1, 10.21])
-        self.assertTrue(all('BatchNumbers' not in linea for linea in lineas))
+        self.assertEqual([linea['BatchNumbers'] for linea in lineas], [
+            [{'BatchNumber': 'LOTE-A', 'Quantity': 5.1}],
+            [{'BatchNumber': 'LOTE-B', 'Quantity': 10.21}],
+        ])
         self.assertEqual([linea['linea_guia'] for linea in result['source_data']['lineas_base']], [3, 7])
 
     def test_final_usa_solicitud_confirmada_como_base(self):
@@ -300,7 +304,7 @@ class TransferenciaV2Tests(TestCase):
         self.assertEqual(result['payload']['FromWarehouse'], 'Z_DESCAR')
         line = result['payload']['StockTransferLines'][0]
         self.assertEqual(line['Quantity'], 27.33)
-        self.assertNotIn('BatchNumbers', line)
+        self.assertEqual(sum(Decimal(str(b['Quantity'])) for b in line['BatchNumbers']), Decimal('27.33'))
         self.assertEqual((line['BaseType'], line['BaseEntry'], line['BaseLine']), ('InventoryTransferRequest', 123, 0))
 
     def test_tk_distinto_a_solicitud_bloquea(self):
@@ -316,10 +320,13 @@ class TransferenciaV2Tests(TestCase):
             result = self.final()
         self.assertTrue(result['ready_for_post'], result)
         self.assertEqual(result['payload']['StockTransferLines'][0]['Quantity'], 20)
-        self.assertNotIn('BatchNumbers', result['payload']['StockTransferLines'][0])
+        self.assertEqual(result['payload']['StockTransferLines'][0]['BatchNumbers'], [
+            {'BatchNumber': 'LOTE-MP-800040-508-01', 'Quantity': 18.0895},
+            {'BatchNumber': 'LOTE-MP-800040-503-01', 'Quantity': 1.9105},
+        ])
         self.assertEqual(flujo.guia_citacion(self.citacion), guia())
 
-    def test_guia_31312_peso_igual_y_reducido_usan_base_465_sin_batchnumbers(self):
+    def test_guia_31312_peso_igual_y_reducido_usan_base_465_y_batchnumbers(self):
         snapshot = self.preparar_guia_31312()
         for kg in ('20420', '20100', '12000', '5100', '4500'):
             with self.subTest(kg=kg), patch.object(
@@ -329,10 +336,12 @@ class TransferenciaV2Tests(TestCase):
                 line = result['payload']['StockTransferLines'][0]
                 self.assertEqual((line['BaseType'], line['BaseEntry'], line['BaseLine']), ('InventoryTransferRequest', 465, 0))
                 self.assertNotEqual(line['BaseEntry'], snapshot['doc_entry'])
-                self.assertNotIn('BatchNumbers', line)
+                self.assertEqual(sum(Decimal(str(b['Quantity'])) for b in line['BatchNumbers']), Decimal(kg) / 1000)
+                self.assertTrue({b['BatchNumber'] for b in line['BatchNumbers']} <=
+                    {b['batch_number'] for b in snapshot['lines'][0]['batches']})
                 self.assertEqual(line['Quantity'], float(Decimal(kg) / 1000))
                 self.assertEqual(result['source_data']['guia'], snapshot)
-                self.assertEqual(result['source_data']['tratamiento_lotes'], 'NO_ENVIADOS_DOCUMENTO_BASE')
+                self.assertEqual(result['source_data']['tratamiento_lotes'], 'LOTES_GUIA_VERIFICADOS_EN_ORIGEN')
         self.assertEqual(flujo.guia_citacion(self.citacion), snapshot)
 
     def test_guia_31312_peso_superior_sigue_bloqueado(self):
@@ -356,6 +365,7 @@ class TransferenciaV2Tests(TestCase):
         for detalle in ('línea 0', 'Requerido: 20.1 MT', 'Abierto: 20.09 MT'):
             self.assertIn(detalle, error)
 
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_guia_31312_preview_qa_y_envio_comparten_payload_y_auditoria(self):
         snapshot = self.preparar_guia_31312()
         request = self.factory.post('/', {'_empresa_id': '2'})
@@ -383,6 +393,11 @@ class TransferenciaV2Tests(TestCase):
                 'ItemCode': '800040', 'Quantity': 20.1,
                 'FromWarehouseCode': 'Z_DESCAR', 'WarehouseCode': 'TK04',
                 'BaseType': 'InventoryTransferRequest', 'BaseEntry': 465, 'BaseLine': 0,
+                'BatchNumbers': [
+                    {'BatchNumber': 'LOTE-MP-800040-471-01', 'Quantity': 5.1},
+                    {'BatchNumber': 'LOTE-MP-800040-472-01', 'Quantity': 10.21},
+                    {'BatchNumber': 'LOTE-MP-800040-473-01', 'Quantity': 4.79},
+                ],
             }])
             envio = http.documento(request, self.citacion.pk, 'final', 'crear')
             self.assertEqual(envio.status_code, 200, envio.content)
@@ -422,9 +437,10 @@ class TransferenciaV2Tests(TestCase):
         self.assertTrue(result['ready_for_post'], result)
         line = result['payload']['StockTransferLines'][0]
         self.assertEqual(line['Quantity'], 20.1)
-        self.assertNotIn('BatchNumbers', line)
+        self.assertEqual(line['BatchNumbers'], [{'BatchNumber': 'LOTE-UNICO', 'Quantity': 20.1}])
         self.assertEqual(line['BaseEntry'], 123)
 
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_peso_qa_persiste_separado_del_ticket_y_flag_false_lo_ignora(self):
         self.solicitud()
         with patch.object(views, 'obtener_paso_activo_operacion', return_value=('Autorizar Salida', [], set())):
@@ -438,7 +454,7 @@ class TransferenciaV2Tests(TestCase):
         self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
             CI_NID=self.citacion, OPL_CPASO=sap.CAMPO_PESO_QA_FINAL,
         ).exists())
-        with override_settings(SAP_RECEPCION_PREVIEW_ENABLED=False):
+        with override_settings(QA_PESAJE=False):
             self.assertEqual(sap.resumen_peso_final(self.citacion)['peso_utilizado_sap_kg'], '27330')
             with self.assertRaises(PermissionError):
                 sap.guardar_peso_qa_final(self.citacion, self.ar, '20000')
@@ -1039,6 +1055,7 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.assertEqual(audit['peso_utilizado_sap_kg'], '27330')
         self.assertFalse(audit['peso_qa_modificado'])
 
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_stock_transfer_final_qa_audita_peso_real_y_modificado(self):
         payload_solicitud = sap.build_documento(self.citacion, 'solicitud')['payload']
         TransferenciaV2Tests.log(self, 'solicitud', payload=payload_solicitud)

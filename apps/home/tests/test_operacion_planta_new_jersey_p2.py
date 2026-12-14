@@ -28,6 +28,33 @@ from apps.home.models import (
 
 
 class NewJerseyProceso2Tests(TestCase):
+    def test_planificador_sbh_multiperfil_puede_activar_p2_sin_ser_admin(self):
+        from apps.home.services.permisos_planificacion import PERFIL_PRIORIZAR_PLANIFICACION_SBH
+
+        _, _, proceso = self.preparar()
+        actor = get_user_model().objects.create_user('habilitador_p2_test', password='test')
+        USERS_EMPRESA.objects.create(US_NID=actor, EP_NID=self.empresa)
+        for codigo in ('PLAN', 'ASISTENTE_RECEPCION', PERFIL_PRIORIZAR_PLANIFICACION_SBH):
+            perfil = PERFIL.objects.create(US_NID=self.user, PR_CCODIGO=codigo, PR_CNOMBRE=codigo)
+            PERFIL_USUARIO.objects.create(US_NID=actor, PR_NID=perfil)
+        self.client.force_login(actor)
+        session = self.client.session
+        session['empresa_id'] = 2
+        session.save()
+        response = self.client.get(reverse('planificacion_new_jersey_p2'), {'_empresa_id': 2})
+        self.assertContains(response, 'Activar Proceso 2')
+        response = self.client.post(
+            reverse('planificacion_activar_new_jersey_p2', args=[proceso.id]), {'_empresa_id': 2},
+        )
+        self.assertEqual(response.status_code, 302)
+        proceso.refresh_from_db()
+        self.assertEqual(proceso.ONJP_CESTADO, proceso.Estado.EN_PROCESO)
+        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=proceso.CI_NID, US_NID=actor, OPL_CPASO='Activar Proceso 2',
+        ).exists())
+        self.assertFalse(actor.is_superuser)
+        self.assertFalse(actor.is_staff)
+
     @classmethod
     def setUpTestData(cls):
         cls.user = get_user_model().objects.create_superuser(

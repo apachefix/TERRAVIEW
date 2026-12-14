@@ -1,5 +1,6 @@
 """Adaptadores HTTP del ingreso/preview/reintento de Transferencia SBH."""
 import logging
+from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_POST
@@ -43,20 +44,34 @@ def documento(request, pk, tipo, accion):
         return JsonResponse({'success': False, 'message': 'Transferencia nueva no encontrada.'}, status=404)
     permitidos = {'_empresa_id', 'csrfmiddlewaretoken'}
     if tipo == 'final' and accion == 'peso-qa':
-        permitidos.add('peso_sap_qa_kg')
+        permitidos.update({'peso_entrada_qa_mt', 'peso_salida_qa_mt'})
     if (tipo == 'solicitud' and set(request.POST) - permitidos) or (tipo == 'final' and set(request.POST) - permitidos) or any(
             k in request.POST for k in ('tk_destino', 'warehouse', 'destino', 'item_code', 'quantity', 'batches')):
         return JsonResponse({'success': False, 'message': 'Los datos SAP se resuelven desde backend; no se aceptan modificaciones manuales.'}, status=409)
-    if accion in {'preview', 'peso-qa'} and not sap.preview_habilitado():
+    if accion == 'preview' and not sap.preview_habilitado():
         return JsonResponse({'success': False, 'message': sap.MENSAJE_QA_DESHABILITADO}, status=403)
     if accion == 'peso-qa':
         try:
-            resumen = sap.guardar_peso_qa_final(citacion, request.user, request.POST.get('peso_sap_qa_kg'))
+            if not sap.pesos_qa_habilitados(citacion):
+                raise PermissionError(sap.MENSAJE_QA_DESHABILITADO)
+            def kg(campo):
+                texto = str(request.POST.get(campo) or '').strip().replace(',', '.')
+                if not texto:
+                    return ''
+                try:
+                    peso = Decimal(texto) * 1000
+                    if not peso.is_finite() or peso <= 0:
+                        raise ValueError('Los pesos QA deben ser números positivos en MT.')
+                    return peso
+                except InvalidOperation:
+                    raise ValueError('Los pesos QA deben ser números positivos en MT.')
+            resumen = sap.guardar_peso_qa_final(citacion, request.user,
+                kg('peso_salida_qa_mt'), peso_entrada_qa_kg=kg('peso_entrada_qa_mt'))
         except PermissionError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=403)
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=409)
-        return JsonResponse({'success': True, 'message': 'Peso SAP QA guardado sin modificar el ticket de pesaje.', 'peso': resumen})
+        return JsonResponse({'success': True, 'message': 'Pesos QA guardados. Los tickets de Romana permanecen intactos.', 'peso': resumen})
     if accion == 'preview':
         if tipo == 'solicitud' and not sap.preview_habilitado():
             return JsonResponse({'success': False, 'message': sap.MENSAJE_QA_DESHABILITADO}, status=403)

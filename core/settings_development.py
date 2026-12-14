@@ -62,8 +62,10 @@ MEDIA_ROOT = BASE_DIR / 'media'
 SITE_ID = 1
 
 # Sin excepciones QA por defecto. El backend también valida empresa/sociedad SAP.
-QA_PESAJE = False
-QA_PESAJE_SBH = False
+QA_PESAJE = os.environ.get('QA_PESAJE', 'False').strip().lower() in {'1', 'true', 'yes', 'on'}
+# core.settings carga .env antes de importar este módulo. Respetar la bandera
+# explícita; la política común exige además empresa 2 y destino SAP QA válido.
+QA_PESAJE_SBH = os.environ.get('QA_PESAJE_SBH', 'False').strip().lower() in {'1', 'true', 'yes', 'on'}
 QA_PESAJE_TERRAMAR = False
 SAP_RECEPCION_PREVIEW_ENABLED = False
 SAP_DESPACHO_PREVIEW_ENABLED = False

@@ -12,7 +12,8 @@ from apps.home.models import (
     CAMION_PATIO, CAMION_PATIO_TRAZABILIDAD_PLANIFICACION,
     CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL, CITACION_ITEM, DATO_OPERACION,
     DETALLE_SECUENCIA, ETAPA_LOG, OPERACION_NEW_JERSEY, OPERACION_NEW_JERSEY_PROCESO,
-    OPERACION_PLANTA_LOG, PLANIFICACION, SECUENCIA, SOCIONEGOCIO, SYSLOGGER,
+    OPERACION_PLANTA_LOG, PERFIL_USUARIO, PLANIFICACION, SECUENCIA, SOCIONEGOCIO, SYSLOGGER,
+    USERS_EMPRESA,
 )
 from apps.home.sap_recepcion_new_jersey import obtener_lote_sap_new_jersey_p1
 from apps.home.services.camion_patio_modalidad import (
@@ -29,6 +30,114 @@ CAMPO_SNAPSHOT_P3 = 'NJ_P3_SNAPSHOT'
 RESULTADO_PATIO_P3 = 'NEW_JERSEY_P3_MATCH'
 ETAPA_P3_PROGRAMADO = 'NJ_P3_PROGRAMADO'
 ETAPA_P3_PESAJE_TARA = 'NJ_P3_PESAJE_TARA'
+
+
+def puede_ingreso_p3(usuario, perfiles, *, permitir_superusuario=True):
+    """Usa perfiles activos y empresa, sin interpretar nombres de usuario."""
+    from .views import normalizar_nombre_perfil
+    if not getattr(usuario, 'is_authenticated', False) or not getattr(usuario, 'is_active', False):
+        return False
+    if permitir_superusuario and usuario.is_superuser:
+        return True
+    if not USERS_EMPRESA.objects.filter(US_NID=usuario, EP_NID_id=EMPRESA_NJ).exists():
+        return False
+    activos = PERFIL_USUARIO.objects.filter(
+        US_NID=usuario, PE_BHABILITADO=True, PR_NID__PR_BHABILITADO=True,
+    ).values_list('PR_NID__PR_CCODIGO', 'PR_NID__PR_CNOMBRE')
+    return any(normalizar_nombre_perfil(valor) in perfiles for fila in activos for valor in fila)
+
+
+def receptores_ingreso_p3(citacion, *, porteria=False):
+    """Receptores comunes, limitados al perfil activo de la etapa y empresa 2."""
+    from .views import obtener_guardias_relacionados_citacion, obtener_usuarios_guardia_porteria
+    candidatos = (
+        obtener_usuarios_guardia_porteria(EMPRESA_NJ)
+        if porteria else obtener_guardias_relacionados_citacion(citacion)
+    )
+    perfiles = {'GUARDIA PORTERIA'} if porteria else {'GUARDIA', 'GUA'}
+    return [usuario for usuario in candidatos if puede_ingreso_p3(
+        usuario, perfiles, permitir_superusuario=False,
+    )]
+
+
+def ingreso_autorizado_p3(citacion):
+    """La autorización física requiere toda la cadena de ingreso existente."""
+    eventos = set(SYSLOGGER.objects.filter(
+        EP_NID_id=EMPRESA_NJ, LOG_CADD1=str(citacion.id),
+        LOG_COPERACION__in=['APRUEBA_AR', 'ENVIA_GUARDIA_PORTERIA', 'AUTORIZA_INGRESO_PLANTA'],
+    ).values_list('LOG_COPERACION', flat=True))
+    return bool(
+        citacion.EP_NID_id == EMPRESA_NJ
+        and citacion.SC_NID.SE_CCODIGO == SECUENCIA_P3
+        and eventos == {'APRUEBA_AR', 'ENVIA_GUARDIA_PORTERIA', 'AUTORIZA_INGRESO_PLANTA'}
+        and OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, EP_NID_id=EMPRESA_NJ, OPL_CPASO='Habilitar Operacion Planta',
+            OPL_CPERFIL_RESPONSABLE='GUARDIA PORTERIA',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).exists()
+    )
+
+
+def validar_transicion_ingreso_p3(citacion, usuario, *, autorizar):
+    """Valida el circuito antes de reutilizar la derivación común de Guardia."""
+    if (
+        citacion.EP_NID_id != EMPRESA_NJ or citacion.SC_NID.SE_CCODIGO != SECUENCIA_P3
+        or not citacion.SC_NID.SE_BHABILITADO or citacion.CI_CTIPO != 'RECEPCION'
+    ):
+        raise ValueError('La citación no corresponde a New Jersey P3 de empresa 2.')
+    perfiles = {'GUARDIA PORTERIA'} if autorizar else {'GUARDIA', 'GUA'}
+    if not puede_ingreso_p3(usuario, perfiles):
+        raise PermissionError('El perfil no puede realizar esta etapa de ingreso P3.')
+    if not OPERACION_NEW_JERSEY_PROCESO.objects.filter(
+        CI_NID=citacion, EP_NID_id=EMPRESA_NJ, ONJP_CTIPO='PROCESO_3', ONJP_CESTADO='EN_PROCESO',
+    ).exists() or not CAMION_PATIO.objects.filter(
+        CI_NID=citacion, EP_NID_id=EMPRESA_NJ, CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+    ).exists():
+        raise ValueError('Debe confirmar el camión de un P3 activo antes de tramitar el ingreso.')
+    eventos = set(SYSLOGGER.objects.filter(
+        EP_NID_id=EMPRESA_NJ, LOG_CADD1=str(citacion.id),
+    ).values_list('LOG_COPERACION', flat=True))
+    if 'APRUEBA_AR' not in eventos:
+        raise ValueError('Asistente Recepción aún no ha enviado P3 a Guardia.')
+    if autorizar and 'ENVIA_GUARDIA_PORTERIA' not in eventos:
+        raise ValueError('Guardia aún no ha enviado P3 a Guardia Portería.')
+    if 'AUTORIZA_INGRESO_PLANTA' in eventos or (not autorizar and 'ENVIA_GUARDIA_PORTERIA' in eventos):
+        raise ValueError('La etapa de ingreso P3 ya fue confirmada.')
+    if citacion.ETAPA_ACTUAL.ET_CCODIGO != ETAPA_P3_PROGRAMADO:
+        raise ValueError('La secuencia P3 no está en la etapa de ingreso programado.')
+
+
+def enviar_camion_p3_a_guardia(citacion, usuario):
+    """Pendiente y aviso canónicos de recepción; la tara permanece bloqueada."""
+    from .views import (
+        contenido_notificacion_ingreso_planta, crear_notificacion_interna,
+        registrar_log_camion_no_planificado,
+    )
+    if SYSLOGGER.objects.filter(
+        EP_NID_id=EMPRESA_NJ, LOG_CADD1=str(citacion.id), LOG_COPERACION='APRUEBA_AR',
+    ).exists():
+        return
+    etapa = _etapa_p3(citacion.SC_NID)
+    if etapa.ET_CCODIGO != ETAPA_P3_PROGRAMADO:
+        raise ValueError('La secuencia P3 debe comenzar en NJ_P3_PROGRAMADO.')
+    ETAPA_LOG.objects.get_or_create(
+        CI_NID=citacion, EP_NID=citacion.EP_NID, SC_NID=citacion.SC_NID, ET_NID=etapa,
+        EL_FFECHAFIN=None,
+        defaults={'EL_FFECHAINICIO': timezone.now(), 'US_INICIO_ID': usuario,
+                  'EL_CACCION': 'APRUEBA_ASISTENTE', 'EL_COBSERVACION': 'Pendiente autorización de Guardia.'},
+    )
+    camion = CAMION_PATIO.objects.get(CI_NID=citacion)
+    for guardia in receptores_ingreso_p3(citacion):
+        crear_notificacion_interna(
+            USER_SENDER_ID=usuario, USER_RECEIVER_ID=guardia, EP_NID=citacion.EP_NID,
+            NOT_CCONTENIDO=contenido_notificacion_ingreso_planta(citacion, camion.CPA_CPATENTE),
+            NOT_CURL=f'/pla_listone/{citacion.PL_NID_id}?citacion={citacion.id}',
+        )
+    registrar_log_camion_no_planificado(
+        usuario, citacion.EP_NID, 'APRUEBA_AR',
+        f'Asistente Recepción confirma camión P3 y envía a Guardia. Patente: {camion.CPA_CPATENTE}',
+        citacion.id, etapa.ET_CCODIGO, raise_on_error=True,
+    )
 
 
 class CarpetaRecepcionP3Ambigua(ValueError):
@@ -246,6 +355,8 @@ def leer_snapshot_p3(citacion):
 
 def activar_pesaje_tara_p3(citacion, usuario):
     """Cierra la programación y activa el pesaje de tara propio de P3."""
+    if not puede_ingreso_p3(usuario, {'GUARDIA PORTERIA'}) or not ingreso_autorizado_p3(citacion):
+        raise ValueError('P3 requiere la autorización de ingreso de Guardia Portería antes del pesaje de tara.')
     detalles = list(DETALLE_SECUENCIA.objects.select_related('ET_NID').filter(
         SC_NID=citacion.SC_NID,
         EP_NID_id=EMPRESA_NJ,
@@ -289,8 +400,8 @@ def activar_pesaje_tara_p3(citacion, usuario):
     if log_primera.EL_FFECHAFIN is None:
         log_primera.EL_FFECHAFIN = ahora
         log_primera.US_FIN_ID = usuario
-        log_primera.EL_CACCION = 'CAMION_P3_CONFIRMADO'
-        log_primera.EL_COBSERVACION = 'Camión P3 asociado físicamente; habilitado para pesaje de tara.'
+        log_primera.EL_CACCION = 'AUTORIZA_INGRESO_PLANTA'
+        log_primera.EL_COBSERVACION = 'Guardia Portería autoriza ingreso P3 y habilita pesaje de tara.'
         log_primera.save(update_fields=[
             'EL_FFECHAFIN', 'US_FIN_ID', 'EL_CACCION', 'EL_COBSERVACION',
         ])
@@ -607,10 +718,14 @@ def confirmar_camion_p3(
     codigo_pais='',
     telefono_conductor='',
 ):
+    if not puede_ingreso_p3(usuario, {'ASISTENTE RECEPCION'}):
+        raise PermissionError('Solo Asistente Recepción de empresa 2 puede confirmar el camión P3.')
     patente = normalizar_patente(patente)
     citacion = CITACION.objects.select_for_update(of=('self',)).select_related(
         'EP_NID', 'PL_NID', 'SC_NID', 'SN_NID', 'detalle_operacional'
     ).get(pk=citacion_id, EP_NID_id=EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False)
+    if citacion.SC_NID.SE_CCODIGO != SECUENCIA_P3 or not citacion.SC_NID.SE_BHABILITADO:
+        raise ValueError('La secuencia no corresponde a New Jersey P3.')
     proceso = OPERACION_NEW_JERSEY_PROCESO.objects.select_for_update(of=('self',)).select_related(
         'ONJ_NID__PRO_NID'
     ).get(
@@ -642,7 +757,7 @@ def confirmar_camion_p3(
         exigir_camion_patio_valido(
             camion, citacion=citacion, validar_coherencia=True,
         )
-        activar_pesaje_tara_p3(citacion, usuario)
+        enviar_camion_p3_a_guardia(citacion, usuario)
         return camion, False
     otros = [
         camion for camion in CAMION_PATIO.objects.select_for_update(of=('self',)).select_related('CI_NID').filter(
@@ -721,7 +836,7 @@ def confirmar_camion_p3(
     citacion.CI_CESTADO = ESTADO_CITACION_P3_CAMION_CONFIRMADO
     citacion.CI_FFECHAINICIO = citacion.CI_FFECHAINICIO or timezone.now()
     citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHAINICIO'])
-    activar_pesaje_tara_p3(citacion, usuario)
+    enviar_camion_p3_a_guardia(citacion, usuario)
     OPERACION_PLANTA_LOG.objects.create(
         US_NID=usuario,
         EP_NID=citacion.EP_NID,

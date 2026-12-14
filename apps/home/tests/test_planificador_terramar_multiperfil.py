@@ -10,6 +10,7 @@ from django.urls import reverse
 
 from apps.home.models import EMPRESA, PERFIL, PERFIL_USUARIO, USERS_EMPRESA
 from apps.home.services.permisos_planificacion import (
+    PERFIL_PRIORIZAR_PLANIFICACION_SBH,
     usuario_es_planificador_terramar,
     usuario_planifica_solo_despacho_sbh,
     usuario_prioriza_planificacion_empresa,
@@ -23,6 +24,78 @@ from apps.home.templatetags.permission_filters import (
 
 
 class PlanificadorTerramarMultiperfilTests(TestCase):
+    def _habilitar_prioridad_sbh(self, usuario):
+        perfil = PERFIL.objects.create(
+            US_NID=self.dual,
+            PR_CCODIGO=PERFIL_PRIORIZAR_PLANIFICACION_SBH,
+            PR_CNOMBRE='Priorizar planificación SBH',
+            PR_BHABILITADO=True,
+        )
+        return PERFIL_USUARIO.objects.create(
+            US_NID=usuario, PR_NID=perfil, PE_BHABILITADO=True,
+        )
+
+    def test_prioridad_sbh_explicita_muestra_p1_pendientes_y_llegada_p3(self):
+        self._habilitar_prioridad_sbh(self.dual)
+        html = self._render_menu(self.dual, 2)
+        self.assertIn('New Jersey Pendientes', html)
+        self.assertIn('?tipo=RECEPCION&flujo=INGRESO_MERCADERIA&_empresa_id=2', html)
+        self.assertIn('Registrar llegada P3', html)
+        self.assertTrue(puede_gestionar_planificaciones_empresa(self.dual, 2))
+        self.assertFalse(usuario_es_planificador_terramar(self.dual, 2))
+        self.assertFalse(self.dual.is_staff)
+        self.assertFalse(self.dual.is_superuser)
+
+    def test_prioridad_sbh_habilita_nuevo_p1_en_servidor_y_pantalla(self):
+        self._habilitar_prioridad_sbh(self.dual)
+        self._activar(self.dual, 2)
+        response = self.client.get(reverse('pla_listall'), {
+            'tipo': 'RECEPCION', 'flujo': 'INGRESO_MERCADERIA', '_empresa_id': 2,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context['modo_ingreso_camion'])
+        self.assertContains(response, reverse('pla_addone'))
+        with patch('apps.home.views.obtener_clientes_aceite', return_value=[]), patch(
+            'apps.home.views.asegurar_flujos_recepcion_etapa_0', return_value=[]
+        ), patch('apps.home.views.asegurar_flujos_despacho_etapa_0'), patch(
+            'apps.home.views.render', return_value=HttpResponse('ok')
+        ):
+            response = self.client.get(reverse('pla_addone'), {
+                'tipo': 'RECEPCION', 'flujo': 'INGRESO_MERCADERIA', '_empresa_id': 2,
+            })
+        self.assertEqual(response.status_code, 200)
+
+    def test_prioridad_sbh_requiere_plan_empresa_y_perfil_habilitados(self):
+        asignacion = self._habilitar_prioridad_sbh(self.dual)
+        self.assertTrue(usuario_prioriza_planificacion_empresa(self.dual, 2))
+        asignacion.PE_BHABILITADO = False
+        asignacion.save()
+        self.assertFalse(usuario_prioriza_planificacion_empresa(self.dual, 2))
+        asignacion.PE_BHABILITADO = True
+        asignacion.save()
+        asignacion.PR_NID.PR_BHABILITADO = False
+        asignacion.PR_NID.save()
+        self.assertFalse(usuario_prioriza_planificacion_empresa(self.dual, 2))
+        asignacion.PR_NID.PR_BHABILITADO = True
+        asignacion.PR_NID.save()
+        PERFIL_USUARIO.objects.filter(US_NID=self.dual, PR_NID__PR_CCODIGO='PLAN').update(PE_BHABILITADO=False)
+        self.assertFalse(usuario_prioriza_planificacion_empresa(self.dual, 2))
+        PERFIL_USUARIO.objects.filter(US_NID=self.dual, PR_NID__PR_CCODIGO='PLAN').update(PE_BHABILITADO=True)
+        USERS_EMPRESA.objects.filter(US_NID=self.dual, EP_NID=self.sbh).delete()
+        self.assertFalse(usuario_prioriza_planificacion_empresa(self.dual, 2))
+
+    def test_prioridad_sbh_no_cambia_otros_usuarios_ni_se_activa_por_url(self):
+        self._habilitar_prioridad_sbh(self.planificador_sbh)
+        self.assertFalse(usuario_prioriza_planificacion_empresa(self.dual, 2))
+        self.assertTrue(usuario_planifica_solo_despacho_sbh(self.despacho_dual, 2))
+        self.assertNotIn('New Jersey Pendientes', self._render_menu(self.dual, 2))
+        self._activar(self.dual, 2)
+        response = self.client.get(reverse('pla_addone'), {
+            'tipo': 'RECEPCION', '_empresa_id': 2,
+            'perfil': PERFIL_PRIORIZAR_PLANIFICACION_SBH,
+        })
+        self.assertRedirects(response, '/pla_listall/', fetch_redirect_response=False)
+
     @classmethod
     def setUpTestData(cls):
         cls.terramar = cls._crear_empresa(1, 'TERRAMAR CHILE')

@@ -284,7 +284,7 @@ body .recepcion-servicio-header .breadcrumb-item + .breadcrumb-item::before {
             <strong>{{ registrado_flujo }}:</strong>
             camión #{{ registrado.id }} registrado y asociado a la citación #{{ registrado.CI_NID_id }}.
             {% if registrado_flujo == 'NEW JERSEY P3' %}
-            Quedó confirmado y preparado para la futura fase de Operación Planta P3.
+            Quedó pendiente de autorización de Guardia. El pesaje de tara se habilitará cuando Guardia Portería autorice el ingreso a planta.
             {% else %}
             Queda pendiente de validación de Guardia antes del ingreso a planta.
             {% endif %}

@@ -1952,7 +1952,7 @@
                                                                         <div>Usuario: {{ object.29|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.5 }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia and object.57 and object.24 %}
+                                                                {% elif request.user|es_guardia and object.57 and object.24 or request.user|es_guardia and object.47.es_new_jersey_p3 and object.24 and not object.28 %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Enviar a Guardia Portería">
                                                                         <i class="fas fa-arrow-right"></i>
                                                                     </button>
@@ -7024,9 +7024,9 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 }
 
                 if (response.guardia_puede_enviar_porteria || response.guardia_porteria_puede_autorizar) {
-                    revisionGuardiaAutorizaPlanta = true;
+                    revisionGuardiaAutorizaPlanta = !(response.es_new_jersey_p3 && response.guardia_puede_enviar_porteria);
                     $('#btn_revision_guardia_porteria')
-                        .text('Autorizar ingreso a planta')
+                        .text(revisionGuardiaAutorizaPlanta ? 'Autorizar ingreso a planta' : 'Enviar a Guardia Portería')
                         .show();
                 }
             },

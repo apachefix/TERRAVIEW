@@ -6,6 +6,7 @@ ALCANCE_PLANIFICACION_COMPLETO = 'COMPLETO'
 ALCANCE_PLANIFICACION_DESPACHO = 'DESPACHO'
 PERFILES_PLANIFICADOR = {'PLAN', 'PLANIFICADOR'}
 PERFILES_ASISTENTE_DESPACHO = {'ASISTENTE DESPACHO'}
+PERFIL_PRIORIZAR_PLANIFICACION_SBH = 'PRIORIZAR_PLANIFICACION_SBH'
 
 
 def _normalizar(valor):
@@ -42,6 +43,9 @@ def alcance_planificacion_por_empresa(user, empresa_id):
         return ''
     if empresa_id == ID_TERRAMAR:
         return ALCANCE_PLANIFICACION_COMPLETO
+    # Habilitación explícita por RBAC: no cambia el alcance de los demás PLAN.
+    if empresa_id == ID_ACEITES_SBH and _normalizar(PERFIL_PRIORIZAR_PLANIFICACION_SBH) in perfiles:
+        return ALCANCE_PLANIFICACION_COMPLETO
     if empresa_id == ID_ACEITES_SBH and perfiles.intersection(PERFILES_ASISTENTE_DESPACHO):
         return ALCANCE_PLANIFICACION_DESPACHO
     return ''
@@ -52,7 +56,10 @@ def usuario_prioriza_planificacion_empresa(user, empresa_id):
 
 
 def usuario_es_planificador_terramar(user, empresa_id):
-    return alcance_planificacion_por_empresa(user, empresa_id) == ALCANCE_PLANIFICACION_COMPLETO
+    return (
+        str(empresa_id) == str(ID_TERRAMAR)
+        and alcance_planificacion_por_empresa(user, empresa_id) == ALCANCE_PLANIFICACION_COMPLETO
+    )
 
 
 def usuario_planifica_solo_despacho_sbh(user, empresa_id):

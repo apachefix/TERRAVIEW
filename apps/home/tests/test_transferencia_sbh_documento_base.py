@@ -89,6 +89,7 @@ class DocumentoBaseTransferenciaTests(SimpleTestCase):
             'BaseType': 'InventoryTransferRequest', 'BaseEntry': 465, 'BaseLine': 0,
             'ItemCode': '800040', 'Quantity': 20.1,
             'FromWarehouseCode': 'Z_DESCAR', 'WarehouseCode': 'TK04',
+            'BatchNumbers': [{'BatchNumber': 'LOTE-VERIFICADO', 'Quantity': 20.1}],
         }]}
         cliente = SapServiceLayerClient(SimpleNamespace())
         with patch.object(cliente, 'post_json', return_value={'status_code': 201}) as post:
