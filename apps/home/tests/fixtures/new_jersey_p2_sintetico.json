@@ -1,0 +1,65 @@
+{
+  "description": "Documento sintetico para verificar P2 sin Cancelled y con Reference1=DocNum.",
+  "source": {
+    "company_db": "SBO_TEST_NJ",
+    "citacion_p1": 7101,
+    "citacion_p2": 7102,
+    "citacion_p3": 7103,
+    "ingreso_p1_docentry": 8101,
+    "solicitud_p2_docentry": 8102,
+    "solicitud_p2_docnum": 8202,
+    "item_code": "ITEM-SINTETICO",
+    "origen": "EPSBH",
+    "destino": "TK11",
+    "suma_lotes_p1_mt": 25,
+    "batch_numbers_p1": [
+      {
+        "BatchNumber": "LOTE-SINTETICO-A",
+        "Quantity": 5
+      },
+      {
+        "BatchNumber": "LOTE-SINTETICO-B",
+        "Quantity": 20
+      }
+    ]
+  },
+  "p1": {
+    "DocEntry": 8101,
+    "Cancelled": "tNO",
+    "DocumentLines": [
+      {
+        "ItemCode": "ITEM-SINTETICO",
+        "WarehouseCode": "EPSBH",
+        "Quantity": 25,
+        "BatchNumbers": [
+          {
+            "BatchNumber": "LOTE-SINTETICO-A",
+            "Quantity": 5
+          },
+          {
+            "BatchNumber": "LOTE-SINTETICO-B",
+            "Quantity": 20
+          }
+        ]
+      }
+    ]
+  },
+  "p2": {
+    "DocEntry": 8102,
+    "DocNum": 8202,
+    "DocumentStatus": "bost_Open",
+    "Reference1": "8202",
+    "Reference2": "7102",
+    "FromWarehouse": "EPSBH",
+    "ToWarehouse": "TK11",
+    "StockTransferLines": [
+      {
+        "ItemCode": "ITEM-SINTETICO",
+        "Quantity": 25,
+        "FromWarehouseCode": "EPSBH",
+        "WarehouseCode": "TK11",
+        "RemainingOpenQuantity": 25
+      }
+    ]
+  }
+}

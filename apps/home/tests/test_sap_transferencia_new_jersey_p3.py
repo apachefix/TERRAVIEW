@@ -140,9 +140,9 @@ class StockTransferNewJerseyP3Tests(TestCase):
                 'response': {'DocEntry': 20355, 'DocNum': 13186},
                 'payload': {'DocumentLines': [{
                     'ItemCode': '950105', 'WarehouseCode': 'EPSBH',
-                    'Quantity': 24,
+                    'Quantity': 20,
                     'BatchNumbers': [{
-                        'BatchNumber': 'LOTE-PT-950105-768-01', 'Quantity': 24,
+                        'BatchNumber': 'LOTE-PT-950105-768-01', 'Quantity': 20,
                     }],
                 }]},
             }),
@@ -165,6 +165,8 @@ class StockTransferNewJerseyP3Tests(TestCase):
         )
 
     def sap_mocks(self, duplicate=None, stock='24'):
+        ingreso = OPERACION_PLANTA_LOG.objects.get(CI_NID=self.p1, OPL_CPASO=LOG_PURCHASE_DELIVERY_NOTE_NEW_JERSEY_P1)
+        cantidad_ingreso = Decimal(str(json.loads(ingreso.OPL_COBSERVACION)['payload']['DocumentLines'][0]['Quantity']))
         stack = ExitStack()
         prefix = 'apps.home.sap_transferencia_new_jersey_p3.'
         stack.enter_context(patch(prefix + 'nj_p2.estanques_validos_p2',
@@ -174,7 +176,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
                                   return_value={
                                       'docentry': 20355, 'docnum': 13186,
                                       'item_code': '950105', 'warehouse': 'EPSBH',
-                                      'quantity': Decimal('24'),
+                                      'quantity': cantidad_ingreso,
                                   }))
         stack.enter_context(patch(prefix + 'consultar_articulo_y_bodegas_prosesa',
                                   return_value={
@@ -191,6 +193,9 @@ class StockTransferNewJerseyP3Tests(TestCase):
                                   return_value=date(2026, 9, 29).isoformat()))
         stack.enter_context(patch(prefix + 'buscar_transferencia_sap_new_jersey_p3',
                                   return_value=duplicate))
+        # Los nuevos tests de cierre ejercitan los GET reales simulados; aqui se aislan los helpers.
+        stack.enter_context(patch(prefix + '_verificar_documentos_origen'))
+        stack.enter_context(patch(prefix + '_verificar_transferencia', return_value={'DocEntry': 91, 'DocNum': 92}))
         return stack
 
     def _calcular(self):
@@ -441,12 +446,13 @@ class StockTransferNewJerseyP3Tests(TestCase):
         with self.sap_mocks(stock='19'):
             bajo = build_stock_transfer_new_jersey_p3(self.p3)
         self.assertFalse(bajo['ready_for_post'])
-        self.assertIn('Stock disponible', ' '.join(bajo['errors']))
+        self.assertIn('stock real', ' '.join(bajo['errors']))
+        self.assertEqual(bajo['failure_stage'], 'DETALLE_LOTES')
         duplicate = {'docentry': 91, 'docnum': 92, 'origen': 'EPSBH', 'destino': 'TK08'}
         with self.sap_mocks(duplicate=duplicate):
             duplicado = build_stock_transfer_new_jersey_p3(self.p3)
         self.assertFalse(duplicado['ready_for_post'])
-        self.assertTrue(duplicado['status']['creada'])
+        self.assertFalse(duplicado['status']['creada']); self.assertTrue(duplicado['status']['bloqueada']); self.assertEqual(duplicado['status']['docentry_candidato'],91)
 
     def test_sender_persiste_docentry_bloquea_tk_y_no_duplica(self):
         self._calcular()
@@ -463,7 +469,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
             resultado = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
             segundo = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
         self.assertTrue(resultado['success'])
-        self.assertFalse(segundo['success'])
+        self.assertTrue(segundo['success']); self.assertTrue(segundo['reused'])
         self.assertEqual(client.post_stock_transfer.call_count, 1)
         payload_enviado = client.post_stock_transfer.call_args.args[0]
         self.assertEqual(payload_enviado['ToWarehouse'], 'TK09')
@@ -564,50 +570,21 @@ class StockTransferNewJerseyP3Tests(TestCase):
             CI_NID=self.p3, CAMP_NID__CA_CCODIGO=CAMPO_TK_FINAL,
         ).exists())
 
-    def test_autorizar_salida_exige_transferencia_y_luego_avanza(self):
-        request = RequestFactory().post('/autorizar/', {
-            'recepcion_conforme': 'SI', 'observacion_descarga': 'ok',
-        })
+    def test_autorizar_salida_p3_exige_confirmacion_vigente(self):
+        request = RequestFactory().post('/autorizar/', {'recepcion_conforme': 'SI'})
         request.user = self.usuario
-        comunes = (
-            patch.object(views, 'usuario_es_operacion_planta', return_value=True),
-            patch.object(views, 'usuario_es_asistente_recepcion', return_value=True),
-            patch.object(views, '_obtener_citacion_operacion_planta_ajax',
-                         return_value=(self.p3, None)),
-            patch.object(views, 'obtener_peso_real_new_jersey_p3_para_sap',
-                         return_value=20000),
-        )
-        with ExitStack() as stack:
-            for contexto in comunes:
-                stack.enter_context(contexto)
-            stack.enter_context(patch.object(
-                views, 'estado_transferencia_new_jersey_p3',
-                return_value={'creada': False, 'bloqueada': False, 'estado': 'NO_CREADA'},
-            ))
-            bloqueada = views.ajax_operacion_planta_autorizar_salida(request, self.p3.id)
-        self.assertEqual(bloqueada.status_code, 409)
-        self.assertIn('transferencia SAP final', json.loads(bloqueada.content)['message'])
-
-        with ExitStack() as stack:
-            for contexto in comunes:
-                stack.enter_context(contexto)
-            stack.enter_context(patch.object(
-                views, 'estado_transferencia_new_jersey_p3',
-                return_value={'creada': True, 'bloqueada': True, 'estado': 'CREADO'},
-            ))
-            stack.enter_context(patch.object(
-                views, 'obtener_paso_activo_operacion',
-                return_value=(views.PASO_AUTORIZAR_SALIDA, ['ASISTENTE DE RECEPCION'], None),
-            ))
-            stack.enter_context(patch.object(views, 'usuario_puede_paso_operacion', return_value=True))
-            stack.enter_context(patch.object(views, '_empresa_timbre_recepcion', return_value=''))
-            stack.enter_context(patch.object(views, 'aplica_timbraje_recepcion', return_value=False))
-            permitida = views.ajax_operacion_planta_autorizar_salida(request, self.p3.id)
-        self.assertEqual(permitida.status_code, 200)
-        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
-            CI_NID=self.p3, OPL_CPASO=views.PASO_AUTORIZAR_SALIDA,
-            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
-        ).exists())
+        with patch.object(views, 'usuario_es_operacion_planta', return_value=True), patch.object(
+            views, 'usuario_es_asistente_recepcion', return_value=True), patch.object(
+            views, '_usuario_tiene_acceso_empresa', return_value=True), patch.object(
+            views, 'usuario_puede_paso_operacion', return_value=True), patch.object(
+            views, '_obtener_citacion_operacion_planta_ajax', return_value=(self.p3, None)), patch.object(
+            views, 'obtener_pasos_operacion_citacion', return_value=('P3', [])), patch.object(
+            views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, ['ASISTENTE RECEPCION'], None)), patch.object(
+            views, 'send_stock_transfer_new_jersey_p3_to_sap') as enviar:
+            respuesta = views.ajax_operacion_planta_autorizar_salida(request, self.p3.pk)
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('confirmacion', json.loads(respuesta.content)['message'])
+        enviar.assert_not_called()
 
     def test_otro_flujo_no_es_aplicable_y_ui_esta_aislada(self):
         preview = build_stock_transfer_new_jersey_p3(self.p1)
@@ -616,8 +593,9 @@ class StockTransferNewJerseyP3Tests(TestCase):
         html = Path('apps/templates/home/CITACION/operacion_planta.html').read_text(encoding='utf-8')
         self.assertIn('operacion-transferencia-sap-new-jersey-p3-box', html)
         self.assertIn('{% if paso.es_new_jersey_p3 %}', html)
-        self.assertIn('Previsualizar Transferencia SAP', html)
-        self.assertIn('Crear StockTransfer SAP', html)
+        self.assertNotIn('btn-preview-transferencia-sap-new-jersey-p3', html)
+        self.assertNotIn('btn-crear-transferencia-sap-new-jersey-p3', html)
+        self.assertIn('Autorizar salida New Jersey P3', html)
         self.assertIn('Destino confirmado previamente en P2.', html)
         self.assertNotIn('tk-destino-final-new-jersey-p3', html)
         self.assertNotIn('Guardar TK final', html)
@@ -660,6 +638,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
                         ManufacturingDate=f'2026-11-0{i}', ExpiryDate=f'2027-11-0{i}',
                         U_SUI=f'SUI-{i}', U_ItemSerna='44799', BaseLineNumber=0)
                    for i, cantidad in enumerate((10.125001, 13.874999), 1)]
+        datos['payload']['DocumentLines'][0]['Quantity'] = 24
         datos['payload']['DocumentLines'][0]['BatchNumbers'] = batches
         log.OPL_COBSERVACION = json.dumps(datos)
         log.save()
@@ -691,19 +670,21 @@ class StockTransferNewJerseyP3Tests(TestCase):
             primero = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
             segundo = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
         self.assertTrue(primero['success'], primero)
-        self.assertFalse(segundo['success'])
+        self.assertTrue(segundo['success']); self.assertTrue(segundo['reused'])
         client.post_stock_transfer.assert_called_once()
         self.assertEqual(client.post_stock_transfer.call_args.args[0]['StockTransferLines'][0]['BatchNumbers'], batches)
         client.post_purchase_delivery_note.assert_not_called()
 
-    def test_p3_diferencia_peso_bloquea_sin_ajustar_ultimo_lote(self):
+    def test_p3_diferencia_no_bloquea_ni_modifica_lotes_p1(self):
         batches = self._varios_lotes_confirmados(igualar_peso=False)
-        with self.sap_mocks(), patch('apps.home.sap_transferencia_new_jersey_p3.SapServiceLayerClient') as client:
-            result = send_stock_transfer_new_jersey_p3_to_sap(self.p3, self.usuario)
-        self.assertFalse(result['success'])
-        self.assertIn('distribución de diferencias', result['message'])
-        client.assert_not_called()
-        self.assertEqual(batches[-1]['Quantity'], 13.874999)
+        with self.sap_mocks():
+            preview = build_stock_transfer_new_jersey_p3(self.p3)
+        self.assertTrue(preview['ready_for_post'], preview['errors'])
+        self.assertEqual(preview['payload']['StockTransferLines'][0]['Quantity'],20)
+        self.assertEqual(preview['payload']['StockTransferLines'][0]['BatchNumbers'][-1]['Quantity'],9.874999)
+        self.assertEqual(batches[-1]['Quantity'],13.874999)
+        self.assertEqual(preview['source_data']['remanente_ingreso_mt'],4)
+        self.assertTrue(preview['warnings'])
 
     def test_p3_valida_stock_por_cada_lote(self):
         self._varios_lotes_confirmados()

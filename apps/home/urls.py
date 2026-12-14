@@ -426,6 +426,7 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/new-jersey-p3/calcular-peso-real/', login_required(views.ajax_operacion_planta_calcular_peso_real_new_jersey_p3), name='ajax_operacion_planta_calcular_peso_real_new_jersey_p3'),
     path('operacion-planta/<int:pk>/new-jersey-p3/tk-final/', login_required(views.ajax_operacion_planta_guardar_tk_final_new_jersey_p3), name='ajax_operacion_planta_guardar_tk_final_new_jersey_p3'),
     path('operacion-planta/<int:pk>/new-jersey-p3/transferencia-sap-preview/', login_required(views.ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3), name='ajax_operacion_planta_preview_transferencia_sap_new_jersey_p3'),
+    path('operacion-planta/<int:pk>/new-jersey-p3/transferencia-sap-conciliar/', login_required(views.ajax_operacion_planta_conciliar_transferencia_sap_new_jersey_p3), name='ajax_operacion_planta_conciliar_transferencia_sap_new_jersey_p3'),
     path('operacion-planta/<int:pk>/new-jersey-p3/transferencia-sap-crear/', login_required(views.ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3), name='ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3'),
     path('operacion-planta/<int:pk>/recepcion-servicio/conforme/', login_required(views.OPERACION_PLANTA_RECEPCION_SERVICIO_CONFORME), name='operacion_planta_recepcion_servicio_conforme'),
     path('operacion-planta/<int:pk>/despacho-servicio/documento/', login_required(views.OPERACION_PLANTA_DESPACHO_SERVICIO_DOCUMENTO), name='operacion_planta_despacho_servicio_documento'),

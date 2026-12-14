@@ -1,0 +1,59 @@
+{
+  "description": "Documento e intencion sinteticos para conciliar P3 sin Cancelled y con Reference1=DocNum.",
+  "company_db": "SBO_TEST_NJ",
+  "intention": {
+    "DocDate": "2026-01-01",
+    "FromWarehouse": "EPSBH",
+    "ToWarehouse": "TK11",
+    "Reference1": "TERRAVIEW",
+    "Reference2": "7103",
+    "Comments": "NJ P3 sintetico; P2 7102; P1 7101",
+    "StockTransferLines": [
+      {
+        "ItemCode": "ITEM-SINTETICO",
+        "Quantity": 25,
+        "FromWarehouseCode": "EPSBH",
+        "WarehouseCode": "TK11",
+        "BatchNumbers": [
+          {
+            "BatchNumber": "LOTE-SINTETICO-A",
+            "Quantity": 5
+          },
+          {
+            "BatchNumber": "LOTE-SINTETICO-B",
+            "Quantity": 20
+          }
+        ]
+      }
+    ]
+  },
+  "document": {
+    "DocDate": "2026-01-01",
+    "FromWarehouse": "EPSBH",
+    "ToWarehouse": "TK11",
+    "Reference1": "8203",
+    "Reference2": "7103",
+    "Comments": "NJ P3 sintetico; P2 7102; P1 7101",
+    "StockTransferLines": [
+      {
+        "ItemCode": "ITEM-SINTETICO",
+        "Quantity": 25,
+        "FromWarehouseCode": "EPSBH",
+        "WarehouseCode": "TK11",
+        "BatchNumbers": [
+          {
+            "BatchNumber": "LOTE-SINTETICO-A",
+            "Quantity": 5
+          },
+          {
+            "BatchNumber": "LOTE-SINTETICO-B",
+            "Quantity": 20
+          }
+        ],
+        "BaseEntry": null
+      }
+    ],
+    "DocEntry": 8103,
+    "DocNum": 8203
+  }
+}

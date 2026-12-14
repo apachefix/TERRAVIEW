@@ -442,7 +442,9 @@ def obtener_peso_real_new_jersey_p3_para_sap(citacion):
         raise ValueError('El peso real persistido no corresponde a esta P3.')
     if any(metadata.get(k) != v for k, v in _firma(pesajes).items()):
         raise ValueError('Los tickets o pesos QA cambiaron; debe recalcular antes de SAP.')
-    calcular_peso_real_desde_pesajes(pesajes)
+    calculo = calcular_peso_real_desde_pesajes(pesajes)
+    if dato.DO_NPESO != calculo['peso_real_kg'] or metadata.get('peso_real_kg') != dato.DO_NPESO:
+        raise ValueError('El peso real guardado no coincide con los pesajes actuales; debe recalcular.')
     return dato.DO_NPESO
 
 
@@ -519,23 +521,74 @@ def consultar_ingreso_virtual_new_jersey_p1(schema, status):
     return {**row, 'quantity': cantidad}
 
 
+class ConciliacionTransferenciaP3Pendiente(ValueError):
+    """No se puede elegir un documento unico; nunca habilita otro POST."""
+
+
 def buscar_transferencia_sap_new_jersey_p3(schema, citacion_id):
     rows = _rows(f"""
         SELECT "DocEntry" AS "docentry", "DocNum" AS "docnum",
                "Filler" AS "origen", "ToWhsCode" AS "destino"
         FROM "{schema}"."OWTR"
-        WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
+        WHERE "Ref2" = ? AND "CANCELED" = 'N'
         ORDER BY "DocEntry" DESC
-    """, [REFERENCIA_TERRAVIEW, str(citacion_id)], empresa_id=2)
+    """, [str(citacion_id)], empresa_id=2)
+    if len(rows) > 1:
+        raise ConciliacionTransferenciaP3Pendiente('Hay mas de una transferencia SAP para esta P3; solicite conciliacion.')
     return rows[0] if rows else None
 
 
+class DetalleLotesP3NoDisponible(ValueError):
+    """TerraView no tiene un detalle respaldado por stock; no es un rechazo SAP."""
+
+
+def _mt_text(valor):
+    return format(_decimal(valor), '.3f').replace('.', ',')
+
+
+def asignar_lotes_traslado_p3(lotes_p1, cantidad):
+    """Descuenta solo al ultimo lote ingresado, en el orden confirmado de P1."""
+    from .sap_despacho import distribuir_cantidad_secuencial
+    if not lotes_p1:
+        raise DetalleLotesP3NoDisponible('TerraView no puede construir el detalle: P1 no conserva lotes de origen; no se inventara una distribucion.')
+    originales = [_decimal(b['Quantity']) for b in lotes_p1]
+    diferencia = _decimal(cantidad) - sum(originales, Decimal('0'))
+    if diferencia < 0:
+        ultimo = originales[-1] + diferencia
+        if ultimo < 0:
+            raise DetalleLotesP3NoDisponible(
+                f"El descuento de {_mt_text(-diferencia)} MT supera las {_mt_text(originales[-1])} MT "
+                f"del ultimo lote ingresado {lotes_p1[-1]['BatchNumber']}, segun el orden guardado en P1. "
+                'No se redistribuira el descuento a lotes anteriores ni se modificara el ingreso original.')
+        cantidades = originales[:-1] + [ultimo]
+    else:
+        # Diferencias positivas y cero: conservar exactamente la regla anterior.
+        cantidades = distribuir_cantidad_secuencial([b['Quantity'] for b in lotes_p1], cantidad)
+    return [{**b, 'Quantity': float(q)} for b, q in zip(lotes_p1, cantidades) if q > 0]
+
+
+def _validar_stock_detalle_p3(source):
+    stocks = []
+    for batch in source['batch_numbers']:
+        stock = consultar_stock_lote_prosesa(source['company_db'], source['item_code'], source['origen'], batch['BatchNumber'])
+        disponible, requerido = _decimal(stock['available']), _decimal(batch['Quantity'])
+        stocks.append({'lote': batch['BatchNumber'], 'disponible_mt': float(disponible),
+                       'traslado_mt': float(requerido), 'saldo_estimado_mt': float(disponible - requerido)})
+        if disponible < requerido:
+            raise DetalleLotesP3NoDisponible(
+                f"TerraView no puede construir un detalle respaldado por stock real: lote {batch['BatchNumber']} "
+                f"en {source['origen']} requiere {_mt_text(requerido)} MT y tiene {_mt_text(disponible)} MT disponibles. "
+                f"Faltan {_mt_text(requerido - disponible)} MT en ese lote. No se enviara a SAP ni se inventara otro reparto.")
+    source['stock_lotes'] = stocks
+    return stocks
+
+
 @citation_destination
-def build_stock_transfer_new_jersey_p3(citacion):
+def build_stock_transfer_new_jersey_p3(citacion, *, para_conciliacion=False, validar_sap=True):
     result = {
         'document_type': 'StockTransfers', 'endpoint': ENDPOINT_TRANSFERENCIA,
         'flow': nj_p3.SECUENCIA_P3, 'ready_for_post': False, 'payload': {},
-        'errors': [], 'validations': [],
+        'errors': [], 'warnings': [], 'validations': [],
         'source_data': {'citacion_p3': getattr(citacion, 'pk', None)},
         'status': estado_transferencia_new_jersey_p3(citacion),
     }
@@ -615,48 +668,65 @@ def build_stock_transfer_new_jersey_p3(citacion):
     except ValueError as exc:
         peso, cantidad = None, None
         errors.append(str(exc))
+    source['batch_numbers_p1'] = [dict(b) for b in batches]
     if batches and cantidad is not None:
-        nuevo = (ingreso_status.get('request_json') or {}).get('Reference1') == 'TV_NJ_P1'
-        if len(batches) == 1 and not nuevo:
-            # Compatibilidad con el traslado parcial de un único lote ya aprobado.
-            batches = [{**batches[0], 'Quantity': float(cantidad)}]
-        elif sum((Decimal(str(b['Quantity'])) for b in batches), Decimal('0')) != cantidad:
-            errors.append('El peso real de P3 difiere de la suma de lotes confirmados en P1. La distribución de diferencias entre lotes New Jersey está pendiente. Solicite regularización a Operaciones; no se ajustará ningún lote ni se enviará el traslado.')
+        suma = sum((Decimal(str(b['Quantity'])) for b in batches), Decimal('0'))
+        diferencia = cantidad - suma
+        source.update(suma_lotes_p1_mt=float(suma), diferencia_mt=float(diferencia),
+            remanente_ingreso_mt=float(max(-diferencia, Decimal('0'))),
+            exceso_sobre_ingreso_mt=float(max(diferencia, Decimal('0'))),
+            regla_asignacion_lotes=('ULTIMO_LOTE_INGRESADO_P1' if diferencia < 0
+                                    else 'sap_despacho.distribuir_cantidad_secuencial'))
+        source['diferencia_descripcion'] = (
+            'Exceso de P3 respecto de P1; no es un remanente en EPSBH.' if diferencia > 0
+            else 'Saldo del ingreso P1 que permanece en EPSBH.' if diferencia < 0 else 'Sin diferencia de peso.')
+        if diferencia:
+            result['warnings'].append(f'Peso P3: {_mt_text(cantidad)} MT; suma P1: {_mt_text(suma)} MT; '
+                f'diferencia P3 - P1: {_mt_text(diferencia)} MT. '+source['diferencia_descripcion'])
+        try:
+            batches = asignar_lotes_traslado_p3(batches, cantidad)
+        except (ValueError, TypeError, KeyError) as exc:
+            result['failure_stage'] = 'DETALLE_LOTES'
+            errors.append('TerraView no puede construir el detalle de lotes: '+str(exc))
     source['batch_numbers'] = batches
-    if result['status']['bloqueada']:
+    source['batch_number'] = ', '.join(b['BatchNumber'] for b in batches)
+    if result['status']['bloqueada'] and not para_conciliacion:
         errors.append('La transferencia SAP ya fue creada o tiene envio pendiente de conciliacion.')
     if errors:
         return result
-    try:
-        schema = _schema_sap()
-        source['company_db'] = schema
-        ingreso = consultar_ingreso_virtual_new_jersey_p1(schema, ingreso_status)
-        source.update({
-            'peso_ingresado_virtual_mt': float(ingreso['quantity']),
-            'peso_ingresado_virtual_kg': float(ingreso['quantity'] * 1000),
-            'remanente_ingreso_mt': float(ingreso['quantity'] - cantidad),
-            'remanente_ingreso_kg': float((ingreso['quantity'] - cantidad) * 1000),
-        })
-        if ingreso['item_code'] != item or ingreso['warehouse'] != origen:
-            errors.append('ItemCode o bodega virtual no coinciden con el ingreso SAP P1.')
-        if cantidad > ingreso['quantity']:
-            errors.append('El peso real supera la cantidad ingresada a bodega virtual.')
-        articulo = consultar_articulo_y_bodegas_prosesa(schema, item, origen, destino)
-        source['unidad_sap'] = articulo.get('unit')
-        for batch in batches:
-            stock = consultar_stock_lote_prosesa(schema, item, origen, batch['BatchNumber'])
-            if stock['available'] < Decimal(str(batch['Quantity'])):
-                errors.append(f"Stock disponible del lote {batch['BatchNumber']} en bodega virtual insuficiente.")
-        source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
-        existente = buscar_transferencia_sap_new_jersey_p3(schema, citacion.id)
-        if existente:
-            result['status'] = {
-                'creada': True, 'bloqueada': True, 'estado': 'CREADO_EN_SAP',
-                'docentry': existente.get('docentry'), 'docnum': existente.get('docnum'),
-            }
-            errors.append('La transferencia SAP de esta P3 ya existe.')
-    except Exception as exc:
-        errors.append(f'No fue posible validar datos SAP para P3: {exc}')
+    source['fecha_sap'] = timezone.localdate().isoformat()
+    if validar_sap:
+        try:
+            schema = _schema_sap()
+            source['company_db'] = schema
+            ingreso = consultar_ingreso_virtual_new_jersey_p1(schema, ingreso_status)
+            source.update({
+                'peso_ingresado_virtual_mt': float(ingreso['quantity']),
+                'peso_ingresado_virtual_kg': float(ingreso['quantity'] * 1000),
+                'remanente_ingreso_mt': float(max(ingreso['quantity'] - cantidad, Decimal('0'))),
+                'remanente_ingreso_kg': float(max(ingreso['quantity'] - cantidad, Decimal('0')) * 1000),
+                'exceso_sobre_ingreso_mt': float(max(cantidad - ingreso['quantity'], Decimal('0'))),
+            })
+            if ingreso['item_code'] != item or ingreso['warehouse'] != origen:
+                errors.append('ItemCode o bodega virtual no coinciden con el ingreso SAP P1.')
+            articulo = consultar_articulo_y_bodegas_prosesa(schema, item, origen, destino)
+            source['unidad_sap'] = articulo.get('unit')
+            if not para_conciliacion:
+                try:
+                    _validar_stock_detalle_p3(source)
+                except DetalleLotesP3NoDisponible as exc:
+                    result['failure_stage'] = 'DETALLE_LOTES'
+                    errors.append(str(exc))
+            source['fecha_sap'] = obtener_fecha_sistema_sap(schema, empresa_id=2)
+            existente = None if para_conciliacion else buscar_transferencia_sap_new_jersey_p3(schema, citacion.id)
+            if existente:
+                result['status'] = {
+                    'creada': False, 'bloqueada': True, 'estado': 'PENDIENTE_CONCILIACION',
+                    'docentry_candidato': existente.get('docentry'), 'docnum_candidato': existente.get('docnum'),
+                }
+                errors.append('Existe una transferencia candidata para esta P3; debe verificarse y conciliarse antes de confirmar.')
+        except Exception as exc:
+            errors.append(f'No fue posible validar datos SAP para P3: {exc}')
     if errors:
         return result
     comentario = (
@@ -694,122 +764,360 @@ def _actualizar_intento(log, audit, estado, response=None, error='', status_code
     log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
 
 
-@citation_destination
-def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario):
-    if not es_new_jersey_p3_sap(citacion):
-        return {'success': False, 'message': 'Flujo SAP New Jersey P3 no aplicable.'}
-    preview = build_stock_transfer_new_jersey_p3(citacion)
+def _lotes_comparables(batches):
+    return sorted([str(b['BatchNumber']), str(_decimal(b['Quantity']).normalize())] for b in batches)
+
+
+def firma_cierre_new_jersey_p3(preview):
+    source = preview['source_data']
+    return {**{k: source.get(k) for k in (
+        'citacion_p1', 'citacion_p2', 'citacion_p3', 'operacion_new_jersey', 'ingreso_p1_docentry',
+        'solicitud_p2_docentry', 'item_code', 'origen', 'destino', 'peso_real_kg')},
+        'lotes': _lotes_comparables(source.get('batch_numbers') or []),
+        'lotes_p1': _lotes_comparables(source.get('batch_numbers_p1') or [])}
+
+
+def validar_cierre_new_jersey_p3(citacion, firma):
+    preview = build_stock_transfer_new_jersey_p3(citacion, para_conciliacion=True, validar_sap=False)
     if not preview['ready_for_post']:
-        falta_tk = 'No existe un TK destino confirmado en P2 para esta operación.'
-        mensaje = falta_tk if falta_tk in preview['errors'] else (
-            preview['errors'][0] if preview['errors'] else 'Transferencia SAP New Jersey P3 no valida.'
-        )
-        return {'success': False, 'message': mensaje, 'preview': preview}
+        raise ValueError('; '.join(preview['errors']))
+    if firma_cierre_new_jersey_p3(preview) != firma:
+        raise ValueError('El peso, la solicitud P2, el TK o los lotes P1 cambiaron. Revise el cierre; no se autorizo la salida.')
+
+
+def _exigir_campo_solicitud_p2(campo, esperado, recibido):
+    if recibido != esperado:
+        raise ValueError(
+            f'La solicitud SAP P2 difiere en {campo}: esperado {esperado!r}; recibido {recibido!r}. '
+            'No se autorizo la salida.')
+
+
+def _verificar_anulacion_solicitud_p2(solicitud, source):
+    """OWTQ de la misma sociedad verifica omisiones y contradicciones del SL."""
+    docentry = source['solicitud_p2_docentry']
+    presente = 'Cancelled' in solicitud
+    cancelled = solicitud.get('Cancelled')
+    if presente and cancelled not in ('tNO', 'tYES'):
+        raise ValueError(f'P2 Cancelled no verificable en Service Layer: recibido {cancelled!r}; '
+                         'se esperaba tNO o tYES. No se autorizo la salida.')
     try:
-        config = load_config(nj_p3.EMPRESA_NJ, for_write=True)
+        schema = _schema_sap()
     except Exception as exc:
-        return {'success': False, 'message': f'Configuracion SAP invalida: {exc}'}
-    source, payload = preview['source_data'], preview['payload']
-    audit = {
-        'accion': LOG_TRANSFERENCIA, 'estado': 'ENVIANDO',
-        'endpoint': ENDPOINT_TRANSFERENCIA, 'company_db': config.company_db,
-        'operacion_new_jersey_id': source['operacion_new_jersey'],
-        'citacion_p1': source['citacion_p1'], 'citacion_p2': source['citacion_p2'],
-        'citacion_p3': citacion.id, 'ingreso_p1_docentry': source['ingreso_p1_docentry'],
-        'solicitud_p2_docentry': source['solicitud_p2_docentry'],
-        'item_code': source['item_code'], 'batch_number': source['batch_number'],
-        'peso_real_kg': source['peso_real_kg'], 'quantity_mt': source['quantity_mt'],
-        'origen': source['origen'], 'destino': source['destino'],
-        'destino_fuente': source['destino_fuente'],
-        'fecha_sap': source['fecha_sap'], 'usuario': usuario.username,
-        'usuario_id': usuario.id, 'payload': payload,
-        'fecha_intento': timezone.now().isoformat(),
-    }
-    with transaction.atomic():
-        bloqueada = CITACION.objects.select_for_update().select_related('SC_NID').get(
-            pk=citacion.pk, EP_NID_id=nj_p3.EMPRESA_NJ, CI_BHABILITADO=True, CI_BARCHIVADO=False,
-        )
-        estado = estado_transferencia_new_jersey_p3(bloqueada)
-        if estado['bloqueada']:
-            return {'success': False, 'message': 'Transferencia creada o pendiente de conciliacion.', 'status': estado}
-        if destino_vigente_p3(bloqueada) != payload['ToWarehouse']:
-            return {'success': False, 'message': 'El TK destino P2 cambió. Previsualice nuevamente.'}
-        try:
-            if _schema_sap() != config.company_db:
-                raise ValueError('CompanyDB de lectura y escritura no coinciden.')
-            existente = buscar_transferencia_sap_new_jersey_p3(config.company_db, citacion.id)
-            if existente:
-                return {'success': False, 'message': 'La transferencia SAP de esta P3 ya existe.', 'status': existente}
-            peso_vigente = _decimal(obtener_peso_real_new_jersey_p3_para_sap(bloqueada)) / Decimal('1000')
-            if peso_vigente != _decimal(source['quantity_mt']):
-                raise ValueError('El peso real cambió. Previsualice nuevamente.')
-            for batch in payload['StockTransferLines'][0]['BatchNumbers']:
-                stock = consultar_stock_lote_prosesa(
-                    config.company_db, source['item_code'], source['origen'], batch['BatchNumber'])
-                if stock['available'] < _decimal(batch['Quantity']):
-                    raise ValueError(f"Stock disponible del lote {batch['BatchNumber']} insuficiente antes de enviar.")
-        except Exception as exc:
-            return {'success': False, 'message': f'No fue posible revalidar antes de enviar: {exc}'}
-        log = OPERACION_PLANTA_LOG.objects.create(
-            US_NID=usuario, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
-            CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA,
-            OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
-            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_PENDIENTE,
-            OPL_COBSERVACION=json.dumps(audit, ensure_ascii=False, default=str),
-        )
-    client, post_iniciado = SapServiceLayerClient(config), False
+        raise ValueError('No se pudo verificar P2 OWTQ.CANCELED: sociedad SAP configurada no verificable. '
+                         'No se autorizo la salida.') from exc
+    _exigir_campo_solicitud_p2('CompanyDB HANA', source.get('company_db'), schema)
     try:
-        client.login()
-        post_iniciado = True
-        resultado = client.post_stock_transfer(payload)
-        response = resultado.get('data') or {}
-        if not response.get('DocEntry'):
-            raise ValueError('SAP respondio sin DocEntry; resultado incierto.')
+        rows = _rows(f'''
+            SELECT "DocEntry" AS "docentry", "CANCELED" AS "canceled"
+            FROM "{schema}"."OWTQ"
+            WHERE "DocEntry" = ?
+        ''', [docentry], empresa_id=2)
     except Exception as exc:
-        status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
-        rechazado = (
-            not post_iniciado
-            or isinstance(exc, HTTPError) and status_code and 400 <= status_code < 500
-        )
-        estado_error = 'RECHAZADO' if rechazado else 'INCIERTO'
-        _actualizar_intento(log, audit, estado_error, error=str(exc), status_code=status_code)
-        return {
-            'success': False,
-            'message': (
-                'SAP rechazo la transferencia.' if rechazado
-                else 'Resultado SAP incierto. No reintentar antes de conciliar Reference2.'
-            ),
-            'status': {'creada': False, 'bloqueada': not rechazado, 'estado': estado_error},
-        }
-    finally:
-        client.logout()
+        raise ValueError(f'No se pudo verificar P2 OWTQ.CANCELED en {schema}, DocEntry {docentry}: '
+                         f'fallo de consulta HANA ({type(exc).__name__}). No se autorizo la salida.') from exc
+    if not isinstance(rows, (list, tuple)) or len(rows) != 1:
+        raise ValueError(f'P2 OWTQ.CANCELED no verificable en {schema}, DocEntry {docentry}: '
+                         'se esperaba exactamente un registro HANA. No se autorizo la salida.')
+    row = rows[0]
+    _exigir_campo_solicitud_p2('OWTQ.DocEntry', str(docentry), str(row.get('docentry')))
+    estado = row.get('canceled')
+    if estado not in ('N', 'Y', 'C'):
+        raise ValueError(f'P2 OWTQ.CANCELED no verificable en {schema}, DocEntry {docentry}: '
+                         f'estado recibido {estado!r}. No se autorizo la salida.')
+    anulada = estado != 'N'
+    if presente and (cancelled == 'tYES') != anulada:
+        raise ValueError(f'P2 estado de anulacion discrepante para DocEntry {docentry}: '
+                         f'Service Layer Cancelled={cancelled!r}; HANA OWTQ.CANCELED={estado!r}. '
+                         'No se autorizo la salida.')
+    if anulada:
+        raise ValueError(f'La solicitud SAP P2 DocEntry {docentry} esta anulada: '
+                         f'HANA OWTQ.CANCELED={estado!r}. No se autorizo la salida.')
+
+
+def _verificar_documentos_origen(client, source):
+    ingreso = client.get_json(f"PurchaseDeliveryNotes({source['ingreso_p1_docentry']})", 'Ingreso P1 confirmado')
+    lineas = ingreso.get('DocumentLines') or []
+    if (str(ingreso.get('DocEntry')) != str(source['ingreso_p1_docentry'])
+        or ingreso.get('Cancelled') != 'tNO' or len(lineas) != 1
+        or lineas[0].get('ItemCode') != source['item_code']
+        or lineas[0].get('WarehouseCode') != source['origen']
+        or _decimal(lineas[0].get('Quantity')) != _decimal(source['suma_lotes_p1_mt'])
+        or _lotes_comparables(lineas[0].get('BatchNumbers') or []) != _lotes_comparables(source['batch_numbers_p1'])):
+        raise ValueError('Los lotes efectivamente ingresados en SAP P1 no coinciden con el cierre; solicite conciliacion.')
+    solicitud = client.get_json(f"InventoryTransferRequests({source['solicitud_p2_docentry']})", 'Solicitud P2 confirmada')
+    _exigir_campo_solicitud_p2('DocEntry', str(source['solicitud_p2_docentry']), str(solicitud.get('DocEntry')))
+    _verificar_anulacion_solicitud_p2(solicitud, source)
+    lineas = solicitud.get('StockTransferLines') or []
+    _exigir_campo_solicitud_p2('StockTransferLines (numero de lineas)', 1, len(lineas))
+    for campo, esperado in (
+        ('Reference2', str(source['citacion_p2'])),
+        ('FromWarehouse', source['origen']), ('ToWarehouse', source['destino']),
+    ):
+        recibido = str(solicitud.get(campo)) if campo == 'Reference2' else solicitud.get(campo)
+        _exigir_campo_solicitud_p2(campo, esperado, recibido)
+    for campo, esperado in (
+        ('ItemCode', source['item_code']),
+        ('FromWarehouseCode', source['origen']), ('WarehouseCode', source['destino']),
+    ):
+        _exigir_campo_solicitud_p2(f'StockTransferLines[0].{campo}', esperado, lineas[0].get(campo))
+    # Solo esta solicitud P2, tras comprobar su identidad y todo el trayecto.
+    referencias = [REFERENCIA_TERRAVIEW]
+    docnum = solicitud.get('DocNum')
+    if isinstance(docnum, int) and not isinstance(docnum, bool) and docnum > 0:
+        referencias.append(str(docnum))
+    if solicitud.get('Reference1') not in referencias:
+        raise ValueError(f'La solicitud SAP P2 difiere en Reference1: esperado uno de {referencias!r}; '
+                         f"recibido {solicitud.get('Reference1')!r}. No se autorizo la salida.")
+
+
+def _verificar_vigencia_transferencia_p3(documento, docentry, company_db):
+    presente = 'Cancelled' in documento
+    cancelled = documento.get('Cancelled')
+    if presente and cancelled not in ('tNO', 'tYES'):
+        raise ValueError(f'StockTransfer Cancelled no verificable: recibido {cancelled!r}.')
+    schema = _schema_sap()
+    if schema != company_db:
+        raise ValueError('La sociedad HANA no coincide con la intencion de transferencia P3.')
+    try:
+        rows = _rows(f'''
+            SELECT "DocEntry" AS "docentry", "CANCELED" AS "canceled"
+            FROM "{schema}"."OWTR" WHERE "DocEntry" = ?
+        ''', [docentry], empresa_id=2)
+    except Exception as exc:
+        raise ValueError(f'No se pudo verificar OWTR.CANCELED en {schema}, DocEntry {docentry} '
+                         f'({type(exc).__name__}); pendiente de conciliacion.') from exc
+    if len(rows or []) != 1 or str(rows[0].get('docentry')) != str(docentry):
+        raise ValueError(f'OWTR.CANCELED no verificable para DocEntry {docentry}: falta un registro unico de la misma sociedad.')
+    estado = rows[0].get('canceled')
+    if estado not in ('N', 'Y', 'C'):
+        raise ValueError(f'OWTR.CANCELED no verificable para DocEntry {docentry}: {estado!r}.')
+    anulada = estado != 'N'
+    if presente and (cancelled == 'tYES') != anulada:
+        raise ValueError(f'Estado de anulacion discrepante para StockTransfer {docentry}: '
+                         f'Service Layer Cancelled={cancelled!r}; HANA OWTR.CANCELED={estado!r}.')
+    if anulada:
+        raise ValueError(f'StockTransfer {docentry} esta anulada (OWTR.CANCELED={estado!r}); no se autorizo la salida.')
+
+
+def _verificar_transferencia(client, docentry, payload, *, company_db, intencion_original_guardada=False):
+    """Verificacion unica de POST y conciliacion, exclusiva del cierre NJ P3."""
+    documento = client.get_json(f'StockTransfers({docentry})', 'Verificar transferencia final P3')
+    if str(documento.get('DocEntry')) != str(docentry):
+        raise ValueError(f'La transferencia SAP difiere en DocEntry: esperado {docentry}; recibido {documento.get("DocEntry")!r}.')
+    _verificar_vigencia_transferencia_p3(documento, docentry, company_db)
+    for clave in ('Reference2', 'FromWarehouse', 'ToWarehouse', 'Comments'):
+        if str(documento.get(clave)) != str(payload[clave]):
+            raise ValueError(f'La transferencia SAP difiere en {clave}; esperado {payload[clave]!r}, recibido {documento.get(clave)!r}.')
+    lineas = documento.get('StockTransferLines') or []
+    esperadas = payload['StockTransferLines']
+    if len(lineas) != 1 or len(esperadas) != 1:
+        raise ValueError('La transferencia SAP no tiene una linea unica auditable.')
+    real, esperada = lineas[0], esperadas[0]
+    for clave in ('ItemCode', 'FromWarehouseCode', 'WarehouseCode'):
+        if real.get(clave) != esperada[clave]:
+            raise ValueError(f'La transferencia SAP difiere en StockTransferLines[0].{clave}.')
+    if _decimal(real.get('Quantity')) != _decimal(esperada['Quantity']):
+        raise ValueError('La transferencia SAP difiere en StockTransferLines[0].Quantity.')
+    if _lotes_comparables(real.get('BatchNumbers') or []) != _lotes_comparables(esperada['BatchNumbers']):
+        raise ValueError('Los lotes de la transferencia SAP no coinciden con la intencion original.')
+    referencias = [REFERENCIA_TERRAVIEW]
+    docnum = documento.get('DocNum')
+    if isinstance(docnum, int) and not isinstance(docnum, bool) and docnum > 0:
+        if documento.get('Reference1') == str(docnum) and not intencion_original_guardada:
+            raise ConciliacionTransferenciaP3Pendiente('Falta la intencion original guardada para aceptar Reference1=DocNum; no se confirmara el traslado.')
+        if intencion_original_guardada:
+            referencias.append(str(docnum))
+    if documento.get('Reference1') not in referencias:
+        raise ValueError(f'La transferencia SAP difiere en Reference1: esperado {referencias!r}; recibido {documento.get("Reference1")!r}.')
+    unico = buscar_transferencia_sap_new_jersey_p3(company_db, payload['Reference2'])
+    if not unico or str(unico.get('docentry')) != str(docentry):
+        raise ValueError('No se pudo verificar un unico StockTransfer vigente para Reference2 que corresponda al DocEntry esperado.')
+    return {'DocEntry': int(docentry), 'DocNum': docnum}
+
+
+def _docentry_transferencia_guardado(audit):
+    valores = [(audit.get(k) or {}).get('DocEntry') for k in ('post_response', 'response')]
+    valores = [v for v in valores if v is not None]
+    if any(isinstance(v, bool) or not re.fullmatch(r'[1-9]\d*', str(v)) for v in valores):
+        raise ValueError('El DocEntry guardado de la transferencia no es verificable; concilie la intencion original.')
+    if len({int(v) for v in valores}) > 1:
+        raise ValueError('Los DocEntry guardados en post_response y response discrepan.')
+    return int(valores[0]) if valores else None
+
+
+def _intencion_transferencia_guardada(citacion):
+    logs = list(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA).order_by('-OPL_FFECHAREGISTRO', '-id'))
+    ancladas = [(log, _json_dict(log.OPL_COBSERVACION)) for log in logs]
+    conocidas = [(log, data) for log, data in ancladas if _docentry_transferencia_guardado(data)]
+    if len({_docentry_transferencia_guardado(data) for _, data in conocidas}) > 1:
+        raise ValueError('Hay mas de un DocEntry guardado para esta P3; concilie sin crear otra transferencia.')
+    return conocidas[0] if conocidas else ancladas[0] if ancladas else (None, {})
+
+
+@citation_destination
+def conciliar_stock_transfer_new_jersey_p3(citacion, usuario, *, validar_cierre=None):
+    """Solo relee SAP y registra evidencia local; nunca hace POST ni autoriza."""
+    return send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario, validar_cierre=validar_cierre, solo_conciliar=True)
+
+
+def _guardar_transferencia_verificada(citacion, usuario, source, payload, response, *, log=None, audit=None):
     with transaction.atomic():
-        _actualizar_intento(log, audit, 'CREADO', response=response,
-                           status_code=resultado.get('status_code'))
+        CITACION.objects.select_for_update().get(pk=citacion.pk, EP_NID_id=2)
+        audit = audit or {}
+        audit.update({
+            'accion': LOG_TRANSFERENCIA, 'endpoint': ENDPOINT_TRANSFERENCIA,
+            'company_db': source['company_db'], 'payload': payload,
+            **{k: source.get(k) for k in ('operacion_new_jersey', 'citacion_p1', 'citacion_p2',
+                'ingreso_p1_docentry', 'solicitud_p2_docentry', 'item_code', 'batch_number',
+                'peso_real_kg', 'quantity_mt', 'origen', 'destino', 'destino_fuente',
+                'suma_lotes_p1_mt', 'diferencia_mt', 'remanente_ingreso_mt', 'exceso_sobre_ingreso_mt', 'regla_asignacion_lotes')},
+            'citacion_p3': citacion.pk, 'usuario': usuario.username, 'usuario_id': usuario.pk,
+            'verificada_en_sap': True, 'fecha_verificacion': timezone.now().isoformat(),
+        })
+        if log is None:
+            log = OPERACION_PLANTA_LOG.objects.create(
+                US_NID=usuario, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
+                CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA,
+                OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_PENDIENTE)
+        _actualizar_intento(log, audit, 'CREADO', response=response)
         campo = _campo(citacion, usuario, CAMPO_TRANSFERENCIA, 'StockTransfer final New Jersey P3')
-        DATO_OPERACION.objects.update_or_create(
-            CI_NID=citacion, CAMP_NID=campo,
-            defaults={
-                'US_NID': usuario, 'EP_NID': citacion.EP_NID, 'SC_NID': citacion.SC_NID,
-                'ET_NID': _etapa(citacion),
-                'DO_CVALOR': json.dumps(audit, ensure_ascii=False, default=str),
-                'DO_FFECHAREGISTRO': timezone.now(),
-            },
-        )
-        operacion = OPERACION_NEW_JERSEY.objects.select_for_update().get(
-            pk=source['operacion_new_jersey'], EP_NID_id=nj_p3.EMPRESA_NJ,
-        )
+        DATO_OPERACION.objects.update_or_create(CI_NID=citacion, CAMP_NID=campo, defaults={
+            'US_NID': usuario, 'EP_NID': citacion.EP_NID, 'SC_NID': citacion.SC_NID,
+            'ET_NID': _etapa(citacion), 'DO_CVALOR': json.dumps(audit, ensure_ascii=False, default=str),
+            'DO_FFECHAREGISTRO': timezone.now()})
+        operacion = OPERACION_NEW_JERSEY.objects.select_for_update().get(pk=source['operacion_new_jersey'], EP_NID_id=2)
         if operacion.ONJ_CESTADO != OPERACION_NEW_JERSEY.Estado.COMPLETADA:
             operacion.ONJ_CESTADO = OPERACION_NEW_JERSEY.Estado.LISTA_TRANSFERENCIA_SAP
             operacion.save(update_fields=['ONJ_CESTADO', 'ONJ_FFECHAMODIFICACION'])
-    return {
-        'success': True, 'message': 'Transferencia SAP final New Jersey creada.',
-        'transferencia_sap_creada': True, 'docentry': response['DocEntry'],
-        'docnum': response.get('DocNum'), 'origen': source['origen'],
-        'destino': source['destino'], 'item_code': source['item_code'],
-        'batch_number': source['batch_number'], 'peso_real_kg': source['peso_real_kg'],
-        'quantity_mt': source['quantity_mt'],
-    }
+
+
+def _logout_seguro(client):
+    if client:
+        try:
+            client.logout()
+        except Exception:
+            pass
+
+
+@citation_destination
+def send_stock_transfer_new_jersey_p3_to_sap(citacion, usuario, *, validar_cierre=None, solo_conciliar=False):
+    """Una intencion durable antes del POST; cualquier duda posterior solo se concilia."""
+    if not es_new_jersey_p3_sap(citacion):
+        return {'success': False, 'message': 'Flujo SAP New Jersey P3 no aplicable.'}
+    client = post_client = log = None
+    audit = {}; payload = None
+    post_iniciado = post_respondido = intento_creado = False
+    recuperando_existente = False
+    try:
+        with transaction.atomic():
+            citacion = CITACION.objects.select_for_update().select_related('SC_NID', 'EP_NID', 'PL_NID').get(
+                pk=citacion.pk, EP_NID_id=2, CI_BHABILITADO=True, CI_BARCHIVADO=False)
+            if validar_cierre:
+                validar_cierre(citacion)
+            preview = build_stock_transfer_new_jersey_p3(citacion, para_conciliacion=True)
+            if not preview['ready_for_post']:
+                return {'success': False, 'message': '; '.join(preview['errors']), 'preview': preview}
+            source, payload = preview['source_data'], preview['payload']
+            firma = firma_cierre_new_jersey_p3(preview)
+            config_read = load_config(2, for_write=False)
+            if config_read.company_db != source['company_db']:
+                raise ValueError('La sociedad SAP de lectura cambio; solicite conciliacion.')
+            estado = estado_transferencia_new_jersey_p3(citacion)
+            log, anterior = _intencion_transferencia_guardada(citacion)
+            docentry_guardado = _docentry_transferencia_guardado(anterior)
+            recuperar = estado['bloqueada'] or bool(docentry_guardado) or solo_conciliar
+            if recuperar and anterior.get('payload'):
+                vieja = anterior['payload']; nueva = payload
+                if any(vieja.get(k) != nueva.get(k) for k in ('FromWarehouse', 'ToWarehouse', 'Reference1', 'Reference2', 'Comments', 'StockTransferLines')):
+                    raise ValueError('La intencion SAP previa no coincide con el cierre actual; concilie antes de continuar.')
+                payload = anterior['payload']
+            if recuperar:
+                for clave in ('ingreso_p1_docentry', 'solicitud_p2_docentry'):
+                    if anterior.get(clave) is not None and str(anterior[clave]) != str(source[clave]):
+                        raise ValueError('El ingreso P1 o la solicitud P2 cambio respecto de la intencion SAP previa; solicite conciliacion.')
+            client = SapServiceLayerClient(config_read)
+            client.login()
+            _verificar_documentos_origen(client, source)
+            existente = {'docentry': docentry_guardado} if docentry_guardado else buscar_transferencia_sap_new_jersey_p3(source['company_db'], citacion.pk)
+            if existente:
+                recuperando_existente = True
+                original_guardada = bool(anterior.get('payload'))
+                if not original_guardada:
+                    anterior['intencion_reconstruida_desde_fuentes'] = True
+                response = _verificar_transferencia(client, existente['docentry'], payload, company_db=source['company_db'], intencion_original_guardada=original_guardada)
+                _guardar_transferencia_verificada(citacion, usuario, source, payload, response, log=log, audit=anterior)
+                return {'success': True, 'reused': True, 'docentry': response['DocEntry'],
+                        'docnum': response.get('DocNum'), 'cierre': firma,
+                        'message': 'Transferencia existente verificada y guardada; no se volvio a contabilizar.'}
+            if recuperar:
+                return {'success': False, 'pending_reconciliation': True, 'failure_stage': 'SAP_INCIERTO', 'message': 'Pendiente de conciliacion: no se encontro una transferencia verificable; no se reenviara.', 'status': estado}
+            config = load_config(2, for_write=True)
+            if config.company_db != source['company_db']:
+                raise ValueError('CompanyDB de lectura y escritura no coinciden.')
+            _validar_stock_detalle_p3(source)
+            validar_cierre_new_jersey_p3(citacion, firma)
+            if validar_cierre:
+                validar_cierre(citacion)
+            audit = {'accion': LOG_TRANSFERENCIA, 'estado': 'ENVIANDO', 'endpoint': ENDPOINT_TRANSFERENCIA,
+                     'company_db': config.company_db, 'payload': payload, 'fecha_intento': timezone.now().isoformat(),
+                     'citacion_p3': citacion.pk, 'solicitud_p2_docentry': source['solicitud_p2_docentry'],
+                     'ingreso_p1_docentry': source['ingreso_p1_docentry']}
+            log = OPERACION_PLANTA_LOG.objects.create(US_NID=usuario, EP_NID=citacion.EP_NID,
+                PL_NID=citacion.PL_NID, CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA,
+                OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION', OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_PENDIENTE,
+                OPL_COBSERVACION=json.dumps(audit, ensure_ascii=False))
+        intento_creado = True
+        # La intencion anterior ya esta confirmada localmente antes de contactar el POST SAP.
+        post_client = SapServiceLayerClient(config)
+        post_client.login(); post_iniciado = True
+        resultado = post_client.post_stock_transfer(payload); post_respondido = True
+        post_response = resultado.get('data') or {}
+        audit['post_response'] = {k: post_response[k] for k in ('DocEntry', 'DocNum') if k in post_response}
+        with transaction.atomic():
+            _actualizar_intento(log, audit, 'ENVIANDO')
+        if not post_response.get('DocEntry'):
+            raise ValueError('SAP respondio sin DocEntry verificable.')
+        response = _verificar_transferencia(client, post_response['DocEntry'], payload, company_db=source['company_db'], intencion_original_guardada=True)
+        _guardar_transferencia_verificada(citacion, usuario, source, payload, response, log=log, audit=audit)
+        return {'success': True, 'reused': False, 'docentry': response['DocEntry'],
+                'docnum': response.get('DocNum'), 'cierre': firma,
+                'message': 'Transferencia SAP final verificada y guardada.'}
+    except (PermissionError,):
+        raise
+    except Exception as exc:
+        status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
+        sap_rejected = bool(post_iniciado and not post_respondido and isinstance(exc, HTTPError)
+                            and status_code in {400, 401, 403, 404, 422})
+        rechazado = not post_iniciado or sap_rejected
+        sap_error = None
+        mensaje = str(exc)
+        if sap_rejected:
+            response_error = exc.response
+            try:
+                body = response_error.json()
+                error = body.get('error') or body
+                message = error.get('message') if isinstance(error, dict) else None
+                mensaje = (message.get('value') if isinstance(message, dict) else message) or response_error.text or mensaje
+                sap_error = {'status_code': status_code, 'code': error.get('code') if isinstance(error, dict) else None, 'message': mensaje}
+            except (ValueError, AttributeError, TypeError):
+                mensaje = getattr(response_error, 'text', '') or mensaje
+                sap_error = {'status_code': status_code, 'message': mensaje}
+            audit['sap_error'] = sap_error
+        if intento_creado and log:
+            try:
+                _actualizar_intento(log, audit, 'RECHAZADO' if rechazado else 'INCIERTO',
+                                    error=mensaje, status_code=status_code)
+            except Exception:
+                pass  # ENVIANDO bloquea un reenvio; se concilia por su referencia.
+        etapa = ('SAP_RECHAZO' if sap_rejected else 'SAP_INCIERTO' if post_iniciado else
+                 'DETALLE_LOTES' if isinstance(exc, DetalleLotesP3NoDisponible) else 'VALIDACION_PREVIA')
+        pendiente = (post_iniciado and not sap_rejected) or bool(estado_transferencia_new_jersey_p3(citacion).get('bloqueada')) or solo_conciliar or recuperando_existente or isinstance(exc, ConciliacionTransferenciaP3Pendiente)
+        return {'success': False, 'pending_reconciliation': pendiente, 'message': mensaje + (' Resultado SAP incierto; se conciliara antes de cualquier reenvio.' if post_iniciado and not rechazado else ''),
+                'failure_stage': etapa, 'sap_rejected': sap_rejected, 'sap_error': sap_error,
+                'payload_propuesto': payload, 'status': estado_transferencia_new_jersey_p3(citacion)}
+    finally:
+        _logout_seguro(client); _logout_seguro(post_client)
 
 
 def contexto_transferencia_new_jersey_p3(citacion):

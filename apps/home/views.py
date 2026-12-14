@@ -233,6 +233,8 @@ from .sap_transferencia_new_jersey_p3 import (
     estado_transferencia_new_jersey_p3,
     obtener_peso_real_new_jersey_p3_para_sap,
     send_stock_transfer_new_jersey_p3_to_sap,
+    conciliar_stock_transfer_new_jersey_p3,
+    firma_cierre_new_jersey_p3, validar_cierre_new_jersey_p3,
 )
 from .sap_despacho import consultar_acuerdos_despacho
 from .sap_di_api import consultar_direcciones_despacho_sap, consultar_stock_fisico_despacho_sap, consultar_saldo_linea_pedido_sap
@@ -38243,8 +38245,122 @@ def ajax_operacion_planta_crear_transferencia_sap_new_jersey_p3(request, pk):
             'success': False,
             'message': 'El TK destino final se hereda de P2 y no puede enviarse desde P3.',
         }, status=409)
-    resultado = send_stock_transfer_new_jersey_p3_to_sap(citacion, request.user)
-    return JsonResponse(resultado, status=200 if resultado.get('success') else 409)
+    return JsonResponse({'success': False,
+        'message': 'La transferencia final se crea o concilia unicamente al confirmar Autorizar salida.'}, status=409)
+
+
+@transaction.non_atomic_requests(using='default')
+@require_POST
+def ajax_operacion_planta_conciliar_transferencia_sap_new_jersey_p3(request, pk):
+    if not usuario_es_operacion_planta(request.user):
+        return JsonResponse({'success': False, 'message': 'Sin permisos de Operacion Planta.', 'salida_autorizada': False}, status=403)
+    citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
+    if error_response:
+        return error_response
+    try:
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            _validar_permiso_cierre_new_jersey_p3(request, citacion)
+            if any(k not in {'_empresa_id', 'empresa_id', 'csrfmiddlewaretoken'} for k in request.POST):
+                raise ValueError('La conciliacion usa exclusivamente la intencion guardada; no admite DocEntry, lotes ni destino enviados por el navegador.')
+        resultado = conciliar_stock_transfer_new_jersey_p3(citacion, request.user,
+            validar_cierre=lambda actual: _validar_permiso_cierre_new_jersey_p3(request, actual))
+        return JsonResponse({**resultado, 'salida_autorizada': False,
+            **({'message': 'Transferencia conciliada. La salida permanece pendiente de autorizacion.'} if resultado.get('success') else {})},
+            status=200 if resultado.get('success') else 409)
+    except PermissionError as exc:
+        return JsonResponse({'success': False, 'message': str(exc), 'salida_autorizada': False}, status=403)
+    except ValueError as exc:
+        return JsonResponse({'success': False, 'message': str(exc), 'salida_autorizada': False}, status=409)
+
+
+def _validar_permiso_cierre_new_jersey_p3(request, citacion):
+    if (not es_recepcion_new_jersey_p3(citacion) or not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO
+        or not usuario_es_operacion_planta(request.user)
+        or not _usuario_tiene_acceso_empresa(request.user, citacion.EP_NID_id)
+        or not (request.user.is_superuser or usuario_es_asistente_recepcion(request.user))):
+        raise PermissionError('Solo Asistente Recepcion con acceso actual a Empresa 2 puede autorizar P3.')
+    _, pasos = obtener_pasos_operacion_citacion(citacion)
+    paso, responsables, _ = obtener_paso_activo_operacion(citacion, pasos)
+    if not usuario_puede_paso_operacion(request.user, responsables if paso == PASO_AUTORIZAR_SALIDA else ['ASISTENTE RECEPCION']):
+        raise PermissionError('No tiene permisos actuales para Autorizar salida New Jersey P3.')
+    autorizado = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+        OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists()
+    if not autorizado and paso != PASO_AUTORIZAR_SALIDA:
+        raise ValueError('Autorizar Salida no es la etapa activa.')
+
+
+def _autorizar_salida_new_jersey_p3(request, citacion):
+    envio = {}
+    try:
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            _validar_permiso_cierre_new_jersey_p3(request, citacion)
+            accion = str(request.POST.get('accion') or '').strip()
+            if accion == 'preparar_cierre':
+                preview = build_stock_transfer_new_jersey_p3(citacion, para_conciliacion=True)
+                return JsonResponse({'success': preview['ready_for_post'], 'read_only': True, 'preview': preview,
+                    'cierre_token': signing.dumps(firma_cierre_new_jersey_p3(preview), salt='NJ_P3_CIERRE') if preview['ready_for_post'] else None,
+                    'message': '; '.join(preview['errors']) if preview['errors'] else 'Revise origen, destino, cantidad y lotes antes de autorizar.'},
+                    status=200 if preview['ready_for_post'] else 409)
+            if accion or any(k in request.POST for k in ('tk_destino', 'destino', 'warehouse', 'cantidad', 'lotes')):
+                raise ValueError('El cierre usa solamente el peso guardado, el TK de P2 y los lotes confirmados de P1.')
+            log = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).first()
+            if log:
+                estado = estado_transferencia_new_jersey_p3(citacion)
+                if not estado.get('creada') or not estado.get('docentry'):
+                    raise ValueError('La autorizacion no tiene una transferencia SAP confirmada; solicite conciliacion.')
+                return JsonResponse({'success': True, 'salida_autorizada': True, 'sap_confirmado': True, 'reused': True, 'docentry': estado['docentry'],
+                    'message': 'Salida ya autorizada. Guardia Porteria mantiene su confirmacion fisica.',
+                    'autorizar_salida': _payload_autorizar_salida(citacion)})
+            try:
+                firma_confirmada = signing.loads(str(request.POST.get('cierre_token') or ''), salt='NJ_P3_CIERRE', max_age=600)
+            except signing.BadSignature:
+                raise ValueError('La confirmacion del cierre es invalida o expiro. Revise y confirme nuevamente.')
+            validar_cierre_new_jersey_p3(citacion, firma_confirmada)
+            conforme = str(request.POST.get('recepcion_conforme') or '').strip().upper()
+            observacion = str(request.POST.get('observacion_descarga') or '').strip()
+            if conforme not in {'SI', 'NO'} or (conforme == 'NO' and not observacion):
+                raise ValueError('Debe seleccionar Recepcion Conforme y agregar observacion cuando sea No.')
+        def revalidar(actual):
+            _validar_permiso_cierre_new_jersey_p3(request, actual)
+            validar_cierre_new_jersey_p3(actual, firma_confirmada)
+        envio = send_stock_transfer_new_jersey_p3_to_sap(citacion, request.user, validar_cierre=revalidar)
+        if not envio.get('success'):
+            return JsonResponse(envio, status=409)
+        # La evidencia SAP esta comprometida antes de esta transaccion local independiente.
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            _validar_permiso_cierre_new_jersey_p3(request, citacion)
+            validar_cierre_new_jersey_p3(citacion, envio['cierre'])
+            estado = estado_transferencia_new_jersey_p3(citacion)
+            if not estado.get('creada') or str(estado.get('docentry')) != str(envio.get('docentry')):
+                raise ValueError('Falta el DocEntry SAP verificado y guardado; no se autorizara la salida.')
+            log = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).first()
+            if not log:
+                metadata = _registrar_autorizar_salida(citacion, request.user, conforme, observacion)
+                metadata['transferencia_sap'] = {'docentry': envio['docentry'], 'verificada': True}
+                DATO_OPERACION.objects.filter(pk=metadata['dato_id'], CI_NID=citacion).update(DO_CVALOR=json.dumps(metadata, ensure_ascii=False))
+                OPERACION_PLANTA_LOG.objects.create(US_NID=request.user, EP_NID=citacion.EP_NID,
+                    PL_NID=citacion.PL_NID, CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                    OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
+                    OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+                    OPL_COBSERVACION=f"StockTransfer SAP verificado DocEntry {envio['docentry']}; recepcion conforme: {conforme}.")
+            else:
+                metadata = _payload_autorizar_salida(citacion)
+        return JsonResponse({'success': True, 'salida_autorizada': True, 'sap_confirmado': True, 'docentry': envio['docentry'], 'reused': envio.get('reused', False),
+            'message': 'Transferencia SAP verificada y salida autorizada. Guardia Porteria puede confirmar la salida fisica.',
+            'autorizar_salida': metadata, 'paso': PASO_AUTORIZAR_SALIDA})
+    except PermissionError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=403)
+    except ValueError as exc:
+        return JsonResponse({'success': False, 'message': str(exc), 'pending_reconciliation': bool(envio.get('docentry')), 'docentry': envio.get('docentry')}, status=409)
+    except Exception:
+        return JsonResponse({'success': False, 'pending_reconciliation': True, 'docentry': envio.get('docentry'),
+            'message': 'No fue posible guardar la autorizacion local. Reintente Autorizar salida; se conciliara SAP sin duplicar la transferencia.'}, status=500)
+
 
 @transaction.non_atomic_requests(using='default')
 def ajax_operacion_planta_autorizar_salida(request, pk):
@@ -38256,6 +38372,8 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
     if error_response:
         return error_response
+    if es_recepcion_new_jersey_p3(citacion):
+        return _autorizar_salida_new_jersey_p3(request, citacion)
     accion = str(request.POST.get('accion') or '').strip()
     if es_documentacion_despacho_terramar(citacion) and accion == 'guardar_conformidad':
         return ajax_operacion_planta_documentacion_despacho_terramar_completar(request, pk)
@@ -38401,20 +38519,6 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
         except ValueError as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=400)
         return JsonResponse({'success': True, 'message': 'Conformidad registrada. Autorizar Salida sigue pendiente.', 'revision_conformidad': metadata})
-    if es_recepcion_new_jersey_p3(citacion):
-        if not (request.user.is_superuser or usuario_es_asistente_recepcion(request.user)):
-            return JsonResponse({'success': False, 'message': 'Solo Asistente Recepcion autoriza la salida New Jersey P3.'}, status=403)
-        try:
-            obtener_peso_real_new_jersey_p3_para_sap(citacion)
-        except ValueError as exc:
-            return JsonResponse({'success': False, 'message': str(exc)}, status=409)
-        transferencia_p3 = estado_transferencia_new_jersey_p3(citacion)
-        if not transferencia_p3.get('creada'):
-            return JsonResponse({
-                'success': False,
-                'message': 'Debe crear la transferencia SAP final antes de autorizar la salida.',
-                'transferencia_sap': transferencia_p3,
-            }, status=409)
     log_existente = OPERACION_PLANTA_LOG.objects.filter(
         CI_NID=citacion,
         OPL_CPASO=PASO_AUTORIZAR_SALIDA,
@@ -38590,7 +38694,9 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     if ingreso_sbh.aplica(citacion):
         envio = ingreso_sbh.registrar(citacion, request.user, cierre=True)
         if not envio.get('success'):
-            return JsonResponse(envio, status=409)
+            estado_sap = ingreso_sbh.estado(citacion).get('estado')
+            return JsonResponse({**envio, 'sap_status': estado_sap,
+                'pending_reconciliation': estado_sap in {'ENVIANDO', 'INCIERTO'}}, status=409)
     estado_ingreso_sbh = ingreso_sbh.estado(citacion) if ingreso_sbh.aplica(citacion) else {}
     if es_flujo_recepcion_estanque_sbh(citacion) and not estado_ingreso_sbh.get('docentry'):
         draft_status = get_goods_receipt_draft_guide_status(citacion)
@@ -38656,6 +38762,8 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
             'Salida autorizada. La citación avanzó a Confirmar Salida.'
             if fechas_informativas else 'Salida autorizada. La citacion avanzo a Confirmar Salida.'
         ),
+        **({'salida_autorizada': True, 'sap_confirmado': estado_ingreso_sbh.get('estado') == 'CONFIRMADO' and bool(estado_ingreso_sbh.get('docentry')),
+            'docentry': estado_ingreso_sbh.get('docentry')} if ingreso_sbh.aplica(citacion) else {}),
         'advertencias_fechas': diferencias_fechas,
         'fechas_sap_informativas': fechas_informativas,
         'autorizar_salida': metadata,
