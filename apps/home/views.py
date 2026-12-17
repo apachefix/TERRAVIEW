@@ -19465,12 +19465,18 @@ def _fecha_ticket_desde_nombre(nombre_archivo):
 
 
 def es_pesaje_salida_mop_despacho_terramar(citacion, paso_actual, tipo_ticket):
+    """MOP compartido: despachos logisticos Terramar y Estanque SBH (empresa 2)."""
     return bool(
         citacion
-        and citacion.EP_NID_id == 1
         and str(citacion.CI_CTIPO or '').strip().upper() == CIT_DESPACHO
-        and str(getattr(getattr(citacion, 'SC_NID', None), 'SE_CCODIGO', '') or '').strip().upper()
-        != ds.SECUENCIA_CODIGO
+        and (
+            (
+                citacion.EP_NID_id == EMPRESA_TERRAMAR
+                and str(getattr(getattr(citacion, 'SC_NID', None), 'SE_CCODIGO', '') or '').strip().upper()
+                != ds.SECUENCIA_CODIGO
+            )
+            or aplica_inspeccion_inicio_carga(citacion)
+        )
         and str(paso_actual or '').strip() == 'Pesaje Salida'
         and str(tipo_ticket or '').strip().upper() == 'SAL'
     )
@@ -19597,11 +19603,11 @@ def _seleccionar_candidato_ticket_mop(candidatos, timestamp_ticket_salida=None):
     return validos[0], 'MOP_ENCONTRADO', validos
 
 
-def _buscar_ticket_mop_ejes_despacho_terramar(patente, timestamp_ticket_salida):
+def _buscar_ticket_mop_ejes_despacho_terramar(patente, timestamp_ticket_salida, *, empresa_id=EMPRESA_TERRAMAR):
     patente_normalizada = _normalizar_patente(patente)
     if not patente_normalizada:
         return None, 'MOP_NO_ENCONTRADO', []
-    permite_historico = _qa_pesaje_habilitado(EMPRESA_TERRAMAR)
+    permite_historico = _qa_pesaje_habilitado(empresa_id)
     ahora_local = timezone.localtime()
     if timezone.is_aware(ahora_local):
         ahora_local = timezone.make_naive(ahora_local, timezone.get_current_timezone())
@@ -20385,6 +20391,7 @@ def _resolver_ticket_mop_despacho_terramar(citacion, patente, ticket_salida_meta
     candidato, estado, _ = _buscar_ticket_mop_ejes_despacho_terramar(
         patente,
         timestamp_ticket_salida,
+        empresa_id=citacion.EP_NID_id,
     )
     if not candidato:
         mensaje = (
@@ -40229,7 +40236,7 @@ def ajax_operacion_planta_obtener_ticket_mop(request):
     if not es_pesaje_salida_mop_despacho_terramar(citacion, 'Pesaje Salida', tipo_ticket):
         return JsonResponse({
             'valid': False,
-            'msg': 'El Ticket MOP / Pesaje por Ejes solo aplica a Despacho de Terramar.',
+            'msg': 'El Ticket MOP / Pesaje por Ejes no aplica a este flujo de despacho.',
         }, status=403)
 
     dato_salida = _dato_ticket_pesaje(citacion, 'Pesaje Salida')

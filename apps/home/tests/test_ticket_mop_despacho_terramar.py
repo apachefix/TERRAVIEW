@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from apps.home import views
 
 
+@patch.dict(os.environ, {'SAP_TERRAMAR_ENVIRONMENT': 'QA', 'SAP_TERRAMAR_COMPANY_DB': 'TESTTERRACHILE'})
 class TicketMopDespachoTerramarHelpersTests(SimpleTestCase):
     def test_condicion_autoritativa_excluye_servicio_y_conserva_despachos_logisticos(self):
         def citacion(empresa=1, tipo='DESPACHO', secuencia='DESPACHO_TERRAMAR'):
@@ -39,13 +41,12 @@ class TicketMopDespachoTerramarHelpersTests(SimpleTestCase):
         self.assertFalse(aplica(citacion(empresa=2, tipo='RECEPCION'), 'Pesaje Entrada', 'ENT'))
         self.assertFalse(aplica(citacion(empresa=2), 'Pesaje Salida', 'SAL'))
 
-    def test_payload_mop_no_renderiza_panel_en_recepcion_ni_empresa_dos(self):
+    def test_payload_mop_no_renderiza_panel_en_recepcion_ni_otros_flujos_sbh(self):
         casos = (
             SimpleNamespace(EP_NID_id=1, CI_CTIPO='RECEPCION', SC_NID=SimpleNamespace(SE_CCODIGO='RECEPCION_TERRAMAR')),
             SimpleNamespace(EP_NID_id=1, CI_CTIPO='DESPACHO', SC_NID=SimpleNamespace(SE_CCODIGO='DESPACHO_SERVICIO')),
             SimpleNamespace(EP_NID_id=2, CI_CTIPO='RECEPCION', SC_NID=SimpleNamespace(SE_CCODIGO='RECEPCION_ESTANQUE_SBH')),
             SimpleNamespace(EP_NID_id=2, CI_CTIPO='DESPACHO', SC_NID=SimpleNamespace(SE_CCODIGO='DESPACHO_SERVICIO')),
-            SimpleNamespace(EP_NID_id=2, CI_CTIPO='DESPACHO', SC_NID=SimpleNamespace(SE_CCODIGO='EST_SBH_CLIENTE')),
         )
 
         for citacion in casos:
@@ -324,6 +325,7 @@ class TicketMopDespachoTerramarHelpersTests(SimpleTestCase):
     def test_tv3819_encuentra_y_persiste_mop_a_30_minutos_del_com_sal(self):
         citacion = SimpleNamespace(
             id=38646,
+            EP_NID_id=1,
             EP_NID=object(),
             SC_NID=object(),
             ETAPA_ACTUAL=object(),
@@ -378,7 +380,7 @@ class TicketMopDespachoTerramarHelpersTests(SimpleTestCase):
         self.assertIs(guardar.call_args.kwargs['CAMP_NID'], campo_mop)
 
     def test_mensaje_sin_candidato_refleja_qa(self):
-        citacion = SimpleNamespace(id=38646)
+        citacion = SimpleNamespace(id=38646, EP_NID_id=1)
         usuario = SimpleNamespace(id=12, username='operador')
         esperados = (
             (
@@ -565,10 +567,10 @@ class TicketMopDespachoTerramarEndpointTests(SimpleTestCase):
             citacion, 'DRHZ32', metadata_salida, self.usuario, request,
         )
 
-    def test_endpoint_mop_rechaza_recepcion_y_empresa_dos(self):
+    def test_endpoint_mop_rechaza_recepcion_y_otros_despachos_sbh(self):
         casos = (
             self._citacion(1, 'RECEPCION', 'RECEPCION_TERRAMAR'),
-            self._citacion(2, 'DESPACHO', 'EST_SBH_CLIENTE', citacion_id=2),
+            self._citacion(2, 'DESPACHO', 'TRASVASIJE_CLIENTE', citacion_id=2),
         )
         for citacion in casos:
             with self.subTest(empresa=citacion.EP_NID_id, tipo=citacion.CI_CTIPO):
