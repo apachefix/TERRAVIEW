@@ -196,7 +196,8 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
         camiones_antes = CAMION.objects.count()
         conductores_antes = CONDUCTOR.objects.count()
         parches = self.parches_comunes()
-        with parches[0], parches[1], parches[2], parches[3], parches[4]:
+        # Persistir el snapshot real para comprobar la copia de modalidad SBH.
+        with parches[0], parches[1], parches[3], parches[4]:
             response = views.CREAR_PLANIFICACION_CITACION(self.request(borradores))
 
         data = json.loads(response.content)
@@ -233,6 +234,14 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
             ['BRETTI', 'PASCAL', 'OCEAN TRUCK', ''],
         )
         self.assertEqual([detalle.CDD_CCONDICION_ENTREGA for detalle in detalles], ['Terramar', 'Terramar', 'Terramar', 'Cliente'])
+        self.assertEqual(
+            [detalle.CDD_CTRANSPORTE_A_CARGO for detalle in detalles],
+            ['TERRAMAR', 'TERRAMAR', 'TERRAMAR', 'CLIENTE'],
+        )
+        self.assertEqual(
+            [citacion.detalle_operacional.CDO_CINF_24HRS for citacion in citaciones],
+            ['Terramar', 'Terramar', 'Terramar', 'Cliente'],
+        )
         self.assertEqual(
             [detalle.CDD_FFECHA_LLEGADA_DESTINO.isoformat() for detalle in detalles],
             ['2026-09-11'] * 4,

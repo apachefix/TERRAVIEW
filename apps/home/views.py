@@ -11490,8 +11490,34 @@ def normalizar_salida_documento_despacho(valor):
     return sap_despacho_normalizar_salida_documento(valor)
 
 
+def _modalidad_transporte_planificada_despacho_sbh(citacion, detalle):
+    if (
+        citacion.EP_NID_id != ID_ACEITES_SBH
+        or str(citacion.CI_CTIPO or '').strip().upper() != CIT_DESPACHO
+    ):
+        return ''
+    modalidad = normalizar_modalidad(getattr(detalle, 'CDD_CTRANSPORTE_A_CARGO', ''))
+    if modalidad in {'TERRAMAR', 'CLIENTE'}:
+        return modalidad
+    if not getattr(citacion, 'pk', None):
+        return ''
+    # Etapa 0 SBH persiste la seleccion por camion en CDO_CINF_24HRS.
+    # Leer el valor persistido evita un snapshot de relacion anterior al guardado.
+    # CDD_CCONDICION_ENTREGA no es una fuente de modalidad de transporte.
+    planificada = CITACION_DETALLE_OPERACIONAL.objects.filter(
+        CI_NID_id=citacion.pk, EP_NID_id=ID_ACEITES_SBH,
+    ).values_list('CDO_CINF_24HRS', flat=True).first()
+    modalidad = normalizar_modalidad(planificada)
+    return modalidad if modalidad in {'TERRAMAR', 'CLIENTE'} else ''
+
+
 def guardar_detalle_despacho_citacion(citacion, data, usuario=None):
     detalle = sap_despacho_guardar_detalle_citacion(citacion, data, usuario)
+    if detalle:
+        modalidad = _modalidad_transporte_planificada_despacho_sbh(citacion, detalle)
+        if modalidad and modalidad != normalizar_modalidad(getattr(detalle, 'CDD_CTRANSPORTE_A_CARGO', '')):
+            detalle.CDD_CTRANSPORTE_A_CARGO = modalidad
+            detalle.save(update_fields=['CDD_CTRANSPORTE_A_CARGO', 'CDD_FFECHAACTUALIZACION'])
     if (
         detalle
         and citacion.EP_NID_id == ID_ACEITES_SBH
@@ -52168,9 +52194,7 @@ def _datos_planificacion_despacho_sbh(citacion):
     detalle = _detalle_despacho_citacion_patio(citacion)
     valores = obtener_valores_ingreso_camion(citacion)
     conductor_fk = citacion.CON_NID
-    transporte_a_cargo = str(getattr(detalle, 'CDD_CTRANSPORTE_A_CARGO', '') or '').strip().upper()
-    if transporte_a_cargo not in {'TERRAMAR', 'CLIENTE'}:
-        transporte_a_cargo = ''
+    transporte_a_cargo = _modalidad_transporte_planificada_despacho_sbh(citacion, detalle)
     return {
         'patente': _normalizar_patente_busqueda(_patente_planificada_despacho_patio(citacion, valores)),
         'conductor': str(getattr(detalle, 'CDD_CCONDUCTOR', '') or valores.get('conductor') or '').strip(),
