@@ -39721,10 +39721,7 @@ def _dato_que_ya_usa_ticket(citacion, candidato):
     if candidato.folio:
         coincidencia |= Q(DO_CVALOR__icontains=str(candidato.folio))
     posibles = DATO_OPERACION.objects.filter(
-        CAMP_NID__CA_CCODIGO__in=(
-            _codigo_campo_ticket_pesaje('ENT'),
-            _codigo_campo_ticket_pesaje('SAL'),
-        ),
+        CAMP_NID__CA_CCODIGO__in=(_codigo_campo_ticket_pesaje(candidato.tipo),),
     ).filter(coincidencia).exclude(CI_NID_id=citacion.id).select_related('CI_NID').order_by('CI_NID_id', 'id')
     dato_mismo_ciclo = None
     for dato in posibles:
