@@ -3940,9 +3940,10 @@
                                             {% include 'home/CITACION/resumen_carga_operacional.html' with resumen=paso.resumen_carga_operacional %}
                                         {% endif %}
                                         {% if paso.ciclo_carga_despacho.por_estanque %}
-                                        <div class="op-unified-dispatch">
+                                        {% if not paso.es_inspeccion_estanque_sbh %}<div class="op-unified-dispatch">{% endif %}
                                             {% include 'home/CITACION/carga_por_estanque.html' with ciclo=paso.ciclo_carga_despacho %}
                                         {% endif %}
+                                        {% if not paso.es_inspeccion_estanque_sbh %}
                                         <div class="op-dispatch-cycle-grid" data-process-count="{{ paso.ciclo_carga_despacho.procesos|length }}">
                                             {% for proceso in paso.ciclo_carga_despacho.procesos %}
                                             <div class="op-dispatch-process-card {% if proceso.iniciado %}is-started{% endif %} {% if proceso.finalizado %}is-finalized{% endif %}"
@@ -4034,6 +4035,7 @@
                                         </div>
 
                                         {% if paso.ciclo_carga_despacho.por_estanque %}</div>{% endif %}
+                                        {% endif %}
                                         {% if paso.activo and paso.puede_editar %}
                                             <div class="op-dispatch-complete-actions">
                                                 <button type="button"
