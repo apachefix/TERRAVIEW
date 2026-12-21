@@ -197,9 +197,9 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
         self.assertNotIn('BatchNumbers', preview['payload']['DocumentLines'][0])
         self.client.post_draft.assert_not_called()
 
-    def test_excepcion_sui_exige_patio_y_sin_apertura_explicitos(self):
+    def test_excepcion_sui_exige_sin_apertura_explicita(self):
         self.camion.CPA_CSUI = self.detalle.CDO_CSUI = ""
-        for patio, apertura in ((True, True), (True, None), (False, False), (None, False)):
+        for patio, apertura in ((True, True), (True, None), (False, True), (False, None)):
             with self.subTest(patio=patio, apertura=apertura):
                 self.client.reset_mock()
                 self.citacion.CI_BMUESTREO_PATIO = patio
@@ -208,6 +208,16 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
                     preview = self.preview()
                 self.assertIn('No se puede aprobar: falta SUI del ingreso de camion en patio.', preview['errors'])
                 self.client.get_json.assert_not_called()
+
+    def test_sin_apertura_sui_opcional_con_calidad_en_planta(self):
+        self.detalle.CDO_BREQUIERE_APERTURA_LOTE = False
+        self.camion.CPA_CSUI = self.detalle.CDO_CSUI = ""
+        for patio in (False, None):
+            with self.subTest(patio=patio), self._mocks():
+                self.citacion.CI_BMUESTREO_PATIO = patio
+                preview = self.preview()
+                self.assertEqual(preview['errors'], [])
+                self.assertNotIn('U_SUI', preview['payload']['DocumentLines'][0])
 
     def test_patio_sin_apertura_sigue_exigiendo_vencimiento(self):
         self.citacion.CI_BMUESTREO_PATIO = True

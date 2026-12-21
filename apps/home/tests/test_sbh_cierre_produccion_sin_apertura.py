@@ -1,4 +1,4 @@
-"""Caso #39822: mismo generador, con Calidad en Planta y SUI sin excepciones."""
+"""Cierre Estanque sin apertura con Calidad en Planta y SUI opcional."""
 from unittest.mock import patch
 
 from django.test import TransactionTestCase
@@ -56,17 +56,18 @@ class CierreProduccionSinAperturaTests(TransactionTestCase):
         self.client_sap.post_json.assert_called_once()
         self.assertEqual(self.original['DocumentLines'][0]['Quantity'], 25)
 
-    def test_sui_faltante_en_produccion_sigue_bloqueando_antes_de_sap(self):
+    def test_40148_sui_vacio_en_produccion_permite_autorizar(self):
         self.truck.CPA_CSUI = ''
         self.truck.save(update_fields=['CPA_CSUI'])
         self.detalle.CDO_CSUI = ''
         self.detalle.save(update_fields=['CDO_CSUI'])
         respuesta = self.cerrar()
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertIn('falta SUI', respuesta.json()['message'])
-        self._sin_confirmacion()
-        self.client_sap.patch_json.assert_not_called()
-        self.client_sap.post_json.assert_not_called()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self._confirmado()
+        linea = self.client_sap.patch_json.call_args.args[1]['DocumentLines'][0]
+        self.assertNotIn('U_SUI', linea)
+        self.assertNotIn('U_SUI', linea['BatchNumbers'][0])
+        self.client_sap.post_json.assert_called_once()
 
     def test_no_genera_lotes_si_sap_no_los_exige_al_ingresar(self):
         for gestion, metodo in (('tNO', 'bomm_OnEveryTransaction'), ('tYES', 'bomm_OnReleaseOnly')):
