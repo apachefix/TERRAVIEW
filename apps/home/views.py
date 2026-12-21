@@ -240,7 +240,7 @@ from .sap_transferencia_new_jersey_p3 import (
     firma_cierre_new_jersey_p3, validar_cierre_new_jersey_p3,
 )
 from .sap_despacho import consultar_acuerdos_despacho
-from .sap_di_api import consultar_direcciones_despacho_sap, consultar_stock_fisico_despacho_sap, consultar_saldo_linea_pedido_sap
+from .sap_di_api import consultar_direcciones_despacho_sap, consultar_saldo_linea_pedido_sap
 from .planificacion_despacho_sbh import validar_lote_borradores_sbh
 from .despacho_sbh_transporte import (
     obtener_alternativas_transporte_sbh,
@@ -2540,7 +2540,10 @@ def CREAR_PLANIFICACION_CITACION(request):
                 ) == identidad), None)
 
             try:
-                validar_lote_borradores_sbh(citaciones_data, resolver_acuerdo=resolver_acuerdo_sap)
+                validar_lote_borradores_sbh(
+                    citaciones_data, resolver_acuerdo=resolver_acuerdo_sap,
+                    validar_stock=despacho_carga.validar_stock_planificacion,
+                )
                 validar_transportes_borradores_despacho_sbh(citaciones_data, Empresa)
             except ValueError as exc:
                 return JsonResponse({'success': False, 'message': str(exc)}, status=400)
@@ -25792,18 +25795,18 @@ def API_SAP_DESPACHO_STOCK(request):
         }, status=400)
 
     try:
-        return JsonResponse(consultar_stock_fisico_despacho_sap(item_code, Empresa))
+        return JsonResponse(despacho_carga.resumen_stock_planificacion(item_code))
     except SapDiApiError as exc:
         logger.warning('Stock físico SAP no disponible para ItemCode %s: %s', item_code, exc)
     except Exception:
         logger.exception('Error inesperado consultando stock físico SAP para ItemCode %s', item_code)
 
-    # La consulta es informativa: una caída SAP no debe impedir seleccionar el acuerdo.
+    # El formulario puede mostrar el acuerdo, pero debe confirmar disponibilidad antes de crear.
     return JsonResponse({
         'ok': False,
         'available': False,
         'item_code': item_code,
-        'message': 'Stock físico SAP no disponible temporalmente.',
+        'message': 'Stock SAP no disponible temporalmente. Intente nuevamente.',
     })
 
 def _usuario_puede_consultar_sap_despacho_acd(user):

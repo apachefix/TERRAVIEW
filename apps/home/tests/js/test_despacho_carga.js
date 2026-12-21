@@ -84,6 +84,23 @@ test('no autoselecciona lotes sin fecha', async () => {
     assert.deepEqual(h.submitted().acuerdos[0].estanques[0].lotes,[]);
 });
 
+test('FEFO omite bloqueados y el modal impide seleccionarlos', async () => {
+    const h = harness([
+        {...row('900113', 0, '2099-01-01'), stock_sap: 70, estado_lote:'BLOQUEADO', saldo_bloqueado:70},
+        {...row('NO-ACCESIBLE', 0, '2099-01-02'), stock_sap: 10, estado_lote:'NO_ACCESIBLE', saldo_bloqueado:10},
+        {...row('LIBRE', 60, '2099-02-01'), estado_lote:'LIBERADO'},
+    ]);
+    await h.api.mount(h.response,true);
+    const html = h.node('#sbh_carga').markup;
+    assert.match(html, /BLOQUEADO SAP/);
+    assert.match(html, /NO ACCESIBLE/);
+    assert.match(html, /data-lote="900113"[^>]*disabled/);
+    h.click('[data-fefo]'); await h.api.save();
+    assert.deepEqual(h.submitted().acuerdos[0].estanques[0].lotes, [{batch_number:'LIBRE', cantidad:'60'}]);
+    h.change('[data-bcantidad]', '80');
+    assert.match(h.node('#sbh_carga').markup, /Stock bloqueado en SAP/);
+});
+
 test('no permite eliminar último estanque y conserva jerarquía', async () => {
     const h = harness([row('A',100,null)]);
     await h.api.mount(h.response,true); h.click('[data-remove]'); await h.api.save();

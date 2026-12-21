@@ -5,9 +5,15 @@ Stock: OBTQ.Quantity por ItemCode + SysNumber + WhsCode. No se usa InDate
 como vencimiento. El maestro OBTN se enlaza por ItemCode + SysNumber.
 """
 import re
+from decimal import Decimal
 
 from apps.integrations.sap_b1.sap_config import get_sap_company_db
-from .sap_di_api import _rows
+from .sap_di_api import _rows, SapDiApiError
+
+
+MENSAJE_STOCK_BLOQUEADO = 'Stock bloqueado en SAP. Solicita la liberación del lote para continuar con este acuerdo'
+MENSAJE_STOCK_CONSULTA = 'No fue posible consultar la disponibilidad de lotes en SAP. Intente nuevamente.'
+MENSAJE_STOCK_INSUFICIENTE = 'Stock liberado disponible insuficiente en SAP para la cantidad solicitada.'
 
 
 def _schema():
@@ -53,16 +59,31 @@ def consultar_serie_documento(series, indicator):
 
 
 def consultar_stock_producto(item_code):
-    schema = _schema()
-    return _rows(f'''
+    try:
+        schema = _schema()
+        filas = _rows(f'''
         SELECT Q."WhsCode" AS "warehouse_code", B."ItemCode" AS "item_code",
                B."DistNumber" AS "batch_number", Q."Quantity" AS "stock",
+               B."Status" AS "estado_sap", COALESCE(Q."CommitQty", 0) AS "comprometido_sap",
+               W."WhsName" AS "whs_name", I."InvntryUom" AS "unit",
                TO_CHAR(B."ExpDate", 'yyyy-mm-dd') AS "fecha_vencimiento"
         FROM "{schema}"."OBTQ" Q
         JOIN "{schema}"."OBTN" B
           ON B."ItemCode" = Q."ItemCode" AND B."SysNumber" = Q."SysNumber"
         JOIN "{schema}"."OWHS" W ON W."WhsCode" = Q."WhsCode"
+        JOIN "{schema}"."OITM" I ON I."ItemCode" = Q."ItemCode"
         WHERE Q."ItemCode" = ? AND Q."Quantity" > 0
           AND W."Inactive" = 'N'
         ORDER BY B."ExpDate" ASC NULLS LAST, B."DistNumber", Q."WhsCode"
-    ''', [item_code], empresa_id=2)
+        ''', [item_code], empresa_id=2)
+        estados = {'0': 'LIBERADO', '1': 'NO_ACCESIBLE', '2': 'BLOQUEADO'}
+        for fila in filas:
+            fila['estado_lote'] = estados[str(fila['estado_sap']).strip()]
+            fisico = Decimal(str(fila['stock']))
+            comprometido = Decimal(str(fila['comprometido_sap']))
+            if not fisico.is_finite() or not comprometido.is_finite() or min(fisico, comprometido) < 0:
+                raise ValueError('Cantidad de lote inválida')
+            fila['saldo_sap'] = str(max(Decimal(0), fisico - comprometido))
+        return filas
+    except Exception as exc:
+        raise SapDiApiError(MENSAJE_STOCK_CONSULTA) from exc

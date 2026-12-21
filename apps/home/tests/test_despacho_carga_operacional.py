@@ -65,18 +65,21 @@ class CargaOperacionalTests(TestCase):
             for whs in ['TK01', 'TK02']
             for batch, qty, fecha in [('A', '20', '2099-01-01'), ('B', '50', '2099-02-01'), ('C', '100', '2099-03-01'), ('D', '50', None), ('E', '50', None)]]
 
-    def test_catalogo_stock_incluye_tk04_y_no_filtra_estado_del_lote(self):
+    def test_catalogo_stock_incluye_tk04_y_conserva_estado_del_lote(self):
         filas = [
             {'warehouse_code': 'TK04', 'item_code': '980057', 'batch_number': 'LOTE-PT-980057-6-01', 'stock': 70, 'fecha_vencimiento': None},
             {'warehouse_code': 'TK04', 'item_code': '980057', 'batch_number': 'LOTE-PT-980057-7-01', 'stock': 270, 'fecha_vencimiento': None},
             {'warehouse_code': 'TKMX01', 'item_code': '980057', 'batch_number': 'LOTE-PT-980057-4-01', 'stock': 80.25, 'fecha_vencimiento': None},
         ]
+        for fila, estado in zip(filas, ('0', '2', '1')):
+            fila.update(estado_sap=estado, comprometido_sap=0)
         with patch.object(sap_catalogo, '_schema', return_value='SBO_TEST'), patch.object(
             sap_catalogo, '_rows', return_value=filas
         ) as ejecutar:
             resultado = sap_catalogo.consultar_stock_producto('980057')
         sql, parametros = ejecutar.call_args.args
-        self.assertNotIn('Status', sql)
+        self.assertIn('B."Status"', sql)
+        self.assertEqual([fila['estado_lote'] for fila in resultado], ['LIBERADO', 'BLOQUEADO', 'NO_ACCESIBLE'])
         self.assertIn('Quantity', sql)
         self.assertIn('Inactive', sql)
         self.assertEqual(parametros, ['980057'])
@@ -139,6 +142,32 @@ class CargaOperacionalTests(TestCase):
         data = self.data(); data['acuerdos'][0]['estanques'][0]['lotes'] = [{'batch_number':'C','cantidad':'60'}]
         with self.assertRaisesRegex(service.CargaInvalida, 'FEFO'):
             self.validar(data)
+
+    def test_lotes_bloqueados_no_consumen_prioridad_fefo_ni_permiten_seleccion_manual(self):
+        filas = [dict(batch_number='900113', stock='40', fecha_vencimiento='2099-01-01',
+                      estado_lote='BLOQUEADO'),
+                 dict(batch_number='NO-ACCESIBLE', stock='20', fecha_vencimiento='2099-01-02',
+                      estado_lote='NO_ACCESIBLE'),
+                 dict(batch_number='LIBRE', stock='30', fecha_vencimiento='2099-02-01',
+                      estado_lote='LIBERADO')]
+        service.validar_fefo(filas, {'LIBRE': Decimal(27)})
+        for batch in ('900113', 'NO-ACCESIBLE'):
+            with self.assertRaisesMessage(service.CargaInvalida, sap_catalogo.MENSAJE_STOCK_BLOQUEADO):
+                service.validar_fefo(filas, {batch: Decimal(1)})
+
+    def test_guardado_rechaza_lote_que_cambio_a_bloqueado(self):
+        self.validar()
+        stock_original = self.stock
+        def stock_bloqueado(item):
+            filas = stock_original(item)
+            for fila in filas:
+                if fila['batch_number'] == 'A' and fila['warehouse_code'] == 'TK01':
+                    fila['estado_lote'] = 'BLOQUEADO'
+            return filas
+        with patch.object(service, 'consultar_stock_producto', side_effect=stock_bloqueado):
+            with self.assertRaisesMessage(service.CargaInvalida, sap_catalogo.MENSAJE_STOCK_BLOQUEADO):
+                service.guardar_carga(self.citacion, self.data(), self.user)
+        self.assertFalse(CITACION_DESPACHO_CARGA.objects.filter(CI_NID=self.citacion).exists())
 
     def test_sin_fecha_seleccion_manual(self):
         rows = [r for r in self.stock('P') if r['warehouse_code'] == 'TK01' and r['fecha_vencimiento'] is None]

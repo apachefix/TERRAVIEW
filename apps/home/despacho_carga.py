@@ -15,7 +15,10 @@ from .models import (
     CITACION_DESPACHO_DRAFT_SAP as Draft,
 )
 from .sap_despacho import serializar_asignaciones_sap_planificadas, _draft_series
-from .sap_despacho_carga import consultar_productos_acuerdo, consultar_stock_producto
+from .sap_despacho_carga import (
+    consultar_productos_acuerdo, consultar_stock_producto,
+    MENSAJE_STOCK_BLOQUEADO, MENSAJE_STOCK_INSUFICIENTE,
+)
 from .sap_despacho_documentos import reserva_acuerdo_liberada
 
 
@@ -185,7 +188,7 @@ def reservas_activas(excluir_citacion_id=None, stocks=None):
 
 def aplicar_disponibilidad_operacional(citacion, stocks):
     reservas = reservas_activas(
-        excluir_citacion_id=citacion.id,
+        excluir_citacion_id=citacion.id if citacion is not None else None,
         stocks=stocks,
     )
     resultado = {}
@@ -202,18 +205,70 @@ def aplicar_disponibilidad_operacional(citacion, stocks):
                 str(fila.get('batch_number') or ''),
             )
             reservado = reservas['cantidades'].get(clave, Decimal('0'))
-            disponible = max(Decimal('0'), stock_sap - reservado)
+            saldo = max(Decimal('0'), decimal_stock(fila.get('saldo_sap', stock_sap)) - reservado)
+            bloqueado = fila.get('estado_lote') in ('BLOQUEADO', 'NO_ACCESIBLE')
+            disponible = Decimal('0') if bloqueado else saldo
             fila.update({
                 'stock_sap': str(stock_sap),
                 'reservado': str(reservado),
                 'disponible': str(disponible),
                 'stock': str(disponible),
-                'estado_operacional': 'DISPONIBLE' if disponible > 0 else 'RESERVADO',
+                'estado_operacional': fila['estado_lote'] if bloqueado else ('DISPONIBLE' if disponible > 0 else 'RESERVADO'),
+                'saldo_bloqueado': str(saldo if bloqueado else Decimal('0')),
                 'reservas': reservas['trazabilidad'].get(clave, []),
             })
             disponibles.append(fila)
         resultado[str(item_code)] = disponibles
     return resultado
+
+
+def resumen_stock_planificacion(item_code):
+    """Mismas bodegas activas, estado SAP, reservas y vencimiento que la carga."""
+    filas = aplicar_disponibilidad_operacional(None, {
+        item_code: consultar_stock_producto(item_code),
+    })[item_code]
+    bodegas = {}
+    hoy = timezone.localdate()
+    for fila in filas:
+        whs = fila['warehouse_code']
+        resumen = bodegas.setdefault(whs, {
+            'whs_code': whs, 'whs_name': fila.get('whs_name', whs),
+            'on_hand': Decimal(0), 'stock_liberado': Decimal(0),
+            'stock_bloqueado': Decimal(0), 'saldo_bloqueado': Decimal(0),
+        })
+        resumen['on_hand'] += decimal_stock(fila['stock_sap'])
+        if fila['estado_operacional'] in ('BLOQUEADO', 'NO_ACCESIBLE'):
+            resumen['stock_bloqueado'] += decimal_stock(fila['stock_sap'])
+        vence = fecha_sap(fila.get('fecha_vencimiento'))
+        if vence is None or vence >= hoy:
+            resumen['stock_liberado'] += decimal_stock(fila['stock'])
+            resumen['saldo_bloqueado'] += decimal_stock(fila['saldo_bloqueado'])
+    warehouses = list(bodegas.values())
+    return {
+        'ok': True, 'available': True, 'item_code': item_code,
+        'unit': next((f['unit'] for f in filas if f.get('unit')), ''),
+        'stock_total': sum((b['on_hand'] for b in warehouses), Decimal(0)),
+        **{campo: sum((b[campo] for b in warehouses), Decimal(0))
+           for campo in ('stock_liberado', 'stock_bloqueado', 'saldo_bloqueado')},
+        'warehouses': warehouses,
+    }
+
+
+def validar_stock_planificacion(asignaciones):
+    requeridos = defaultdict(Decimal)
+    for asignacion in asignaciones:
+        requeridos[asignacion['codigo_producto_sap']] += cantidad(asignacion['cantidad_intentada_despachar'])
+    for item, requerido in requeridos.items():
+        resumen = resumen_stock_planificacion(item)
+        validar_limite_stock(requerido, resumen['stock_liberado'], resumen['saldo_bloqueado'], item)
+
+
+def validar_limite_stock(requerido, liberado, bloqueado, item):
+    if requerido <= liberado:
+        return
+    if requerido <= liberado + bloqueado:
+        raise CargaInvalida(MENSAJE_STOCK_BLOQUEADO)
+    raise CargaInvalida(f'{MENSAJE_STOCK_INSUFICIENTE} Artículo {item}.')
 
 
 def validar_fefo(stock, seleccion, hoy=None):
@@ -224,6 +279,7 @@ def validar_fefo(stock, seleccion, hoy=None):
     """
     hoy = hoy or timezone.localdate()
     disponibles = {}
+    bloqueados = set()
     for row in stock:
         batch = str(row['batch_number'])
         if batch in disponibles:
@@ -231,8 +287,13 @@ def validar_fefo(stock, seleccion, hoy=None):
         vence = fecha_sap(row.get('fecha_vencimiento'))
         if vence and vence < hoy:
             continue
+        if row.get('estado_lote') in ('BLOQUEADO', 'NO_ACCESIBLE'):
+            bloqueados.add(batch)
+            continue
         disponibles[batch] = (decimal_stock(row['stock']), vence)
     for batch, qty in seleccion.items():
+        if batch in bloqueados:
+            raise CargaInvalida(MENSAJE_STOCK_BLOQUEADO)
         if batch not in disponibles or qty > disponibles[batch][0]:
             raise CargaInvalida('Lote no disponible, vencido o cantidad mayor que su stock.')
         vence = disponibles[batch][1]
@@ -296,6 +357,16 @@ def validar_configuracion(citacion, data, catalogos=None):
                 raise CargaInvalida('Estanque no compatible o sin stock SBH para este producto.')
             clave = (whs, item)
             stock_global[clave] = stock
+            cantidad_bloque = cantidad(bloque.get('cantidad'))
+            vigentes = [fila for fila in stock if not fecha_sap(fila.get('fecha_vencimiento'))
+                        or fecha_sap(fila.get('fecha_vencimiento')) >= timezone.localdate()]
+            validar_limite_stock(
+                cantidad_bloque,
+                sum((decimal_stock(fila['stock']) for fila in vigentes
+                     if fila.get('estado_lote') not in ('BLOQUEADO', 'NO_ACCESIBLE')), Decimal(0)),
+                sum((decimal_stock(fila.get('saldo_bloqueado', 0)) for fila in vigentes), Decimal(0)),
+                item,
+            )
             lotes = bloque.get('lotes')
             if not isinstance(lotes, list) or not 1 <= len(lotes) <= 1000:
                 raise CargaInvalida('Cada estanque/producto requiere al menos un lote.')
@@ -314,12 +385,11 @@ def validar_configuracion(citacion, data, catalogos=None):
                 seleccionados.append({'batch_number': batch, 'cantidad': qty,
                     'stock_snapshot': decimal_stock(sap.get('stock_sap', sap['stock'])),
                     'fecha_vencimiento': fecha_sap(sap.get('fecha_vencimiento'))})
-            qty = cantidad(bloque.get('cantidad'))
-            if sum(l['cantidad'] for l in seleccionados) != qty:
+            if sum(l['cantidad'] for l in seleccionados) != cantidad_bloque:
                 raise CargaInvalida('La suma de lotes debe coincidir con la cantidad del estanque/producto.')
             normalizados.append({'warehouse_code': whs, 'item_code': item,
                 'item_name': str(producto['item_name']), 'linea_acuerdo': linea,
-                'unidad_medida': unidad, 'cantidad': qty, 'lotes': seleccionados,
+                'unidad_medida': unidad, 'cantidad': cantidad_bloque, 'lotes': seleccionados,
                 **unidad_sap})
         qty = cantidad(raw.get('cantidad'))
         if sum(b['cantidad'] for b in normalizados) != qty:

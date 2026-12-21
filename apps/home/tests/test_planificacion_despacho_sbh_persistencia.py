@@ -5,6 +5,8 @@ from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 
 from apps.home import views
+from apps.home import sap_despacho_carga
+from apps.home.sap_despacho_carga import MENSAJE_STOCK_BLOQUEADO, MENSAJE_STOCK_INSUFICIENTE, MENSAJE_STOCK_CONSULTA
 from apps.home.models import (
     CAMION, CITACION, CITACION_DESPACHO_ASIGNACION_SAP, COMUNA,
     CONDUCTOR, EMPRESA, ITEM, PLANIFICACION, PROVINCIA, REGION, RUTA,
@@ -170,6 +172,45 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
                 'tipo_direccion': 'S', 'ciudad': 'Osorno',
             }]),
         )
+
+    def test_crear_reconsulta_estado_de_lotes_y_rechaza_bloqueo_posterior(self):
+        filas = [
+            dict(warehouse_code='TK01', item_code='ITEM-1', batch_number='900113',
+                 stock=60, estado_sap='0', comprometido_sap=0, unit='MT', fecha_vencimiento=None),
+            dict(warehouse_code='TK01', item_code='ITEM-1', batch_number='QA-LIBRE',
+                 stock=60, estado_sap='0', comprometido_sap=0, unit='MT', fecha_vencimiento=None),
+        ]
+        acuerdo = dict(sap_abs_id='10', sap_acuerdo_numero='AC-10', linea_acuerdo='0',
+                       codigo_insumo='ITEM-1', cliente_codigo='C001', cliente_nombre='Cliente Uno',
+                       nombre_insumo='Aceite', oc_cliente='OC-1', cantidad_planificada=100,
+                       cantidad_consumida=0, saldo_contrato_sap=100, unidad_medida='MT')
+        parches = self.parches_comunes()
+        with parches[0], parches[2], parches[3], parches[4], patch.object(
+            views, 'consultar_acuerdos_despacho', return_value={'resultados': [acuerdo]},
+        ), patch.object(sap_despacho_carga, '_schema', return_value='SBO_TEST'), patch.object(
+            sap_despacho_carga, '_rows', side_effect=lambda *a, **kw: [dict(f) for f in filas],
+        ) as consulta:
+            request = RequestFactory().get('/api/sap/despacho-stock/', {'item_code': 'ITEM-1'})
+            stock = json.loads(views.API_SAP_DESPACHO_STOCK(request).content)
+            self.assertEqual(float(stock['stock_liberado']), 120)
+            filas[0]['estado_sap'] = '2'
+            antes = (PLANIFICACION.objects.count(), CITACION.objects.count())
+            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertEqual(json.loads(response.content)['message'], MENSAJE_STOCK_BLOQUEADO)
+            self.assertEqual((PLANIFICACION.objects.count(), CITACION.objects.count()), antes)
+            self.assertEqual(consulta.call_count, 2)
+            filas[0]['stock'] = 10
+            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
+            self.assertIn(MENSAJE_STOCK_INSUFICIENTE, json.loads(response.content)['message'])
+            filas[1]['stock'] = 100
+            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
+            self.assertTrue(json.loads(response.content)['success'], response.content)
+            self.assertEqual(CITACION.objects.count(), antes[1] + 4)
+            consulta.side_effect = TimeoutError('SAP simulado sin respuesta')
+            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
+            self.assertEqual(response.status_code, 503, response.content)
+            self.assertEqual(json.loads(response.content)['message'], MENSAJE_STOCK_CONSULTA)
 
     def test_crea_exactamente_una_citacion_y_transporte_por_borrador(self):
         borradores = self.borradores()

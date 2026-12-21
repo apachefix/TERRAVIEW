@@ -43,7 +43,6 @@
     let asignacionesSapPlanificadas = [];
     let vistasPreviasSapDespacho = {};
     let stockFisicoSapPorAsignacion = {};
-    let stockFisicoSapCache = {};
     let direccionesDespachoSbh = [];
     let alternativasTransporteSbh = [];
     let clienteDireccionesDespachoSbh = '';
@@ -2730,10 +2729,6 @@
         itemCode = String(itemCode || '').trim();
         if (!ES_DESPACHO_SBH_ETAPA0 || !itemCode) return;
         stockFisicoSapPorAsignacion[asignacionId] = { estado: 'cargando' };
-        if (stockFisicoSapCache[itemCode]) {
-            aplicarStockFisicoSap(asignacionId, itemCode, stockFisicoSapCache[itemCode]);
-            return;
-        }
         $.ajax({
             url: '/api/sap/despacho-stock/',
             type: 'GET',
@@ -2742,12 +2737,10 @@
                 const stock = response && response.ok && response.available
                     ? { estado: 'disponible', datos: response }
                     : { estado: 'no_disponible' };
-                stockFisicoSapCache[itemCode] = stock;
                 aplicarStockFisicoSap(asignacionId, itemCode, stock);
             },
             error: function () {
                 const stock = { estado: 'no_disponible' };
-                stockFisicoSapCache[itemCode] = stock;
                 aplicarStockFisicoSap(asignacionId, itemCode, stock);
             }
         });
@@ -2763,8 +2756,10 @@
             return;
         }
         if (stock.estado !== 'disponible') {
-            total.text('Stock físico SAP no disponible temporalmente.');
-            detalle.text('Stock físico SAP no disponible temporalmente.');
+            total.text('Stock SAP no disponible temporalmente.');
+            $('<button>', {type: 'button', class: 'btn btn-sm btn-outline-primary', text: 'Reintentar consulta SAP'})
+                .on('click', function () { consultarStockFisicoSap(asignacionId, asignacion.codigo_producto_sap); })
+                .appendTo(detalle);
             return;
         }
 
@@ -2772,18 +2767,40 @@
         const unidad = String(datos.unit || asignacion.unidad_medida || '').trim();
         const sufijoUnidad = unidad ? ' ' + unidad : '';
         total.text(textoCantidadStockSap(datos.stock_total) + sufijoUnidad);
+        $('<div>').text('Stock liberado disponible: ' + textoCantidadStockSap(datos.stock_liberado) + sufijoUnidad).appendTo(detalle);
+        $('<div>').text('Stock bloqueado o no accesible: ' + textoCantidadStockSap(datos.stock_bloqueado) + sufijoUnidad).appendTo(detalle);
         const warehouses = datos.warehouses || [];
         if (!warehouses.length) {
-            detalle.text('Sin existencia física disponible en SAP.');
+            $('<div>').text('Sin existencia física disponible en SAP.').appendTo(detalle);
             return;
         }
         warehouses.forEach(function (warehouse) {
             $('<div>').text(
                 String(warehouse.whs_code || '-') + ' — ' +
                 String(warehouse.whs_name || '-') + ' — ' +
-                textoCantidadStockSap(warehouse.on_hand) + sufijoUnidad
+                textoCantidadStockSap(warehouse.on_hand) + sufijoUnidad + ' físicos · ' +
+                textoCantidadStockSap(warehouse.stock_liberado) + sufijoUnidad + ' liberados · ' +
+                textoCantidadStockSap(warehouse.stock_bloqueado) + sufijoUnidad + ' bloqueados'
             ).appendTo(detalle);
         });
+        const conjunto = asignacionesSapPlanificadas.filter(a => a.ui_id !== asignacionId).concat(asignacion);
+        const mensaje = mensajeStockDespacho(conjunto, asignacion.codigo_producto_sap);
+        if (mensaje) $('<div>', {class: 'text-danger mt-2', text: mensaje}).appendTo(detalle);
+    }
+
+    function mensajeStockDespacho(asignaciones, itemCode) {
+        if (!ES_DESPACHO_SBH_ETAPA0) return '';
+        const filas = asignaciones.filter(a => a.codigo_producto_sap === itemCode);
+        const stocks = filas.map(a => stockFisicoSapPorAsignacion[a.ui_id]);
+        if (stocks.some(s => !s || s.estado !== 'disponible')) return 'Debe confirmar la disponibilidad de lotes en SAP antes de continuar.';
+        const cantidad = filas.reduce((suma, a) => suma + (normalizarDecimalDespacho(a.cantidad_intentada_despachar) || 0), 0);
+        const datos = stocks[stocks.length - 1].datos;
+        const liberado = Number(datos.stock_liberado);
+        if (cantidad <= liberado + 0.0000001) return '';
+        if (cantidad <= liberado + Number(datos.saldo_bloqueado) + 0.0000001) {
+            return 'Stock bloqueado en SAP. Solicita la liberación del lote para continuar con este acuerdo';
+        }
+        return 'Stock liberado disponible insuficiente en SAP para la cantidad solicitada.';
     }
     function actualizarDetalleVisualAsignacionSap(asignacionId) {
         const confirmada = obtenerAsignacionSapPorId(asignacionId);
@@ -2815,6 +2832,7 @@
             .off('.asignacionSap')
             .on('input.asignacionSap change.asignacionSap', function () {
                 asignacion.cantidad_intentada_despachar = $(this).val();
+                renderizarStockFisicoSap(asignacionId, asignacion, bloque);
                 evaluarAdvertenciaSaldoDespacho();
                 recalcularResumenDespachoSbh();
             });
@@ -2839,6 +2857,11 @@
             return;
         }
 
+        const mensajeStock = mensajeStockDespacho(asignacionesSapPlanificadas.concat(vistaPrevia), vistaPrevia.codigo_producto_sap);
+        if (mensajeStock) {
+            swalFront({ title: 'Disponibilidad SAP', text: mensajeStock, icon: 'warning' });
+            return;
+        }
         const cliente = String($('#despacho_cliente').val() || '');
         if (!vistaPrevia.cliente_codigo || (cliente && vistaPrevia.cliente_codigo !== cliente)) {
             swalFront({ title: 'Cliente no coincide', text: 'El cliente del despacho debe coincidir con el contrato SAP.', icon: 'warning' });
@@ -2962,6 +2985,11 @@
                 swalFront({ title: 'Cantidad no valida', text: 'Cada contrato SAP debe tener una cantidad intentada a despachar mayor que cero.', icon: 'warning' });
                 return false;
             }
+            const mensajeStock = mensajeStockDespacho(asignacionesSapPlanificadas, asignacion.codigo_producto_sap);
+            if (mensajeStock) {
+                swalFront({ title: 'Disponibilidad SAP', text: mensajeStock, icon: 'warning' });
+                return false;
+            }
         }
         const cliente = String($('#despacho_cliente').val() || '');
         if (asignacionesSapPlanificadas.some(function (asignacion) { return asignacion.cliente_codigo !== cliente; })) {
@@ -2979,7 +3007,6 @@
         asignacionesSapPlanificadas = [];
         vistasPreviasSapDespacho = {};
         stockFisicoSapPorAsignacion = {};
-        stockFisicoSapCache = {};
         despachoSapSeleccionado = null;
         if (ES_DESPACHO_SBH_ETAPA0 && !citacionesTemporales.some(function (item) { return item.despacho_sbh_etapa0; })) {
             direccionesDespachoSbh = [];

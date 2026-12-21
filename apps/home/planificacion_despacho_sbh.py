@@ -146,7 +146,7 @@ def distribuir_asignaciones(asignaciones, cantidades_borrador):
     return resultado
 
 
-def validar_lote_borradores_sbh(citaciones, resolver_acuerdo=None):
+def validar_lote_borradores_sbh(citaciones, resolver_acuerdo=None, validar_stock=None):
     if not isinstance(citaciones, list) or not citaciones:
         raise ValueError('Debe enviar al menos un borrador de citacion.')
     if len(citaciones) > 50:
@@ -253,6 +253,8 @@ def validar_lote_borradores_sbh(citaciones, resolver_acuerdo=None):
         item['capacidad_planificacion'] = str(capacidad)
         item['total_planificado_despacho'] = str(total)
         item['asignaciones_sap'] = esperadas
+    if validar_stock is not None:
+        validar_stock(originales)
     return {
         'total': total,
         'capacidad': capacidad,
