@@ -15,6 +15,7 @@ from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, 
 
 from .despacho_carga import (
     CargaInvalida,
+    UnidadAcuerdoInvalida,
     _citacion_mantiene_reserva,
     catalogo_acuerdo,
     validar_configuracion,
@@ -319,6 +320,8 @@ def validar_contexto_pre_draft(citacion, carga):
             carga=carga,
             catalogos=catalogos,
         )
+    except UnidadAcuerdoInvalida:
+        raise
     except CargaInvalida as exc:
         diagnosticos = [{'motivo': 'revalidacion operacional fallida', 'detalle': str(exc)}]
         LOGGER.warning(
@@ -381,6 +384,53 @@ def _error_sap_legible(exc):
     return str(exc).strip()
 
 
+def _buscar_borrador_por_referencia(client, referencia, payload):
+    """Una lectura fallida o ambigua nunca autoriza otro POST."""
+    try:
+        filtro = referencia.replace("'", "''")
+        respuesta = client.get_json(
+            f"Drafts?$select=DocEntry&$filter=Comments eq '{filtro}'&$top=2",
+            'Conciliar borrador Despacho SBH',
+        )
+        filas = respuesta.get('value')
+        if not isinstance(filas, list) or len(filas) > 1 or respuesta.get('odata.nextLink') or respuesta.get('@odata.nextLink'):
+            raise ValueError('La referencia del borrador es ambigua o la consulta está incompleta.')
+        if not filas:
+            return None
+        docentry = int(filas[0]['DocEntry'])
+        if docentry <= 0:
+            raise ValueError('SAP no devolvió un DocEntry válido.')
+        documento = client.get_json(f'Drafts({docentry})', 'Verificar borrador conciliado SBH')
+        if int(documento.get('DocEntry', 0)) != docentry:
+            raise ValueError('El DocEntry leído no coincide con el encontrado.')
+        equivalencias = {'oDeliveryNotes': '15', 'oInvoices': '13'}
+        objeto = equivalencias.get(str(documento.get('DocObjectCode')), str(documento.get('DocObjectCode')))
+        if objeto != str(payload.get('DocObjectCode')):
+            raise ValueError('El documento encontrado tiene otro tipo de objeto SAP.')
+        for campo in ('CardCode', 'Series', 'Indicator', 'ShipToCode', 'Comments', 'ReserveInvoice'):
+            defecto = 'tNO' if campo == 'ReserveInvoice' else ''
+            if str(documento.get(campo) or defecto) != str(payload.get(campo) or defecto):
+                raise ValueError(f'El documento encontrado difiere en {campo}.')
+        esperadas = payload.get('DocumentLines') or []
+        guardadas = documento.get('DocumentLines') or []
+        if len(esperadas) != len(guardadas):
+            raise ValueError('El documento encontrado tiene otras líneas.')
+        for esperada, guardada in zip(esperadas, guardadas):
+            for campo in ('ItemCode', 'AgreementNo', 'AgreementRowNumber', 'WarehouseCode', 'UoMEntry', 'UoMCode'):
+                if str(esperada.get(campo)) != str(guardada.get(campo)):
+                    raise ValueError(f'El documento encontrado difiere en {campo}.')
+            if _decimal(esperada.get('Quantity')) != _decimal(guardada.get('Quantity')):
+                raise ValueError('El documento encontrado tiene otra cantidad.')
+            lotes = lambda linea: sorted((str(b['BatchNumber']), Decimal(str(b['Quantity']))) for b in linea.get('BatchNumbers', []))
+            if lotes(esperada) != lotes(guardada):
+                raise ValueError('El documento encontrado tiene otros lotes o cantidades.')
+        return documento
+    except Exception as exc:
+        raise EnvioDraftSapError(
+            f'Conciliación pendiente de revisión: {_error_sap_legible(exc)}', estado='INCIERTO',
+        ) from exc
+
+
 def _crear_borradores_sap_despacho(
     citacion, usuario, config_operacional, *, client_factory=SapServiceLayerClient,
 ):
@@ -412,22 +462,39 @@ def _crear_borradores_sap_despacho(
                         {"sap_abs_id": abs_id, "docentry": draft.docentry, "docnum": draft.docnum, "reutilizado": True}
                     )
                     continue
-                if draft.estado in {"ENVIANDO", "INCIERTO"}:
-                    raise EnvioDraftSapError(
-                        f"El borrador SAP del acuerdo {draft.acuerdo.numero_acuerdo} requiere conciliación antes de reintentar.",
-                        acuerdo=draft.acuerdo.numero_acuerdo,
-                        estado=draft.estado,
-                    )
+                estado_anterior = draft.estado
+                referencia = str(draft.payload.get('Comments') or payload.get('Comments') or '').strip()
+                if not referencia:
+                    raise EnvioDraftSapError('Falta la referencia de integración original. Requiere revisión.', estado='INCIERTO')
+                payload['Comments'] = referencia
+                payload['JournalMemo'] = referencia
                 draft.respuesta = {**draft.respuesta, "_destino_sap": sap_destination(citacion.EP_NID_id)}
                 draft.estado = "ENVIANDO"
                 draft.payload = payload
                 draft.error = ""
-                draft.intentos += 1
                 draft.save(update_fields=["estado", "payload", "respuesta", "error", "intentos", "actualizado"])
                 try:
                     if client is None:
                         client = client_factory(load_config(citacion.EP_NID_id, for_write=True))
                         client.login()
+                    encontrado = _buscar_borrador_por_referencia(client, referencia, payload)
+                    if encontrado:
+                        draft.estado = 'CREADO'
+                        draft.docentry = str(encontrado['DocEntry'])
+                        draft.docnum = str(encontrado.get('DocNum') or '')
+                        draft.error = ''
+                        draft.respuesta = {**encontrado, '_destino_sap': sap_destination(citacion.EP_NID_id),
+                            '_conciliacion': {'referencia': referencia, 'usuario_id': usuario.pk,
+                                             'fecha_iso': timezone.now().isoformat()}}
+                        draft.save(update_fields=['estado', 'docentry', 'docnum', 'error', 'respuesta', 'actualizado'])
+                        resultados.append({'sap_abs_id': abs_id, 'docentry': draft.docentry,
+                                           'docnum': draft.docnum, 'reutilizado': True})
+                        continue
+                    if estado_anterior in {'ENVIANDO', 'INCIERTO'}:
+                        raise EnvioDraftSapError(
+                            'Conciliación sin coincidencias. El resultado anterior sigue incierto; requiere revisión antes de otro POST.',
+                            estado='INCIERTO',
+                        )
                     _imprimir_log_sap(
                         "Enviar",
                         citacion=citacion.pk,
@@ -436,6 +503,8 @@ def _crear_borradores_sap_despacho(
                         payload=payload,
                     )
                     post_iniciado = True
+                    draft.intentos += 1
+                    draft.save(update_fields=['intentos', 'actualizado'])
                     response = client.post_draft(payload)
                     data = response.get("data") or {}
                     docentry = str(data.get("DocEntry") or data.get("docentry") or "").strip()
@@ -471,7 +540,8 @@ def _crear_borradores_sap_despacho(
                             sap_error = {"message": exc.response.text}
                     if not sap_error:
                         sap_error = {"message": str(exc)}
-                    draft.estado = "ERROR" if not post_iniciado or (status is not None and 400 <= status < 500) else "INCIERTO"
+                    draft.estado = (getattr(exc, 'estado', None)
+                                    or ('ERROR' if not post_iniciado or (status is not None and 400 <= status < 500) else 'INCIERTO'))
                     _imprimir_log_sap(
                         "Error SAP",
                         citacion=citacion.pk,
@@ -486,7 +556,7 @@ def _crear_borradores_sap_despacho(
                     draft.error = _error_sap_legible(exc)[:2000]
                     draft.save(update_fields=["estado", "error", "actualizado"])
                     error_pendiente = EnvioDraftSapError(
-                        f"No fue posible crear el borrador SAP del acuerdo {draft.acuerdo.numero_acuerdo}.",
+                        f"No fue posible crear el borrador SAP del acuerdo {draft.acuerdo.numero_acuerdo}: {draft.error}",
                         acuerdo=draft.acuerdo.numero_acuerdo,
                         estado=draft.estado,
                     )
