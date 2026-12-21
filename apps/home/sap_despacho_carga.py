@@ -25,13 +25,31 @@ def consultar_productos_acuerdo(abs_id):
                A."NumAtCard" AS "oc_cliente", L."AgrLineNum" AS "linea_acuerdo",
                L."ItemCode" AS "item_code", L."ItemName" AS "item_name",
                L."InvntryUom" AS "unidad_medida",
+               L."UomEntry" AS "uom_entry", L."UomCode" AS "uom_code",
+               U."UomCode" AS "uom_codigo_catalogo",
+               I."IUoMEntry" AS "unidad_inventario_id",
+               L."NumPerMsr" AS "cantidad_por_unidad",
                COALESCE(L."PlanQty", 0) - COALESCE(L."CumQty", 0) AS "saldo"
         FROM "{schema}"."OOAT" A
         JOIN "{schema}"."OAT1" L ON L."AgrNo" = A."AbsID"
+        JOIN "{schema}"."OITM" I ON I."ItemCode" = L."ItemCode"
+        LEFT JOIN "{schema}"."OUOM" U ON U."AbsEntry" = L."UomEntry"
         WHERE A."AbsID" = ? AND A."BpType" = 'C'
           AND A."Status" = 'A' AND L."LineStatus" = 'O'
         ORDER BY L."AgrLineNum"
     ''', [int(abs_id)], empresa_id=2)
+
+
+def consultar_serie_documento(series, indicator):
+    schema = _schema()
+    return _rows(f'''
+        SELECT N."Series" AS "serie", N."ObjectCode" AS "tipo_objeto",
+               N."Locked" AS "bloqueada", N."DocSubType" AS "subtipo",
+               D."Code" AS "indicador"
+        FROM "{schema}"."NNM1" N
+        LEFT JOIN "{schema}"."OIDC" D ON D."Code" = ?
+        WHERE N."Series" = ?
+    ''', [indicator, int(series)], empresa_id=2)
 
 
 def consultar_stock_producto(item_code):

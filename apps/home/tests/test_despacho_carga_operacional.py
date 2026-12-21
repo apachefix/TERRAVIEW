@@ -1,6 +1,7 @@
 import copy
 import inspect
 import json
+import os
 from datetime import date, time
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
@@ -36,7 +37,7 @@ class CargaOperacionalTests(TestCase):
         cls.citacion = CITACION.objects.create(EP_NID=cls.empresa, US_NID=cls.user, PL_NID=plan, SC_NID=secuencia,
             CI_FFECHACITACION=timezone.now(), CI_NCUPO=1, CI_CTIPO='DESPACHO', CI_CESTADO='PENDIENTE')
         cls.detalle = CITACION_DESPACHO_DETALLE.objects.create(CI_NID=cls.citacion, EP_NID=cls.empresa, US_NID=cls.user,
-            CDD_NCANTIDAD_INTENTADA_DESPACHAR=100, CDD_CSALIDA_DOCUMENTO='GD',
+            CDD_NCANTIDAD_INTENTADA_DESPACHAR=100, CDD_CSALIDA_DOCUMENTO='GD', CDD_CDESTINO='DESTINO QA',
             CDD_CSAP_ABS_ID='4092', CDD_CSAP_NUMERO_ACUERDO='429', CDD_CSAP_LINEA_ACUERDO='1',
             CDD_CSAP_CODIGO_PRODUCTO='980057', CDD_CSAP_CLIENTE_CODIGO='C001', CDD_CSAP_CLIENTE_NOMBRE='Cliente')
         for orden, abs_id, numero, item in [(1, '4092', '429', '980057'), (2, '3584', '381', '800040')]:
@@ -56,7 +57,8 @@ class CargaOperacionalTests(TestCase):
     def producto(self, abs_id, item, linea='1'):
         return {'sap_abs_id': abs_id, 'numero_acuerdo': '429' if abs_id == 4092 else '381',
             'cliente_codigo': 'C001', 'cliente_nombre': 'Cliente', 'oc_cliente': 'OC1',
-            'linea_acuerdo': linea, 'item_code': item, 'item_name': 'Producto ' + item, 'unidad_medida': 'Toneladas', 'saldo': 999}
+            'linea_acuerdo': linea, 'item_code': item, 'item_name': 'Producto ' + item, 'unidad_medida': 'Toneladas', 'saldo': 999, 'uom_entry': 2, 'uom_code': 'MT',
+            'uom_codigo_catalogo': 'MT', 'unidad_inventario_id': 2, 'cantidad_por_unidad': 1}
 
     def stock(self, item):
         return [{'warehouse_code': whs, 'item_code': item, 'batch_number': batch, 'stock': qty, 'fecha_vencimiento': fecha}
@@ -275,7 +277,7 @@ class CargaOperacionalTests(TestCase):
         from apps.home import views
         request = RequestFactory().post('/pla-citacion-estanque/1/')
         request.user = self.user
-        with patch.object(views, 'usuario_es_asistente_cd', return_value=False):
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(views, 'usuario_es_asistente_cd', return_value=False):
             response = views.PLANIFICACION_CITACION_ESTANQUE(request, self.citacion.pk)
         self.assertEqual(response.status_code, 403)
 
@@ -372,6 +374,8 @@ class CargaOperacionalTests(TestCase):
         return {abs_id: {'DocumentLines': [{'AgreementNo': abs_id}]} for abs_id in acuerdos}
 
     def _ejecutar_envio(self, client, payloads=None):
+        if isinstance(client.get_json.return_value, MagicMock) and client.get_json.side_effect is None:
+            client.get_json.return_value = {'value': []}
         factory = MagicMock(return_value=client)
         with patch.object(envio, 'load_config', return_value=object()), patch.object(
             envio, 'construir_payload_despacho', return_value=payloads or self._payloads_envio()
@@ -662,7 +666,7 @@ class CargaOperacionalTests(TestCase):
         draft = CITACION_DESPACHO_DRAFT_SAP.objects.order_by('acuerdo__orden').first()
         self.assertEqual(draft.estado, 'INCIERTO')
         retry = MagicMock()
-        with self.assertRaisesRegex(envio.EnvioDraftSapError, 'conciliación'):
+        with self.assertRaisesRegex(envio.EnvioDraftSapError, '[Cc]onciliación'):
             self._ejecutar_envio(retry)
         retry.post_draft.assert_not_called()
 
@@ -788,3 +792,210 @@ class CargaOperacionalTests(TestCase):
         self.assertIn('"DocEntry"'.casefold(), salida.casefold())
         self.assertNotIn('[Borrador SAP][Despacho SBH][Enviar]', salida)
         retry.post_draft.assert_not_called()
+
+
+    def test_unidad_ausente_incompatible_o_conversion_indefinida_bloquea_guardado(self):
+        original = copy.deepcopy(self.productos[4092][0])
+        casos = [dict(uom_entry=None), dict(uom_code=''), dict(uom_codigo_catalogo='KG'),
+                 dict(unidad_inventario_id=1), dict(cantidad_por_unidad='1000')]
+        for cambio in casos:
+            with self.subTest(cambio=cambio):
+                self.productos[4092][0] = {**original, **cambio}
+                with self.assertRaises(service.CargaInvalida):
+                    self._guardar_para_envio()
+                self.assertFalse(CITACION_DESPACHO_CARGA.objects.exists())
+
+    def _referencia_sintetica_4717(self, fila='1'):
+        from apps.home import sap_despacho_payload as constructor
+        self.detalle.asignaciones_sap.filter(CDAS_CSAP_ABS_ID='3584').delete()
+        self.detalle.asignaciones_sap.update(CDAS_CSAP_ABS_ID='4717', CDAS_CSAP_NUMERO_ACUERDO='471',
+            CDAS_CSAP_LINEA_ACUERDO=fila, CDAS_CSAP_CODIGO_PRODUCTO='950066')
+        self.detalle.CDD_CSALIDA_DOCUMENTO = 'FE'
+        self.detalle.CDD_CDESTINO = 'DESTINO CASTRO'
+        self.detalle.save()
+        self.productos[4717] = [{**self.producto(4717, '950066', fila), 'unidad_venta_id': -1}]
+        stock = [dict(warehouse_code='TK06', item_code='950066', batch_number=b,
+                      stock=q, fecha_vencimiento=None) for b,q in [('QA-A','12'),('QA-B','15')]]
+        self.p2.stop()
+        patch_stock = patch.object(service, 'consultar_stock_producto', return_value=stock)
+        patch_stock.start()
+        self.addCleanup(patch_stock.stop)
+        data = self.data()
+        data['cantidad_total'] = '27'
+        data['acuerdos'] = [dict(sap_abs_id=4717, cantidad='27', estanques=[
+            self.bloque('950066','TK06','27',[('QA-A','12'),('QA-B','15')],fila)])]
+        self._guardar_para_envio(data)
+        return constructor
+
+    def test_referencia_40176_sintetica_fe_sin_unidad_venta_y_lotes_27_mt(self):
+        constructor = self._referencia_sintetica_4717()
+        client = MagicMock()
+        client.get_json.return_value = {'value': []}
+        client.post_draft.return_value = {'data': {'DocEntry': 777}}
+        with patch.object(constructor, '_datos_operacion', return_value={'REV_TIPO_DESPACHO':'2','REV_TIPO_TRASLADO':'2'}), patch.object(
+            constructor, 'consultar_serie_documento', return_value=[dict(serie=120,tipo_objeto='13',bloqueada='N',subtipo='--',indicador='33')]
+        ), patch.object(constructor, 'company_value', return_value=120), patch.object(envio, 'load_config', return_value=object()):
+            envio.crear_borradores_sap_despacho(self.citacion,self.user,client_factory=lambda config:client)
+        payload = client.post_draft.call_args.args[0]
+        self.assertEqual((payload['DocObjectCode'],payload['Series'],payload['Indicator']),('13',120,'33'))
+        self.assertEqual(payload['ShipToCode'],'DESTINO CASTRO')
+        linea = payload['DocumentLines'][0]
+        self.assertEqual((linea['AgreementNo'],linea['AgreementRowNumber']), (4717,1))
+        self.assertEqual((linea['UoMEntry'],linea['UoMCode'],linea['WarehouseCode']),(2,'MT','TK06'))
+        self.assertEqual(linea['Quantity'],27)
+        self.assertEqual(sum(b['Quantity'] for b in linea['BatchNumbers']),27)
+        self.assertEqual(CITACION_DESPACHO_DRAFT_SAP.objects.get().estado,'CREADO')
+
+    def test_linea_acuerdo_conserva_agr_line_num_sin_restar_uno(self):
+        self._referencia_sintetica_4717(fila='7')
+        config = envio.configuracion_persistida(self.citacion)
+        payload = service.preparar_payloads(self.citacion,config)[4717]
+        self.assertEqual(payload['DocumentLines'][0]['AgreementRowNumber'],7)
+
+    def test_conciliacion_error_e_incierto_reutiliza_registro_y_referencia(self):
+        self._guardar_para_envio()
+        drafts = list(CITACION_DESPACHO_DRAFT_SAP.objects.order_by('acuerdo__orden'))
+        otro = drafts[1]
+        otro.estado, otro.docentry = 'CREADO','902'
+        otro.save()
+        draft = drafts[0]
+        referencia = draft.payload['Comments']
+        payload = {'DocObjectCode':'15','Series':116,'Indicator':'52','ShipToCode':'DESTINO QA',
+                   'CardCode':'C001','DocumentLines':[dict(ItemCode='980057',AgreementNo=4092,
+                   AgreementRowNumber=1,UoMEntry=2,UoMCode='MT',WarehouseCode='TK01',Quantity=60,
+                   BatchNumbers=[dict(BatchNumber='A',Quantity=20),dict(BatchNumber='B',Quantity=40)])]}
+        for estado in ('ERROR','INCIERTO'):
+            with self.subTest(estado=estado):
+                draft.estado, draft.docentry = estado,''
+                draft.save()
+                client = MagicMock()
+                client.get_json.side_effect = [dict(value=[dict(DocEntry=901)]),
+                    dict(payload,DocEntry=901,DocNum=801,Comments=referencia)]
+                resultado,_ = self._ejecutar_envio(client,{4092:copy.deepcopy(payload),3584:{}})
+                draft.refresh_from_db()
+                self.assertEqual(draft.docentry,'901')
+                self.assertEqual(draft.estado,'CREADO')
+                self.assertEqual(draft.payload['Comments'],referencia)
+                self.assertTrue(resultado[0]['reutilizado'])
+                client.post_draft.assert_not_called()
+                self.assertEqual(CITACION_DESPACHO_DRAFT_SAP.objects.count(),2)
+                self.assertEqual(draft.intentos,0)
+
+    def test_busqueda_fallida_ambigua_o_documento_distinto_no_hace_post(self):
+        self._guardar_para_envio()
+        draft = CITACION_DESPACHO_DRAFT_SAP.objects.order_by('acuerdo__orden').first()
+        for respuesta in (TimeoutError('SAP sin respuesta'), {'value':[{'DocEntry':1},{'DocEntry':2}]},
+                          {'value':[], '@odata.nextLink':'otra pagina'}):
+            with self.subTest(respuesta=respuesta):
+                draft.estado = 'ERROR'
+                draft.save()
+                client = MagicMock()
+                if isinstance(respuesta,Exception):
+                    client.get_json.side_effect = respuesta
+                else:
+                    client.get_json.return_value = respuesta
+                with self.assertRaises(envio.EnvioDraftSapError):
+                    self._ejecutar_envio(client)
+                client.post_draft.assert_not_called()
+                draft.refresh_from_db()
+                self.assertEqual(draft.estado,'INCIERTO')
+        client = MagicMock()
+        client.get_json.side_effect = [{'value':[{'DocEntry':901}]}, {'DocEntry':901,'DocObjectCode':'13'}]
+        with self.assertRaises(envio.EnvioDraftSapError):
+            self._ejecutar_envio(client)
+        client.post_draft.assert_not_called()
+
+    def test_carga_guardada_con_error_expone_error_y_accion(self):
+        self._guardar_para_envio()
+        draft = CITACION_DESPACHO_DRAFT_SAP.objects.order_by('acuerdo__orden').first()
+        draft.estado, draft.error = 'ERROR','SAP: falta unidad de venta'
+        draft.save()
+        state = service.estado_carga(self.citacion)
+        self.assertTrue(state['guardado'])
+        self.assertTrue(state['puede_avanzar'])
+        self.assertFalse(state['edicion_permitida'])
+        self.assertIn('SAP: falta unidad de venta', state['mensaje'])
+        self.assertEqual(state['acuerdos'][0]['draft']['error'],draft.error)
+        self.assertIn('Reintentar',state['accion_disponible'])
+
+
+    def test_unidad_faltante_en_reintento_informa_dato_y_no_hace_post(self):
+        self._guardar_para_envio()
+        self.productos[4092][0]['uom_entry'] = None
+        factory = MagicMock()
+        with self.assertRaisesRegex(service.UnidadAcuerdoInvalida,'identificador de unidad'):
+            envio.crear_borradores_sap_despacho(self.citacion,self.user,client_factory=factory)
+        factory.assert_not_called()
+
+    def test_consulta_unidad_usa_linea_real_y_no_unidad_venta_predeterminada(self):
+        with patch.object(sap_catalogo,'_schema',return_value='TEST'), patch.object(sap_catalogo,'_rows',return_value=[]) as leer:
+            sap_catalogo.consultar_productos_acuerdo(4717)
+        sql,args = leer.call_args.args
+        self.assertEqual(args,[4717])
+        self.assertIn('L."UomEntry"',sql)
+        self.assertIn('L."UomCode"',sql)
+        self.assertIn('L."AgrLineNum"',sql)
+        self.assertNotIn('SUoMEntry',sql)
+
+
+    def test_serie_de_entrega_en_fe_bloquea_antes_del_cliente_sap(self):
+        constructor = self._referencia_sintetica_4717()
+        factory = MagicMock()
+        with patch.object(constructor,'_datos_operacion',return_value={'REV_TIPO_DESPACHO':'2','REV_TIPO_TRASLADO':'2'}), patch.object(
+            constructor,'consultar_serie_documento',return_value=[dict(serie=116,tipo_objeto='15',bloqueada='N',subtipo='--',indicador='33')]
+        ), patch.object(constructor,'company_value',return_value=116):
+            with self.assertRaisesRegex(service.CargaInvalida,'incompatible con FE'):
+                envio.crear_borradores_sap_despacho(self.citacion,self.user,client_factory=factory)
+        factory.assert_not_called()
+
+    def test_serie_fe_148_se_lee_del_entorno_y_llega_al_post_simulado(self):
+        constructor = self._referencia_sintetica_4717()
+        client = MagicMock()
+        client.get_json.return_value = {'value': []}
+        client.post_draft.return_value = {'data': {'DocEntry': 778}}
+        serie_sap = dict(serie=148, tipo_objeto='13', bloqueada='N', subtipo='--', indicador='33')
+        with (
+            patch.dict(os.environ, {'SAP_SBH_DESPACHO_DRAFT_SERIES_FE': '148'}),
+            patch.object(constructor, '_datos_operacion', return_value={
+                'REV_TIPO_DESPACHO': '2', 'REV_TIPO_TRASLADO': '2',
+            }),
+            patch.object(constructor, 'consultar_serie_documento', return_value=[serie_sap]) as consultar,
+            patch.object(envio, 'load_config', return_value=object()),
+        ):
+            envio.crear_borradores_sap_despacho(
+                self.citacion, self.user, client_factory=lambda config: client,
+            )
+        consultar.assert_called_once_with(148, '33')
+        client.post_draft.assert_called_once()
+        payload = client.post_draft.call_args.args[0]
+        self.assertEqual(payload['DocObjectCode'], '13')
+        self.assertEqual(payload['Indicator'], '33')
+        self.assertEqual(payload['Series'], 148)
+        linea = payload['DocumentLines'][0]
+        self.assertEqual((linea['UoMEntry'], linea['UoMCode']), (2, 'MT'))
+        self.assertEqual(linea['Quantity'], 27)
+        self.assertEqual(sum(b['Quantity'] for b in linea['BatchNumbers']), 27)
+
+    def test_serie_fe_ausente_o_incompatible_bloquea_post(self):
+        constructor = self._referencia_sintetica_4717()
+        casos = [
+            ('', []),
+            ('0', []),
+            ('148', []),
+            ('148', [dict(serie=148, tipo_objeto='15', bloqueada='N', subtipo='--', indicador='33')]),
+        ]
+        for valor, filas in casos:
+            with (
+                self.subTest(valor=valor, filas=filas),
+                patch.dict(os.environ, {'SAP_SBH_DESPACHO_DRAFT_SERIES_FE': valor}),
+                patch.object(constructor, '_datos_operacion', return_value={
+                    'REV_TIPO_DESPACHO': '2', 'REV_TIPO_TRASLADO': '2',
+                }),
+                patch.object(constructor, 'consultar_serie_documento', return_value=filas),
+            ):
+                factory = MagicMock()
+                with self.assertRaises(service.CargaInvalida):
+                    envio.crear_borradores_sap_despacho(
+                        self.citacion, self.user, client_factory=factory,
+                    )
+                factory.assert_not_called()

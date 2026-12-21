@@ -1,4 +1,5 @@
 from datetime import time
+import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -50,7 +51,7 @@ class PayloadDespachoSBHTests(TestCase):
         )
         cls.detalle = CITACION_DESPACHO_DETALLE.objects.create(
             CI_NID=cls.citacion, EP_NID=cls.empresa, US_NID=cls.user,
-            CDD_CSALIDA_DOCUMENTO="GD",
+            CDD_CSALIDA_DOCUMENTO="GD", CDD_CDESTINO="DESTINO QA",
         )
         for orden, abs_id, numero, item, oc in [
             (1, "4138", "433", "900129", "OC-433"),
@@ -63,6 +64,12 @@ class PayloadDespachoSBHTests(TestCase):
                 CDAS_CSAP_CLIENTE_CODIGO="C77424780", CDAS_CSAP_CLIENTE_NOMBRE="Cliente",
                 CDAS_CSAP_OC_CLIENTE=oc, CDAS_NCANTIDAD_INTENTADA_DESPACHAR=1, CDAS_NORDEN=orden,
             )
+
+    def setUp(self):
+        serie = patch('apps.home.sap_despacho_payload.consultar_serie_documento',
+            return_value=[{'serie':116, 'tipo_objeto':'15', 'bloqueada':'N', 'subtipo':'--', 'indicador':'52'}])
+        serie.start()
+        self.addCleanup(serie.stop)
 
     def config(self):
         return {
@@ -205,7 +212,7 @@ class PayloadDespachoSBHTests(TestCase):
         self.assertEqual(first["U_NXPatente"], "ABCD12")
         self.assertEqual(first["U_NXSemi"], "RAM123")
         self.assertEqual(first["U_NXOC"], "OC-433")
-        self.assertEqual(first["ReserveInvoice"], "tNO")
+        self.assertNotIn("ReserveInvoice", first)
         self.assertEqual(first["Indicator"], "52")
         self.assertEqual(sum(b["Quantity"] for b in first["DocumentLines"][0]["BatchNumbers"]), 15)
         self.assertNotEqual(payloads[4138]["DocumentLines"][0]["AgreementNo"], payloads[5000]["DocumentLines"][0]["AgreementNo"])
@@ -226,3 +233,55 @@ class PayloadDespachoSBHTests(TestCase):
         with self.assertRaisesRegex(despacho_carga.CargaInvalida, "TIPO_DESPACHO"):
             construir_payload_despacho(self.citacion, self.config(), series=116)
 
+
+
+    def test_tipo_serie_indicador_compatibles_y_tipo_no_sobrescrito(self):
+        from apps.home.sap_despacho_payload import validar_documento
+        for tipo,objeto,indicador in [('GD','15','52'),('FE','13','33'),('FE_RESERVA','13','33')]:
+            with self.subTest(tipo=tipo), patch('apps.home.sap_despacho_payload.consultar_serie_documento',
+                return_value=[dict(serie=120,tipo_objeto=objeto,bloqueada='N',subtipo='--',indicador=indicador)]):
+                payload = {'DocObjectCode':objeto,'Series':120}
+                self.assertEqual(validar_documento(payload,tipo,120),{'Series':120,'Indicator':indicador})
+                self.assertEqual(payload['DocObjectCode'],objeto)
+
+    def test_serie_o_indicador_incompatible_impiden_payload(self):
+        from apps.home.sap_despacho_payload import validar_documento
+        with self.assertRaisesRegex(despacho_carga.CargaInvalida,'indicador'):
+            validar_documento({'DocObjectCode':'13','Series':116},'FE',116,'52')
+        for cambio in (dict(tipo_objeto='15'),dict(bloqueada='Y'),dict(indicador=None),dict(subtipo='DN')):
+            fila = dict(serie=116,tipo_objeto='13',bloqueada='N',subtipo='--',indicador='33')
+            fila.update(cambio)
+            with self.subTest(cambio=cambio), patch('apps.home.sap_despacho_payload.consultar_serie_documento',return_value=[fila]):
+                with self.assertRaisesRegex(despacho_carga.CargaInvalida,'incompatible'):
+                    validar_documento({'DocObjectCode':'13','Series':116},'FE',116)
+
+    def test_serie_fe_del_entorno_no_modifica_configuracion_gd(self):
+        from apps.home.sap_despacho_payload import validar_documento
+        for configurada, esperada in [('', 116), ('117', 117)]:
+            with (
+                self.subTest(configurada=configurada),
+                patch.dict(os.environ, {
+                    'SAP_SBH_DESPACHO_DRAFT_SERIES_FE': '148',
+                    'SAP_SBH_DESPACHO_DRAFT_SERIES_GD': configurada,
+                }),
+                patch('apps.home.sap_despacho_payload.consultar_serie_documento', return_value=[
+                    dict(serie=esperada, tipo_objeto='15', bloqueada='N', subtipo='--', indicador='52'),
+                ]) as consultar,
+            ):
+                documento = validar_documento({'DocObjectCode': '15', 'Series': 116}, 'GD')
+                self.assertEqual(documento, {'Series': esperada, 'Indicator': '52'})
+                consultar.assert_called_once_with(esperada, '52')
+
+    def test_serie_fe_es_configurable_por_ambiente(self):
+        from apps.home.sap_despacho_payload import validar_documento
+        for serie in (148, 120):
+            with (
+                self.subTest(serie=serie),
+                patch.dict(os.environ, {'SAP_SBH_DESPACHO_DRAFT_SERIES_FE': str(serie)}),
+                patch('apps.home.sap_despacho_payload.consultar_serie_documento', return_value=[
+                    dict(serie=serie, tipo_objeto='13', bloqueada='N', subtipo='--', indicador='33'),
+                ]) as consultar,
+            ):
+                documento = validar_documento({'DocObjectCode': '13', 'Series': 116}, 'FE')
+                self.assertEqual(documento['Series'], serie)
+                consultar.assert_called_once_with(serie, '33')

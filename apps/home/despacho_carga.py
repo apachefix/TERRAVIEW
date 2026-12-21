@@ -26,6 +26,10 @@ class CargaInvalida(ValueError):
     pass
 
 
+class UnidadAcuerdoInvalida(CargaInvalida):
+    pass
+
+
 def decimal_stock(valor):
     try:
         numero = Decimal(str(valor).replace(',', '.'))
@@ -279,6 +283,7 @@ def validar_configuracion(citacion, data, catalogos=None):
             producto = productos.get((linea, item))
             if not producto:
                 raise CargaInvalida('El producto/línea no pertenece al acuerdo SAP.')
+            unidad_sap = validar_unidad_acuerdo(producto)
             if (whs, item) in repetidos:
                 raise CargaInvalida('No repita el mismo estanque y producto dentro del acuerdo.')
             repetidos.add((whs, item))
@@ -314,7 +319,8 @@ def validar_configuracion(citacion, data, catalogos=None):
                 raise CargaInvalida('La suma de lotes debe coincidir con la cantidad del estanque/producto.')
             normalizados.append({'warehouse_code': whs, 'item_code': item,
                 'item_name': str(producto['item_name']), 'linea_acuerdo': linea,
-                'unidad_medida': unidad, 'cantidad': qty, 'lotes': seleccionados})
+                'unidad_medida': unidad, 'cantidad': qty, 'lotes': seleccionados,
+                **unidad_sap})
         qty = cantidad(raw.get('cantidad'))
         if sum(b['cantidad'] for b in normalizados) != qty:
             raise CargaInvalida('La suma de estanques debe coincidir con la cantidad operacional del acuerdo.')
@@ -335,6 +341,30 @@ def validar_configuracion(citacion, data, catalogos=None):
     return {'cantidad_total': total, 'zona_carga': zona, 'acuerdos': resultado}
 
 
+def validar_unidad_acuerdo(producto):
+    etiqueta = f"Acuerdo {producto.get('sap_abs_id')}, línea {producto.get('linea_acuerdo')}, artículo {producto.get('item_code')}"
+    try:
+        entrada = int(str(producto.get('uom_entry')))
+        inventario = int(str(producto.get('unidad_inventario_id')))
+        fila = int(str(producto.get('linea_acuerdo')))
+    except (TypeError, ValueError) as exc:
+        raise UnidadAcuerdoInvalida(f'{etiqueta}: falta identificador de unidad o línea SAP válida.') from exc
+    codigo = str(producto.get('uom_code') or '').strip()
+    catalogo = str(producto.get('uom_codigo_catalogo') or '').strip()
+    if entrada < 0 or fila < 0 or not codigo or codigo != catalogo:
+        raise UnidadAcuerdoInvalida(f'{etiqueta}: unidad del acuerdo ausente o incompatible con OUOM.')
+    if entrada != inventario:
+        raise UnidadAcuerdoInvalida(f'{etiqueta}: la unidad del acuerdo requiere una conversión a inventario que este despacho no tiene definida.')
+    factor = producto.get('cantidad_por_unidad')
+    try:
+        factor_valido = factor is None or decimal_stock(factor) == Decimal(1)
+    except CargaInvalida:
+        factor_valido = False
+    if not factor_valido:
+        raise UnidadAcuerdoInvalida(f'{etiqueta}: la conversión NumPerMsr debe estar definida como 1 para usar las cantidades de los lotes.')
+    return {'uom_entry': entrada, 'uom_code': codigo, 'agreement_row_number': fila}
+
+
 def preparar_payloads(citacion, configuracion):
     detalle = CITACION_DESPACHO_DETALLE.objects.get(CI_NID=citacion)
     tipo = str(detalle.CDD_CSALIDA_DOCUMENTO or '').upper()
@@ -351,6 +381,8 @@ def preparar_payloads(citacion, configuracion):
         for bloque in acuerdo['estanques']:
             payload['DocumentLines'].append({'ItemCode': bloque['item_code'],
                 'AgreementNo': int(acuerdo['sap_abs_id']), 'WarehouseCode': bloque['warehouse_code'],
+                'AgreementRowNumber': bloque['agreement_row_number'],
+                'UoMEntry': bloque['uom_entry'], 'UoMCode': bloque['uom_code'],
                 'Quantity': float(bloque['cantidad']), 'BatchNumbers': [
                     {'BatchNumber': lote['batch_number'], 'Quantity': float(lote['cantidad'])}
                     for lote in bloque['lotes']]})
@@ -385,7 +417,8 @@ def guardar_carga(citacion, data, usuario):
         acuerdo, _ = Acuerdo.objects.update_or_create(carga=carga, sap_abs_id=raw['sap_abs_id'], defaults={**valores, 'orden': orden})
         acuerdo.estanques.all().delete()
         for orden_tk, bloque in enumerate(raw['estanques'], 1):
-            estanque = Estanque.objects.create(acuerdo=acuerdo, orden=orden_tk, **{k: v for k, v in bloque.items() if k != 'lotes'})
+            campos = ('warehouse_code', 'item_code', 'item_name', 'linea_acuerdo', 'unidad_medida', 'cantidad')
+            estanque = Estanque.objects.create(acuerdo=acuerdo, orden=orden_tk, **{k: bloque[k] for k in campos})
             Lote.objects.bulk_create([Lote(estanque=estanque, **lote) for lote in bloque['lotes']])
         Draft.objects.update_or_create(acuerdo=acuerdo, defaults={
             'clave_idempotencia': f'SBH-CIT-{citacion.pk}-AGR-{acuerdo.sap_abs_id}',
@@ -411,7 +444,8 @@ def estado_carga(citacion):
                 'cliente_codigo': a.cliente_codigo, 'cliente_nombre': a.cliente_nombre,
                 'oc_cliente': a.oc_cliente, 'cantidad': str(a.cantidad),
                 'planificacion': grupos.get(a.sap_abs_id, []),
-                'draft': {'estado': a.draft.estado, 'docentry': a.draft.docentry, 'docnum': a.draft.docnum},
+                'draft': {'estado': a.draft.estado, 'docentry': a.draft.docentry, 'docnum': a.draft.docnum,
+                          'error': a.draft.error},
                 'estanques': [{**{k: str(getattr(tk, k)) for k in ('warehouse_code', 'item_code', 'item_name', 'linea_acuerdo', 'unidad_medida', 'cantidad')},
                     'lotes': [{'batch_number': l.batch_number, 'cantidad': str(l.cantidad),
                         'stock_snapshot': str(l.stock_snapshot), 'fecha_vencimiento': l.fecha_vencimiento.isoformat() if l.fecha_vencimiento else None}
@@ -430,8 +464,20 @@ def estado_carga(citacion):
             bloque['warehouse_code'] = datos_legacy.get('ACD_ESTANQUE_ORIGEN') or ''
             if datos_legacy.get('ACD_INTERMES_ID') and bloque['cantidad']:
                 bloque['lotes'] = [{'batch_number': datos_legacy['ACD_INTERMES_ID'], 'cantidad': bloque['cantidad']}]
+    estados = {(a.get('draft') or {}).get('estado') for a in acuerdos}
+    errores = [f"Acuerdo {a['numero_acuerdo']}: {a['draft']['error']}" for a in acuerdos if (a.get('draft') or {}).get('error')]
+    accion = 'Enviar siguiente etapa'
+    if 'INCIERTO' in estados:
+        accion = 'Conciliar borrador SAP'
+    elif 'ERROR' in estados:
+        accion = 'Reintentar creación de borrador SAP'
+    mensaje = MENSAJE_PREPARADO if carga else 'Distribuya la cantidad operacional entre acuerdos y lotes.'
+    if errores:
+        mensaje = ' '.join(errores)
     return {'version': carga.version if carga else 0, 'guardado': bool(carga), 'hoy': timezone.localdate().isoformat(),
+        'edicion_permitida': not estados.difference({'PREPARADO', None}), 'accion_disponible': accion,
         'legacy': all(f['legacy'] for filas in grupos.values() for f in filas),
         'cantidad_total': str(carga.cantidad_total if carga else detalle.CDD_NCANTIDAD_INTENTADA_DESPACHAR or ''),
         'zona_carga': carga.zona_carga if carga else datos_legacy.get('ACD_ZONA_CARGA', ''), 'acuerdos': acuerdos,
-        'puede_avanzar': bool(carga) and not any((a.get('draft') or {}).get('estado') in {'ENVIANDO', 'INCIERTO'} for a in acuerdos), 'mensaje': MENSAJE_PREPARADO if carga else 'Distribuya la cantidad operacional entre acuerdos y lotes.'}
+        'puede_avanzar': bool(carga) and 'ENVIANDO' not in estados,
+        'mensaje': mensaje}

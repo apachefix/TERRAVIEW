@@ -9,6 +9,41 @@ from .models import (
 )
 from .despacho_carga import CargaInvalida, preparar_payloads, validar_ambito
 from .sap_despacho import serializar_asignaciones_sap_planificadas
+from .sap_despacho_carga import consultar_serie_documento
+from apps.integrations.sap_b1.sap_config import company_value
+
+
+def validar_documento(payload, tipo, series=None, indicator=None):
+    reglas = {'GD': ('15', '52'), 'FE': ('13', '33'), 'FE_RESERVA': ('13', '33')}
+    if tipo not in reglas:
+        raise CargaInvalida('Falta definir el tipo de documento de salida.')
+    objeto, indicador = reglas[tipo]
+    if str(payload.get('DocObjectCode')) != objeto:
+        raise CargaInvalida('El tipo de borrador no coincide con la salida planificada.')
+    if indicator is not None and str(indicator) != indicador:
+        raise CargaInvalida(f'El indicador {indicator} es incompatible con {tipo}; corresponde {indicador}.')
+    # FE requiere su serie explícita por ambiente. GD conserva la serie general.
+    respaldo = None if tipo == 'FE' else payload.get('Series')
+    serie = series if series is not None else company_value(
+        2, f'DESPACHO_DRAFT_SERIES_{tipo}', default=respaldo)
+    try:
+        serie = int(serie)
+    except (ValueError, TypeError) as exc:
+        raise CargaInvalida(f'Falta una serie SAP válida para {tipo}.') from exc
+    if serie <= 0:
+        raise CargaInvalida(f'Falta una serie SAP válida para {tipo}.')
+    try:
+        filas = consultar_serie_documento(serie, indicador)
+    except Exception as exc:
+        raise CargaInvalida(f'No se pudo verificar en SAP la serie {serie} y el indicador {indicador}. No se enviará el borrador.') from exc
+    if len(filas) != 1:
+        raise CargaInvalida(f'No se pudo verificar la serie SAP {serie} para {tipo}. Revise su configuración.')
+    fila = filas[0]
+    if (str(fila['tipo_objeto']) != objeto or fila['bloqueada'] != 'N'
+            or str(fila['subtipo'] or '--').strip() != '--'
+            or str(fila['indicador']) != indicador):
+        raise CargaInvalida(f'Serie SAP {serie} incompatible con {tipo}, objeto {objeto} e indicador {indicador}. Defina la serie correcta antes de reintentar.')
+    return {'Series': serie, 'Indicator': indicador}
 
 
 def _datos_operacion(citacion):
@@ -31,7 +66,7 @@ def construir_payload_despacho(
     datos_documento=None,
     camion=None,
     series=None,
-    indicator="52",
+    indicator=None,
 ):
     """Retorna un payload por AbsID, validando invariantes sin tocar SAP.
 
@@ -105,6 +140,8 @@ def construir_payload_despacho(
         if not acuerdo:
             raise CargaInvalida("Payload sin acuerdo SAP de origen.")
         snap = snapshot_by_abs.get(str(abs_id), {})
+        tipo = str(detalle.CDD_CSALIDA_DOCUMENTO or '').strip().upper()
+        documento = validar_documento(payload, tipo, series, indicator)
         card_code = str(
             acuerdo.get("cliente_codigo")
             or snap.get("cliente_codigo")
@@ -115,8 +152,7 @@ def construir_payload_despacho(
             raise CargaInvalida("Falta CardCode SAP.")
         payload.update(
             {
-                "ReserveInvoice": "tNO",
-                "Indicator": str(indicator or "").strip(),
+                **documento,
                 "U_NXIndTras": tipo_traslado,
                 "U_NXTipoDesp": tipo_despacho,
                 "U_NXRutTransporte": rut_transportista,
@@ -129,10 +165,12 @@ def construir_payload_despacho(
                 "U_NXOC": str(acuerdo.get("oc_cliente") or snap.get("oc_cliente") or "").strip(),
                 "U_NXFechaOC": str(datos_documento.get("fecha_oc") or "").strip(),
                 "CardCode": card_code,
-                "DocObjectCode": "15",
-                "Series": int(series if series is not None else payload.get("Series")),
             }
         )
+        destino = str(getattr(detalle, 'CDD_CDESTINO', '') or '').strip()
+        if not destino:
+            raise CargaInvalida('Falta la dirección de despacho SAP de la citación (ShipToCode).')
+        payload['ShipToCode'] = destino
         doc_date = str(datos_documento.get("doc_date") or "").strip()
         if doc_date:
             payload["DocDate"] = doc_date
