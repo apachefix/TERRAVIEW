@@ -14,6 +14,7 @@ class FakeSapServiceLayerClient:
     posted_payloads = []
     purchase_order = {
         "CardCode": "P0001",
+        "DocCurrency": "USD",
         "DocDate": "2026-06-12",
         "DocDueDate": "2026-06-12",
         "TaxDate": "2026-06-12",
@@ -56,6 +57,8 @@ class GoodsReceiptDraftActionDatesTestCase(SimpleTestCase):
             "ItemCode": "800034",
             "OpenQuantity": 100,
             "LineStatus": "bost_Open",
+            "UnitPrice": 1, "Currency": "USD", "DiscountPercent": 0,
+            "UoMCode": "MT", "UoMEntry": 2, "UnitsOfMeasurment": 1,
         }
         self.usuario = SimpleNamespace(id=7, username="qa.user", is_superuser=True)
 
@@ -68,6 +71,8 @@ class GoodsReceiptDraftActionDatesTestCase(SimpleTestCase):
 
     def _dependencias(self, fechas):
         stack = ExitStack()
+        stack.enter_context(patch('apps.integrations.sap_b1.recepcion_valorizacion.configuracion_moneda',
+            return_value={'moneda_local': 'USD', 'decimales': 2}))
         stack.enter_context(patch.dict("os.environ", {"SAP_ENVIRONMENT": "QA"}, clear=False))
         stack.enter_context(patch.object(sap_recepcion, "_latest_detail", return_value=self.detalle))
         stack.enter_context(patch.object(sap_recepcion, "_resolve_doc_entry", return_value=3249))

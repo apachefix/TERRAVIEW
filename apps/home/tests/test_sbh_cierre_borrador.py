@@ -22,6 +22,11 @@ class CierreBorradorTests(TransactionTestCase):
     derivar = fixtures.IngresoSbhTests.derivar
     def setUp(self):
         fixtures.IngresoSbhTests.setUp(self)
+        # Estos dobles mínimos aíslan lotes y transiciones. La validación
+        # comercial completa se ejercita con el servidor SAP simulado de
+        # test_recepcion_sbh_valorizacion y test_sbh_cierre_sin_sui.
+        patch.object(s, '_condiciones_comerciales', return_value={}).start()
+        patch.object(s, '_verificar_comerciales').start()
         patch.object(s, '_articulo_requiere_lote_ingreso', return_value=False).start()
         # Estas pruebas generales conservan la variante de muestreo en planta.
         self.citacion.CI_BMUESTREO_PATIO = False
@@ -727,7 +732,7 @@ class CierreBorradorTests(TransactionTestCase):
                         esperado = 200
                     if caso == 'sui_distinto':
                         self.assertIn('U_SUI', primero.json()['message'])
-                        self.assertIsNone(registro.docentry)
+                        self.assertEqual(registro.docentry, 123)
                     reintento = self.client.post(url)
                     self.assertEqual(reintento.status_code, esperado, reintento.content)
                     self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion,

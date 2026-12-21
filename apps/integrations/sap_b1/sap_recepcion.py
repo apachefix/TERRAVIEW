@@ -2209,6 +2209,14 @@ def build_goods_receipt_draft_preview(
                 "falta codigo producto SAP."
             )
 
+        valorizacion = None
+        if not errors and quantity and base_line is not None and citacion.EP_NID_id == 2:
+            from . import recepcion_valorizacion
+            try:
+                valorizacion = recepcion_valorizacion.condiciones(purchase_order, selected_line, quantity, citacion.EP_NID_id)
+                source_data['valorizacion'] = valorizacion
+            except ValueError as exc:
+                errors.append(str(exc))
         if not errors and quantity and base_line is not None:
             document_line = {
                 "LineNum": 0,
@@ -2251,7 +2259,9 @@ def build_goods_receipt_draft_preview(
                     if _clean_text(valor)
                 })
 
-            if line_total not in [None, ""]:
+            if valorizacion:
+                document_line.update(recepcion_valorizacion.campos_linea(valorizacion))
+            elif line_total not in [None, ""]:
                 document_line["LineTotal"] = (
                     _json_safe(line_total)
                 )
@@ -2270,6 +2280,9 @@ def build_goods_receipt_draft_preview(
                     document_line
                 ],
             }
+            if valorizacion:
+                payload['DocCurrency'] = valorizacion['moneda']
+                payload['DiscountPercent'] = float(valorizacion['descuento_documento'])
             if aplica_documentos_prosesa:
                 udf_transporte = {
                     "U_NXNombreTransporte": datos_transporte.get("nombre_transporte"),
@@ -2670,6 +2683,7 @@ def build_goods_receipt_draft_update_with_salida_lote(
         peso_salida if peso_salida not in [None, ""] else get_exit_weight_from_citation(citacion)
     )
     cantidad_sap = convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida_kg)
+    unidad_sap = UNIDAD_SAP_TONELADA_METRICA
     lote = _clean_text(lote)
     enviar_lote = _enviar_lote_en_update_draft_recepcion(citacion) if enviar_lote is None else bool(enviar_lote)
     if es_recepcion_estanque_sbh(citacion):
@@ -2692,7 +2706,8 @@ def build_goods_receipt_draft_update_with_salida_lote(
         errors.append("No se puede actualizar SAP: falta pesaje de salida.")
     else:
         validations.append(f"Peso salida real: {_json_safe(peso_salida_kg)} kg")
-        validations.append(f"Cantidad SAP: {_json_safe(cantidad_sap)} MT")
+        if not es_recepcion_estanque_sbh(citacion):
+            validations.append(f"Cantidad SAP: {_json_safe(cantidad_sap)} MT")
     if enviar_lote and not lote:
         errors.append("No se pudo obtener lote SAP para el producto.")
     elif enviar_lote:
@@ -2701,12 +2716,28 @@ def build_goods_receipt_draft_update_with_salida_lote(
         validations.append("Lote manual en SAP: no se enviaran BatchNumbers.")
 
     payload: Dict[str, Any] = {}
+    comercial_actualizado = None
+    if not errors and es_recepcion_estanque_sbh(citacion):
+        comercial_actualizado = build_goods_receipt_draft_preview(
+            citacion, origen_cantidad=ORIGEN_CANTIDAD_PESO_GUIA,
+            cantidad_informada=peso_salida_kg, lotes_locales=True,
+        )
+        errors.extend(comercial_actualizado.get('errors') or [])
     if not errors:
         document_line = {
             "LineNum": 0,
             "ItemCode": item_code,
             "Quantity": _json_safe(cantidad_sap),
         }
+        if comercial_actualizado:
+            actual = comercial_actualizado['payload']['DocumentLines'][0]
+            for campo in ('BaseType', 'BaseEntry', 'BaseLine', 'UnitPrice', 'DiscountPercent',
+                          'Currency', 'UoMEntry', 'UoMCode', 'UnitsOfMeasurment', 'Quantity'):
+                if campo in actual:
+                    document_line[campo] = actual[campo]
+            cantidad_sap = _as_decimal(document_line['Quantity'])
+            unidad_sap = document_line['UoMCode']
+            validations.append(f"Cantidad SAP: {_json_safe(cantidad_sap)} {unidad_sap}")
         if es_recepcion_estanque_sbh(citacion) and _clean_text(line.get("WarehouseCode")):
             document_line["WarehouseCode"] = _clean_text(line.get("WarehouseCode"))
         if enviar_lote:
@@ -2719,6 +2750,9 @@ def build_goods_receipt_draft_update_with_salida_lote(
                 }
             ]
         payload = {"DocumentLines": [document_line]}
+        if comercial_actualizado:
+            for campo in ('DocCurrency', 'DiscountPercent'):
+                payload[campo] = comercial_actualizado['payload'][campo]
         if es_recepcion_estanque_sbh(citacion):
             # El PATCH conserva los datos funcionales ya usados para crear el
             # Draft. Preview y envio real consumen este mismo payload.
@@ -2747,7 +2781,7 @@ def build_goods_receipt_draft_update_with_salida_lote(
             "peso_salida": _json_safe(peso_salida_kg),
             "peso_salida_kg": _json_safe(peso_salida_kg),
             "cantidad_sap": _json_safe(cantidad_sap),
-            "unidad_sap": UNIDAD_SAP_TONELADA_METRICA,
+            "unidad_sap": unidad_sap,
             "lote_enviado": lote_enviado,
             "modo_lote": modo_lote,
             "endpoint": f"/Drafts({docentry})" if docentry else "",

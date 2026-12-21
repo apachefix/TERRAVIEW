@@ -513,6 +513,16 @@ class SapRecepcionEstanqueSbhLoteEndpointTests(TestCase):
 
 class SapRecepcionEstanqueSbhOrdenFinalTests(TestCase):
     def setUp(self):
+        preview = patch.object(sap_recepcion, 'build_goods_receipt_draft_preview',
+            side_effect=lambda *args, **kwargs: {'errors': [], 'payload': {
+                'DocCurrency': 'USD', 'DiscountPercent': 0, 'DocumentLines': [{
+                    'BaseType': 22, 'BaseEntry': 100, 'BaseLine': 0,
+                    'Quantity': float(Decimal(str(kwargs['cantidad_informada'])) / 1000),
+                    'UnitPrice': 1, 'DiscountPercent': 0, 'Currency': 'USD',
+                    'UoMEntry': 2, 'UoMCode': 'MT', 'UnitsOfMeasurment': 1,
+                }]}})
+        preview.start()
+        self.addCleanup(preview.stop)
         self.citacion = SimpleNamespace(
             pk=38782,
             id=38782,

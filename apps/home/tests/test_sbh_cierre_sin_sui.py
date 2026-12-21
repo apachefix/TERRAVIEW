@@ -5,6 +5,7 @@ Ejecutar con apps.home.tests.run_sap_empresa_aislamiento.
 import copy
 import json
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -94,9 +95,10 @@ class CierrePatioSinSuiTests(TransactionTestCase):
             CI_NID=self.citacion, EP_NID_id=2, PL_NID=self.plan, US_NID=self.actor,
             OPL_CPASO='Pesaje Salida', OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
         )
-        self.original = dict(sbh_transporte.cabecera(self.citacion), DocumentLines=[{
+        self.original = dict(sbh_transporte.cabecera(self.citacion), DocCurrency='USD', DiscountPercent=0, DocumentLines=[{
             'ItemCode': '980047', 'WarehouseCode': self.destino, 'BaseEntry': 100,
-            'BaseLine': 0, 'Quantity': 25, 'UoMCode': 'MT',
+            'BaseType': 22, 'BaseLine': 0, 'Quantity': 25, 'UoMCode': 'MT', 'UoMEntry': 2,
+            'UnitPrice': 1, 'DiscountPercent': 0, 'Currency': 'USD', 'UnitsOfMeasurment': 1,
         }])
         self.registro = INGRESO_SAP_SBH.objects.create(
             CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
@@ -112,7 +114,8 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.contador = 119
         self.borrador = copy.deepcopy(self.original)
         self.linea_pedido = dict(ItemCode='980047', LineNum=0, Quantity=50,
-                                 OpenQuantity=50, UoMCode='MT', LineStatus='bost_Open')
+                                 OpenQuantity=50, UoMCode='MT', LineStatus='bost_Open',
+                                 UoMEntry=2, UnitPrice=1, DiscountPercent=0, Currency='USD', UnitsOfMeasurment=1)
         config = SimpleNamespace(company_db=get_sap_company_db(2), username='QA')
         for objeto, nombre, valor in (
             (s, 'construir', fixtures.CONSTRUIR),
@@ -150,6 +153,8 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.client.force_login(self.cd)
 
     def _hana(self, sql, params, **kwargs):
+        if 'FROM OADM' in sql:
+            return [{'moneda_local': 'USD', 'decimales': 2}]
         if '"POR1"' in sql:
             return [{'ItemCode': '980047', 'OpenQty': 50, 'unitMsr': 'MT'}]
         if '"OPDN"' in sql:
@@ -174,7 +179,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         if path == f"Warehouses('{self.destino}')":
             return {'WarehouseCode': self.destino, 'Inactive': 'tNO'}
         if path == 'PurchaseOrders(100)':
-            return {'CardCode': 'TEST', 'DocumentLines': [copy.deepcopy(self.linea_pedido)]}
+            return {'CardCode': 'TEST', 'DocCurrency': 'USD', 'DocumentLines': [copy.deepcopy(self.linea_pedido)]}
         if path == f'Drafts({self.borrador_id})':
             return dict(DocumentStatus='bost_Open', **copy.deepcopy(self.borrador))
         if path.startswith('PurchaseDeliveryNotes?'):
@@ -187,16 +192,19 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self._sin_confirmacion()
         self.assertEqual(endpoint, f'Drafts({self.borrador_id})')
         self.borrador = copy.deepcopy(payload)
+        linea = self.borrador['DocumentLines'][0]
+        linea['LineTotal'] = float((Decimal(str(linea['Quantity'])) * Decimal(str(linea['UnitPrice']))
+            * (1 - Decimal(str(linea['DiscountPercent'])) / 100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
         self.reservas.update(b['BatchNumber'] for b in payload['DocumentLines'][0].get('BatchNumbers', []))
         self.registro.refresh_from_db()
         self.assertEqual(self.registro.preparacion['lote_automatico_cierre']['batch_numbers'],
                          payload['DocumentLines'][0]['BatchNumbers'])
         return {'status_code': 204}
 
-    def _sin_confirmacion(self):
+    def _sin_confirmacion(self, docentry=None):
         self.registro.refresh_from_db()
         self.assertNotEqual(self.registro.estado, 'CONFIRMADO')
-        self.assertIsNone(self.registro.docentry)
+        self.assertEqual(self.registro.docentry, docentry)
         self.assertFalse(self._salidas().exists())
 
     def _convertir(self, endpoint, payload, **kwargs):
@@ -204,7 +212,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.assertEqual(endpoint, 'DraftsService_SaveDraftToDocument')
         self.assertEqual(payload, {'Document': {'DocEntry': self.borrador_id}})
         self.documento = dict(DocEntry=90001, DocNum=90002,
-                              **copy.deepcopy(self.client_sap.patch_json.call_args.args[1]))
+                              **copy.deepcopy(self.borrador))
         self.visible = True
         return {'status_code': 204, 'data': {}}
 
@@ -333,6 +341,9 @@ class CierrePatioSinSuiTests(TransactionTestCase):
 
     def test_ingreso_existente_se_verifica_sin_patch_ni_conversion(self):
         self.documento = s.construir(self.citacion, final=True, requiere_apertura=False)
+        linea = self.documento['DocumentLines'][0]
+        linea['LineTotal'] = float((Decimal(str(linea['Quantity'])) * Decimal(str(linea['UnitPrice']))
+            * (1 - Decimal(str(linea['DiscountPercent'])) / 100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
         self.documento.update(DocEntry=90001, Comments=f'TerraView SBH ingreso {self.registro.clave}')
         self.visible = True
         self.assertEqual(self.cerrar().status_code, 200)
@@ -390,7 +401,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         respuesta = self.cerrar()
         self.assertEqual(respuesta.status_code, 409)
         self.assertIn('Quantity', respuesta.json()['message'])
-        self._sin_confirmacion()
+        self._sin_confirmacion(docentry=90001)
         self.assertEqual(self.cerrar().status_code, 409)
         self.client_sap.post_json.assert_called_once()
 
