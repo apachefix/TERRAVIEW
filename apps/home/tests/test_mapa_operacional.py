@@ -15,7 +15,7 @@ from apps.home import views
 from apps.home.models import (
     CALENDARIO, CAMION, CAMION_PATIO, CAMPO, CITACION, DATO_OPERACION,
     DETALLE_SECUENCIA, EMPRESA, ETAPA, ETAPA_LOG, OPERACION_PLANTA_LOG,
-    PERFIL, PERFIL_USUARIO, PLANIFICACION, RESULTADO_CALIDAD_OPERACION,
+    MUESTREO_PATIO, PERFIL, PERFIL_USUARIO, PLANIFICACION, RESULTADO_CALIDAD_OPERACION,
     SECUENCIA, SYSLOGGER, USERS_EMPRESA,
 )
 from apps.home.services.mapa_operacional import obtener_estado_mapa_operacional
@@ -145,6 +145,8 @@ class MapaOperacionalTests(TestCase):
                                      ('DESPACHO', 'EST_SBH_CLIENTE', 'ACD_ESTANQUE_ORIGEN')]:
             with self.subTest(tipo=tipo):
                 c = self.cita(2, tipo)
+                if tipo == 'DESPACHO':
+                    self.log(c, 'Aprobar Inicio de Carga')
                 for paso in ('Pesaje Entrada', 'Toma de muestra', 'Analisis y calidad', 'Resultado Calidad'):
                     self.log(c, paso)
                 self.dato(c, 'OP_CICLO_DESCARGA', {'inicio_descarga': timezone.now().isoformat()})
@@ -353,6 +355,7 @@ class MapaOperacionalTests(TestCase):
         self.assertEqual(t['zona_operacional'], 'ESPERA_CALIDAD')
         self.assertEqual(t['zona'], 'ZONA_ESPERA')
         self.assertEqual(t['detalle_secuencia_id'], d.id)
+        self.assertEqual(t['etapa'], 'Analisis y calidad')
         self.assertEqual(t['inicio_etapa'], log.EL_FFECHAINICIO.isoformat())
 
     def test_empresa_plan_o_secuencia_inconsistente_no_filtra(self):
@@ -370,6 +373,8 @@ class MapaOperacionalTests(TestCase):
                 secuencia.save(update_fields=['SE_CCODIGO', 'SE_CNOMBRE'])
                 c = self.cita(empresa, tipo)
                 self.log(c, 'Pesaje Entrada')
+                if codigo == 'EST_SBH_CLIENTE':
+                    self.log(c, 'Aprobar Inicio de Carga')
                 for paso in ('Toma de muestra', 'Analisis y calidad', 'Resultado Calidad'):
                     if paso in reglas:
                         self.log(c, paso)
@@ -384,6 +389,29 @@ class MapaOperacionalTests(TestCase):
                 self.assertEqual(t['zona_operacional'], 'CARGA' if tipo == 'DESPACHO' else 'DESCARGA')
                 self.assertEqual(t['color'], 'azul' if tipo == 'DESPACHO' else 'verde')
 
+    def test_precarga_inspeccion_despacho_y_muestreo_patio_vigente(self):
+        despacho = self.cita(2, 'DESPACHO')
+        self.log(despacho, 'Pesaje Entrada')
+        self.assertEqual(self.camion(2)['paso_operacional'], 'Aprobar Inicio de Carga')
+        self.dato(despacho, views.CAMPO_APROBAR_INICIO_CARGA, {'resultado': 'RECHAZADO'})
+        self.assertEqual(self.camion(2)['paso_operacional'], 'Confirmar Salida')
+        recepcion = self.cita(2, CI_BMUESTREO_PATIO=True)
+        self.log(recepcion, 'Pesaje Entrada')
+        camion = CAMION_PATIO.objects.create(
+            EP_NID=recepcion.EP_NID, CI_NID=recepcion, CPA_CPATENTE='QA1234',
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            US_GUARDIA_ID=self.user, US_ASOCIA_ID=self.user,
+            CPA_FFECHAASOCIACION=timezone.now(),
+        )
+        MUESTREO_PATIO.objects.create(
+            EP_NID=recepcion.EP_NID, CI_NID=recepcion, CPA_NID=camion, patente='QA1234',
+            inicio=timezone.now(), termino=timezone.now(), resultado='APROBADO',
+            usuario_resultado=self.user, fecha_resultado=timezone.now(),
+        )
+        t = next(t for t in obtener_estado_mapa_operacional(2)['camiones'] if t['citacion_id'] == recepcion.pk)
+        self.assertEqual(t['paso_operacional'], 'Ciclo Descarga')
+        self.assertNotEqual(t['etapa'], 'En espera de resultados de calidad')
+
     def test_espera_calidad_no_cambia_kpi_ni_reloj(self):
         c = self.cita(2)
         self.log(c, 'Pesaje Entrada')
@@ -391,6 +419,8 @@ class MapaOperacionalTests(TestCase):
         data = obtener_estado_mapa_operacional(2)
         t = data['camiones'][0]
         self.assertEqual(t['paso_operacional'], 'Analisis y calidad')
+        self.assertEqual(t['etapa'], 'En espera de resultados de calidad')
+        self.assertEqual(t['responsable'], 'CALIDAD')
         self.assertEqual(t['zona'], 'ZONA_ESPERA')
         self.assertEqual(t['inicio_etapa'], muestra.OPL_FFECHAREGISTRO.isoformat())
         self.assertEqual(data['kpis']['calidad'], 1)
@@ -399,6 +429,123 @@ class MapaOperacionalTests(TestCase):
         t = self.camion(2)
         self.assertEqual(t['paso_operacional'], 'Resultado Calidad')
         self.assertEqual(t['zona'], 'ZONA_ESPERA')
+
+    def test_inicio_y_cambio_empresa_abren_mapa_con_empresa_activa(self):
+        self.user.set_password('synthetic-map-pass')
+        self.user.save(update_fields=['password'])
+        response = self.client.post(reverse('login'), {
+            'username': self.user.username, 'password': 'synthetic-map-pass',
+        }, follow=True)
+        self.assertEqual(response.redirect_chain[-1], (reverse('seleccionar_empresa'), 302))
+        for empresa in (1, 2):
+            with self.subTest(empresa=empresa):
+                response = self.client.get(reverse('cambiar_empresa', args=[empresa]), follow=True)
+                mapa = reverse('dashboard_grafico') + f'?_empresa_id={empresa}'
+                self.assertEqual(response.redirect_chain[-1], (mapa, 302))
+                self.assertContains(response, 'Mapa Operacional de Planta')
+                self.assertContains(response, f'href="{mapa}"')
+                self.assertNotContains(response, 'Panel principal')
+                self.assertEqual(self.client.session['empresa_id'], empresa)
+                self.assertRedirects(self.client.get(reverse('home')), mapa)
+        for empresa in (1, 2):
+            romana = get_user_model().objects.create_user(f'romana_inicio_{empresa}')
+            USERS_EMPRESA.objects.create(US_NID=romana, EP_NID=self.empresas[empresa])
+            perfil = PERFIL.objects.create(US_NID=romana, PR_CCODIGO='OPERADOR ROMANA', PR_CNOMBRE='OPERADOR ROMANA')
+            PERFIL_USUARIO.objects.create(US_NID=romana, PR_NID=perfil)
+            self.client.force_login(romana)
+            response = self.client.get(reverse('home'), follow=True)
+            self.assertContains(response, 'Ver planta')
+            self.assertNotContains(response, 'Panel principal')
+            self.assertContains(response, f'data-empresa="{empresa}"')
+
+    def test_estado_calidad_comparte_etiqueta_con_seguimiento_solo_si_pendiente(self):
+        self.client.force_login(self.user)
+        citas = []
+        for i, (muestra, estado) in enumerate(((False, 'PENDIENTE'), (True, 'PENDIENTE'), (True, 'APROBADO'))):
+            c = self.cita(2, CI_CNUMERODOCUMENTO=f'8800{i}')
+            self.dato(c, 'ING_PATENTE', f'QA000{i}')
+            self.log(c, 'Pesaje Entrada')
+            if muestra:
+                self.log(c, 'Toma de muestra')
+            RESULTADO_CALIDAD_OPERACION.objects.create(
+                EP_NID=c.EP_NID, PL_NID=c.PL_NID, CI_NID=c,
+                RCO_CESTADO=estado, RCO_FINICIO=timezone.now(),
+            )
+            citas.append(c.pk)
+        por_id = {t['citacion_id']: t for t in obtener_estado_mapa_operacional(2)['camiones']}
+        etiqueta = 'En espera de resultados de calidad'
+        response = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+        self.assertEqual(response.status_code, 200)
+        seguimiento = {t['citacion_id']: t for t in response.context['camiones']}
+        for i, pk in enumerate(citas):
+            self.assertEqual(por_id[pk]['etapa'] == etiqueta, i == 1)
+            self.assertEqual(seguimiento[pk]['estado_actual'] == etiqueta, i == 1)
+            self.assertEqual(json.loads(seguimiento[pk]['detalle_json'])['etapa_actual'] == etiqueta, i == 1)
+        self.assertEqual(por_id[citas[1]]['paso_operacional'], 'Analisis y calidad')
+        self.assertEqual(por_id[citas[1]]['responsable'], 'CALIDAD')
+        self.assertEqual(seguimiento[citas[1]]['responsable_actual'], 'CALIDAD')
+        self.assertContains(response, etiqueta)
+
+    def test_aprobacion_y_rechazo_en_el_mapa_comparten_el_estado_de_seguimiento(self):
+        from apps.home.services import calidad_service
+        self.client.force_login(self.user)
+        inicio = timezone.now() - timedelta(hours=2)
+
+        def crear_recepcion(guia):
+            c = self.cita(2, CI_CNUMERODOCUMENTO=guia, CI_BMUESTREO_PATIO=False)
+            self.dato(c, 'ING_PATENTE', 'QA' + guia)
+            SYSLOGGER.objects.filter(EP_NID=c.EP_NID, LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+                                      LOG_CADD1=str(c.id)).update(LOG_FFECHAREGISTRO=inicio)
+            camion = CAMION_PATIO.objects.create(
+                EP_NID=c.EP_NID, CI_NID=c, CPA_CPATENTE='QA' + guia,
+                CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION, US_GUARDIA_ID=self.user,
+            )
+            self.log(c, 'Pesaje Entrada')
+            self.log(c, 'Toma de muestra')
+            etapa = ETAPA.objects.create(EP_NID=c.EP_NID, ET_CTIPO='OPERACION', ET_CCODIGO='ANALISIS_CALIDAD',
+                                         ET_CNOMBRE='Analisis y calidad', ET_NCANTIDADMAXIMA=10)
+            DETALLE_SECUENCIA.objects.create(US_NID=self.user, EP_NID=c.EP_NID, SC_NID=c.SC_NID,
+                                             ET_NID=etapa, SE_NPASO=3, SE_BHABILITADO=True)
+            ETAPA_LOG.objects.create(CI_NID=c, EP_NID=c.EP_NID, SC_NID=c.SC_NID, ET_NID=etapa,
+                                      EL_FFECHAINICIO=timezone.now())
+            calidad_service.asegurar_calidad_iniciada(c, self.user)
+            return c, camion
+
+        def comprobar(c, etiqueta, zona):
+            camion = next(t for t in obtener_estado_mapa_operacional(2)['camiones'] if t['citacion_id'] == c.id)
+            self.assertEqual(camion['etapa'], etiqueta)
+            self.assertEqual(camion['zona'], zona)
+            self.assertAlmostEqual(camion['segundos_planta'], 7200, delta=5)
+            response = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+            fila = next(t for t in response.context['camiones'] if t['citacion_id'] == c.id)
+            self.assertEqual(fila['estado_actual'], etiqueta)
+            return camion
+
+        def decidir(c, estado):
+            with patch.object(calidad_service, '_agendar_borrador_sap_recepcion_aprobada'):
+                calidad_service.procesar_resultado_calidad(
+                    c, estado, RESULTADO_CALIDAD_OPERACION.Origen.MANUAL_CALIDAD,
+                    observacion='Resultado sintético', usuario=self.user,
+                    responsable_sistema='MANUAL_CALIDAD', enviar_draft_post_commit=False,
+                )
+
+        aprobada, _ = crear_recepcion('11901')
+        comprobar(aprobada, 'En espera de resultados de calidad', 'ZONA_ESPERA')
+        decidir(aprobada, 'APROBADO')
+        self.assertEqual(comprobar(aprobada, 'Resultado Calidad', 'ZONA_ESPERA')['paso_operacional'], 'Resultado Calidad')
+        self.log(aprobada, 'Resultado Calidad')
+        comprobar(aprobada, 'Pendiente de iniciar descarga', 'ZONA_ESPERA')
+        self.dato(aprobada, 'OP_CICLO_DESCARGA', {'inicio_descarga': timezone.now().isoformat()})
+        comprobar(aprobada, 'Ciclo Descarga', 'ZONA_CARGA_DESCARGA')
+
+        rechazada, camion = crear_recepcion('11902')
+        decidir(rechazada, 'RECHAZADO')
+        comprobar(rechazada, 'Camión autorizado para salir de planta por rechazo de calidad', 'ZONA_ESPERA')
+        camion.CPA_CESTADO = CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA
+        camion.save(update_fields=['CPA_CESTADO'])
+        self.assertNotIn(rechazada.id, [t['citacion_id'] for t in obtener_estado_mapa_operacional(2)['camiones']])
+        response = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+        self.assertNotIn(rechazada.id, [t['citacion_id'] for t in response.context['camiones']])
 
     def test_plano_vacio_y_zonas_sin_coordenadas(self):
         self.client.force_login(self.user)
@@ -425,6 +572,8 @@ class MapaOperacionalTests(TestCase):
                     tipo = 'DESPACHO' if i % 2 else 'RECEPCION'
                     c = self.cita(empresa, tipo)
                     self.log(c, 'Pesaje Entrada')
+                    if empresa == 2 and tipo == 'DESPACHO':
+                        self.log(c, 'Aprobar Inicio de Carga')
                     for paso in ('Toma de muestra', 'Analisis y calidad', 'Resultado Calidad'):
                         self.log(c, paso)
                     if i % 3:

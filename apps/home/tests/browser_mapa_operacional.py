@@ -29,7 +29,7 @@ def html(empresa, empty=False, static_origin=None):
     truck = {'empresa_id': empresa, 'empresa': 'TERRAMAR CHILE' if empresa == 1 else 'ACEITES SBH',
              'tipo': 'RECEPCION', 'etapa': 'Ciclo Descarga', 'estado': 'EN PROCESO',
              'secuencia': 'RECEPCION_TERRAMAR' if empresa == 1 else 'RECEPCION_ESTANQUE_SBH',
-             'secuencia_nombre': 'Secuencia de prueba', 'segundos_etapa': 75,
+             'secuencia_nombre': 'Secuencia de prueba', 'segundos_etapa': 75, 'segundos_planta': 7200,
              'inicio_etapa': '2026-10-04T10:00:00-03:00', 'timer_activo': True,
              'eventos': [], 'trazabilidad_url': '/trazabilidad/buscar/'}
     payload = {'empresa_id': empresa, 'empresa': truck['empresa'], 'generado_en': '2026-10-04T10:01:15-03:00',
@@ -78,9 +78,9 @@ const image = document.getElementById('mapa-imagen').getBoundingClientRect();
 const physical = [...document.querySelectorAll('#mapa-capa .mapa-zona')].filter(z => !z.hidden);
 for (const z of physical) {
   const config = window.payload.zonas.find(c => c.codigo === z.dataset.zona), r = z.getBoundingClientRect();
-  for (const [actual, expected] of [[r.x-image.x,image.width*config.x_pct/100],
-       [r.y-image.y,image.height*config.y_pct/100], [r.width,image.width*config.width_pct/100],
-       [r.height,image.height*config.height_pct/100]]) {
+  for (const [actual, expected] of [[r.x-image.x,image.width*config.y_pct/100],
+       [r.y-image.y,image.height*(100-config.x_pct-config.width_pct)/100], [r.width,image.width*config.height_pct/100],
+       [r.height,image.height*config.width_pct/100]]) {
     if (Math.abs(actual-expected) > 1) return 'Misaligned: '+z.dataset.zona;
   }
   const markers = [...z.querySelectorAll('.mapa-camion')];
@@ -88,6 +88,9 @@ for (const z of physical) {
     const a=markers[i].getBoundingClientRect(), plate=markers[i].querySelector('strong');
     if (plate.scrollWidth > plate.clientWidth) return 'Clipped plate: '+plate.textContent;
     if (parseFloat(getComputedStyle(plate).fontSize) < 12) return 'Small plate';
+    const status=markers[i].querySelector('.mapa-estado-camion'), timer=markers[i].querySelector('.mapa-timer');
+    if (!status?.textContent || !timer?.textContent || !status.getBoundingClientRect().height || !timer.getBoundingClientRect().height) return 'Invisible card data';
+    if (status.scrollWidth > status.clientWidth) return 'Clipped status';
     for (let j=i+1; j<markers.length; j++) {
       const b=markers[j].getBoundingClientRect();
       // Different scroll containers may clip offscreen content; compare within a lane/list.
@@ -124,6 +127,7 @@ def main():
             wait.until(lambda d: d.execute_script('return document.getElementById("mapa-imagen").naturalWidth') == 1786)
             assert len(driver.find_elements('css selector', '#mapa-zonas .mapa-camion')) == 6
             assert len(driver.find_elements('css selector', '.mapa-slots')) == 2
+            assert driver.execute_script("const r=document.getElementById('mapa-imagen').getBoundingClientRect();return r.width>r.height")
             assert driver.execute_script(GEOMETRY) == 'OK', driver.execute_script(GEOMETRY)
             for tipo, rgb in [('RECEPCION', 'rgb(20, 108, 67)'), ('DESPACHO', 'rgb(7, 90, 170)')]:
                 assert driver.execute_script('return [...document.querySelectorAll(`.mapa-camion[data-tipo="${arguments[0]}"]`)].every(m=>getComputedStyle(m).backgroundColor===arguments[1])', tipo, rgb)

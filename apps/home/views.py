@@ -19219,6 +19219,66 @@ def nombre_visible_paso_operacion(citacion, nombre_paso):
     return nombre_paso
 
 
+def etiqueta_espera_resultados_calidad(paso, completados, resultado_calidad):
+    if (paso == PASO_ANALISIS_CALIDAD
+            and PASO_TOMA_MUESTRA in completados
+            and not {PASO_ANALISIS_CALIDAD, PASO_RESULTADO_CALIDAD} & completados
+            and (resultado_calidad is None or (
+                resultado_calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE
+                and not resultado_calidad.RCO_FDETENCION_TEMPORIZADOR
+                and not resultado_calidad.RCO_FCIERRE
+                and not resultado_calidad.RCO_FRESOLUCION_FINAL
+            ))):
+        return 'En espera de resultados de calidad'
+    return None
+
+
+def paso_visible_mapa_seguimiento(paso, pasos_config, completados, calidad):
+    # La aprobación guarda el análisis completado aunque la etapa técnica aún
+    # permanezca en Calidad. Mostrar el siguiente paso pendiente del mismo flujo.
+    if (paso in {PASO_TOMA_MUESTRA, PASO_ANALISIS_CALIDAD, PASO_RESULTADO_CALIDAD}
+            and paso in completados and calidad
+            and calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO):
+        nombres = [nombre for nombre, _ in pasos_config]
+        if paso in nombres:
+            return next((nombre for nombre in nombres[nombres.index(paso) + 1:]
+                         if nombre not in completados), paso)
+    return paso
+
+
+def etiqueta_estado_mapa_seguimiento(citacion, paso, completados, calidad, inicio_ciclo=None):
+    espera_calidad = etiqueta_espera_resultados_calidad(paso, completados, calidad)
+    if espera_calidad:
+        return espera_calidad
+    if calidad and calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO:
+        if calidad.RCO_BAUTORIZA_SALIDA:
+            return 'Camión autorizado para salir de planta por rechazo de calidad'
+        if paso == PASO_ANALISIS_CALIDAD:
+            return 'Resultado de calidad: RECHAZADO'
+    if (paso == PASO_ANALISIS_CALIDAD and calidad
+            and calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION):
+        return 'Resultado de calidad rechazado · pendiente de revisión'
+    if (paso == PASO_CICLO_DESCARGA and citacion.CI_CTIPO == CIT_RECEPCION
+            and not inicio_ciclo and not sap_manual.es_manual(citacion)
+            and not es_recepcion_bodega_externa_operacion(citacion)):
+        return 'Pendiente de iniciar descarga'
+    return nombre_visible_paso_operacion(citacion, paso)
+
+
+def rechazo_calidad_en_planta_q():
+    camion_asociado = CAMION_PATIO.objects.filter(
+        CI_NID_id=OuterRef('pk'), EP_NID_id=OuterRef('EP_NID_id'),
+        CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+    )
+    return Q(
+        CI_CESTADO=CIT_RECHAZADO,
+        resultado_calidad_operacion__RCO_CESTADO=RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
+        resultado_calidad_operacion__RCO_BAUTORIZA_SALIDA=True,
+        resultado_calidad_operacion__EP_NID_id=F('EP_NID_id'),
+        resultado_calidad_operacion__PL_NID_id=F('PL_NID_id'),
+    ) & Q(Exists(camion_asociado))
+
+
 _CALIDAD_NO_PRECARGADA = object()
 
 
@@ -26122,6 +26182,8 @@ def inicio(request):
 
         if Empresa is None:
             return redirect('/seleccionar_empresa/')
+        if Empresa in (1, 2):
+            return redirect(f"{reverse('dashboard_grafico')}?{EMPRESA_ACTIVA_PARAM}={Empresa}")
 
         citaciones_despachos = CITACION.objects.filter(
             EP_NID_id=Empresa,
@@ -41252,7 +41314,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
         EP_NID_id=Empresa,
         CI_BHABILITADO=True,
         CI_BARCHIVADO=False,
-    ).exclude(CI_CESTADO=CIT_RECHAZADO).order_by('-id')
+    ).filter(~Q(CI_CESTADO=CIT_RECHAZADO) | rechazo_calidad_en_planta_q()).order_by('-id')
 
     citacion_items = {
         item.CI_NID_id: item
@@ -41274,7 +41336,17 @@ def SEGUIMIENTO_OPERACIONAL(request):
 
         nombre_flujo, pasos_config = obtener_pasos_operacion_citacion(citacion)
         nombres_pasos = [paso for paso, _ in pasos_config]
-        etapa_actual = resolver_estado_operacional_visible(citacion, pasos_config, completados)
+        calidad = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).first()
+        etapa_actual = resolver_estado_operacional_visible(
+            citacion, pasos_config, completados, resultado_calidad=calidad,
+        )
+        completados_ciclo = {
+            log.OPL_CPASO for log in logs_pasos
+            if log.EP_NID_id == Empresa and log.PL_NID_id == citacion.PL_NID_id
+            and log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
+        }
+        calidad_ciclo = calidad if calidad and calidad.EP_NID_id == Empresa and calidad.PL_NID_id == citacion.PL_NID_id else None
+        etapa_actual = paso_visible_mapa_seguimiento(etapa_actual, pasos_config, completados_ciclo, calidad_ciclo)
         responsable_actual = next((
             ', '.join(responsables)
             for nombre_paso, responsables in pasos_config
@@ -41282,6 +41354,10 @@ def SEGUIMIENTO_OPERACIONAL(request):
         ), '')
         accion_toma_muestra = _payload_toma_muestra_accion(citacion, nombre_flujo) if etapa_actual == PASO_TOMA_MUESTRA and not sap_manual.es_manual(citacion) else None
         ciclo_descarga_actual = _payload_ciclo_descarga(citacion) if etapa_actual == PASO_CICLO_DESCARGA and not sap_manual.es_manual(citacion) else None
+        etiqueta_estado = etiqueta_estado_mapa_seguimiento(
+            citacion, etapa_actual, completados_ciclo, calidad_ciclo,
+            (ciclo_descarga_actual or {}).get('inicio_descarga'),
+        )
         salida_temporal = _estado_salida_temporal_sbh(citacion, request.user, paso_actual=etapa_actual)
         ultimo_log = logs_pasos[-1] if logs_pasos else None
         log_autorizacion = autorizacion_por_citacion.get(str(citacion.id))
@@ -41379,7 +41455,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
             'numero_guia': numero_guia,
             'tipo_citacion': tipo_citacion or 'RECEPCION',
             'tipo_citacion_label': tipo_citacion_label,
-            'estado_actual': salida_temporal.get('estado_actual', etapa_actual),
+            'estado_actual': salida_temporal.get('estado_actual', etiqueta_estado),
             'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
             'salida_temporal': salida_temporal,
             'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,
@@ -41406,7 +41482,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
                 'hora_llegada_destino': detalle_despacho.get('hora_llegada_destino', ''),
                 'ingreso_autorizado': timezone.localtime(log_autorizacion.LOG_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M') if log_autorizacion and log_autorizacion.LOG_FFECHAREGISTRO else '',
                 'tiempo_planta': formatear_duracion_planta(log_autorizacion.LOG_FFECHAREGISTRO if log_autorizacion else None),
-                'etapa_actual': salida_temporal.get('estado_actual', etapa_actual),
+                'etapa_actual': salida_temporal.get('estado_actual', etiqueta_estado),
                 'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
                 'salida_temporal': salida_temporal,
                 'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,

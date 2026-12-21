@@ -6,23 +6,29 @@
   const markers = new Map(), zones = new Map(), rows = new Map();
   let trucks = new Map(), selected = null, received = 0, inFlight = false;
   let poll = null, lastUpdate = null, zoom = 1, frozenAt = 0;
+  const landscapeRatio = 2526 / 1786;
+  const minimumPlanWidth = 1170;
+  let firstLayout = true;
   const node = (tag, text, cls) => {
     const n = document.createElement(tag);
     if (text !== undefined) n.textContent = text;
     if (cls) n.className = cls;
     return n;
   };
-  const duration = truck => {
-    if (truck.segundos_etapa === null) return 'Sin inicio registrado';
+  const duration = (truck, inPlant = false) => {
+    const seconds = inPlant ? truck.segundos_planta : truck.segundos_etapa;
+    if (!Number.isFinite(seconds)) return 'Sin registro';
     const clock = root.dataset.obsoleto === 'true' ? frozenAt : performance.now();
-    const extra = truck.timer_activo ? Math.floor((clock - received) / 1000) : 0;
-    const s = Math.max(0, truck.segundos_etapa + extra);
+    const extra = (inPlant || truck.timer_activo) ? Math.floor((clock - received) / 1000) : 0;
+    const s = Math.max(0, seconds + extra);
     return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, '0')).join(':');
   };
   const timestamp = value => value ? new Date(value).toLocaleString('es-CL', {timeZone: 'America/Santiago'}) : 'Sin registro';
   function timers() {
-    for (const [id, marker] of markers) marker.querySelector('.mapa-timer').textContent = duration(trucks.get(id));
-    for (const [id, row] of rows) row.querySelector('.mapa-timer').textContent = duration(trucks.get(id));
+    for (const [id, marker] of markers) marker.querySelector('.mapa-timer').textContent = duration(trucks.get(id), true);
+    for (const [id, row] of rows) row.querySelector('.mapa-timer').textContent = duration(trucks.get(id), true);
+    const plantTimer = document.getElementById('mapa-detalle-planta-timer');
+    if (plantTimer && trucks.has(selected)) plantTimer.textContent = duration(trucks.get(selected), true);
     const timer = document.getElementById('mapa-detalle-timer');
     if (timer && trucks.has(selected)) timer.textContent = duration(trucks.get(selected));
   }
@@ -38,22 +44,22 @@
     const list = el('detalle-datos'); list.replaceChildren();
     const fields = [
       ['Empresa', t.empresa], ['Tipo', t.tipo], ['Secuencia', `${t.secuencia_nombre} (${t.secuencia})`],
-      ['Etapa actual', t.etapa], ['Zona', zones.get(t.zona)?.config.nombre || t.zona],
-      ['Estado', t.estado], ['Tiempo en etapa', duration(t)], ['Inicio', timestamp(t.inicio_etapa)],
+      ['Etapa actual', t.etapa], ['Responsable', t.responsable], ['Zona', zones.get(t.zona)?.config.nombre || t.zona],
+      ['Estado', t.estado], ['Tiempo en planta', duration(t, true)], ['Tiempo en etapa', duration(t)], ['Inicio etapa', timestamp(t.inicio_etapa)],
       ['Producto', t.producto], ['Transportista', t.transportista], ['Conductor', t.conductor],
       ['Estanque origen', t.estanque_origen], ['Estanque destino', t.estanque_destino], ['Documento', t.documento]
     ];
     for (const [label, value] of fields) {
       const dd = node('dd', value || 'Sin registro');
       if (label === 'Tiempo en etapa') dd.id = 'mapa-detalle-timer';
+      if (label === 'Tiempo en planta') dd.id = 'mapa-detalle-planta-timer';
       list.append(node('dt', label), dd);
     }
     el('eventos').replaceChildren(...t.eventos.map(e => node('li', `${timestamp(e.fecha)} · ${e.paso} · ${e.estado}`)));
     el('trazabilidad').href = t.trazabilidad_url;
     if (reveal) {
       el('detalle-titulo').focus({preventScroll: true});
-      root.querySelector('.mapa-lateral').scrollTo(0, 0);
-      if (innerWidth <= 850) el('detalle').scrollIntoView({block: 'center', behavior: 'smooth'});
+      el('detalle').scrollIntoView({block: 'center', behavior: 'smooth'});
     }
   }
   function distribute(zone, occupants) {
@@ -69,7 +75,7 @@
       const capacity = zone.config.slots_por_tipo;
       lane.heading.textContent = `${type === 'DESPACHO' ? 'Despacho' : 'Recepción'} · ${group.length}`;
       lane.heading.dataset.resumen = `${type[0]} · ${group.length}`;
-      lane.note.textContent = group.length > capacity ? `+${group.length - capacity} en filas adicionales ↓` : `${capacity} posiciones visuales`;
+      lane.note.textContent = group.length > capacity ? `+${group.length - capacity} en filas adicionales ↓` : `${group.length} de ${capacity} posiciones`;
       const count = Math.max(capacity, group.length);
       while (lane.items.children.length < count) {
         const index = lane.items.children.length;
@@ -83,17 +89,22 @@
       });
       // All markers have their final destination before releasing empty slots.
       while (lane.items.children.length > count) lane.items.lastElementChild.remove();
-      for (const slot of lane.items.children) slot.children[1].hidden = !!slot.querySelector('.mapa-camion');
+      for (const slot of lane.items.children) {
+        const occupied = !!slot.querySelector('.mapa-camion');
+        slot.children[1].hidden = occupied;
+        slot.hidden = !occupied;
+      }
     }
   }
   function focusZone(code) {
     const section = zones.get(code)?.section;
     if (!section) return;
-    zoom = Math.max(zoom, 1400 / fitWidth());
+    zoom = Math.min(6, Math.max(zoom, 1400 / fitWidth()));
     layoutMap();
     const viewport = el('visor');
     viewport.scrollTo({left: section.offsetLeft + section.offsetWidth / 2 - viewport.clientWidth / 2,
       top: section.offsetTop + section.offsetHeight / 2 - viewport.clientHeight / 2});
+    section.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
   }
   function truckList(data) {
     for (const [id, row] of rows) {
@@ -104,7 +115,9 @@
       if (!row) {
         row = node('button', undefined, 'mapa-fila-camion');
         row.type = 'button'; row.dataset.id = t.citacion_id;
-        row.append(node('strong'), node('span', '', 'mapa-timer'), node('small'));
+        const time = node('span', undefined, 'mapa-tiempo-lista');
+        time.append(node('small', 'En planta'), node('span', '', 'mapa-timer'));
+        row.append(node('strong'), time, node('small'));
         rows.set(t.citacion_id, row); el('lista').append(row);
       }
       row.dataset.tipo = t.tipo;
@@ -162,7 +175,10 @@
       const zone = {config: z, section, heading, items, physical};
       section.dataset.zona = z.codigo;
       if (physical) {
-        Object.assign(section.style, {left: `${z.x_pct}%`, top: `${z.y_pct}%`, width: `${z.width_pct}%`, height: `${z.height_pct}%`});
+        // Rotate original portrait coordinates counterclockwise with the image.
+        // Keep zone contents upright in the landscape coordinate system.
+        Object.assign(section.style, {left: `${z.y_pct}%`, top: `${100 - z.x_pct - z.width_pct}%`,
+          width: `${z.height_pct}%`, height: `${z.width_pct}%`});
         el('capa').append(section);
         if (z.distribucion === 'por_tipo') {
           section.classList.add('mapa-con-slots');
@@ -196,8 +212,9 @@
       let marker = markers.get(t.citacion_id);
       if (!marker) {
         marker = node('button', undefined, 'mapa-camion'); marker.type = 'button'; marker.dataset.id = t.citacion_id;
-        marker.append(node('strong'), node('span'), node('span', '', 'mapa-timer'), node('small'));
-        const icon = kpiIcon('total'); icon.classList.add('mapa-icono-camion'); marker.append(icon);
+        const time = node('span', undefined, 'mapa-tiempo-planta');
+        time.append(node('span', 'Planta'), node('span', '', 'mapa-timer'));
+        marker.append(node('strong'), node('span', '', 'mapa-estado-camion'), time, node('small'));
         markers.set(t.citacion_id, marker);
       }
       marker.dataset.tipo = t.tipo;
@@ -277,27 +294,27 @@
   el('cerrar').addEventListener('click', () => detail(null));
   el('refrescar').addEventListener('click', refresh);
   function fitWidth() {
-    const img = el('imagen'), v = el('visor');
-    const ratio = (img.naturalWidth || 1786) / (img.naturalHeight || 2526);
-    return Math.max(1, Math.min(v.clientWidth - 2, (v.clientHeight - 2) * ratio));
+    return Math.max(minimumPlanWidth, el('visor').clientWidth);
+  }
+  function centerPlan() {
+    const viewport = el('visor'), canvas = el('lienzo');
+    // The two main physical zones sit in the middle-right of the rotated plan.
+    viewport.scrollTo({left: canvas.offsetWidth * .6 - viewport.clientWidth / 2,
+      top: canvas.offsetHeight / 2 - viewport.clientHeight / 2});
   }
   function layoutMap() {
     const viewport = el('visor');
-    const fullscreen = document.fullscreenElement === root;
-    const top = viewport.getBoundingClientRect().top + (fullscreen ? root.scrollTop : window.scrollY);
-    const height = innerWidth <= 850 ? 540 : Math.min(950, Math.max(400, innerHeight - top - 34));
-    viewport.style.height = `${height}px`;
-    root.style.setProperty('--mapa-view-height', `${height}px`);
-    const width = fitWidth() * zoom;
+    const baseWidth = fitWidth();
+    const planHeight = Math.ceil(baseWidth / landscapeRatio) + 2;
+    const narrow = viewport.clientWidth < minimumPlanWidth;
+    viewport.style.height = `${narrow ? Math.min(planHeight, Math.max(360, innerHeight * .65)) : planHeight}px`;
+    const width = baseWidth * zoom;
     el('lienzo').style.maxWidth = 'none';
     el('lienzo').style.width = `${width}px`;
-    el('lienzo').dataset.compacto = String(width < 1100);
-    el('lienzo').dataset.mini = String(width < 800);
-    el('lienzo').dataset.diminuto = String(width < 400);
     el('zoom').textContent = `${Math.round(zoom * 100)}%`;
     el('reducir').disabled = zoom <= 1;
     el('ampliar').disabled = zoom >= 6;
-    if (zoom === 1) el('visor').scrollTo(0, 0);
+    if (firstLayout) { firstLayout = false; centerPlan(); }
   }
   function scale(delta) {
     const v = el('visor'), canvas = el('lienzo');
@@ -311,7 +328,7 @@
   }
   el('ampliar').addEventListener('click', () => scale(.25));
   el('reducir').addEventListener('click', () => scale(-.25));
-  el('ajustar').addEventListener('click', () => { zoom = 1; layoutMap(); });
+  el('ajustar').addEventListener('click', () => { zoom = 1; layoutMap(); centerPlan(); });
   el('completa').addEventListener('click', async () => {
     try {
       if (document.fullscreenElement === root) await document.exitFullscreen();

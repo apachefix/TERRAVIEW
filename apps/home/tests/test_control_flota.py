@@ -290,7 +290,7 @@ class ControlFlotaIsolationTests(TestCase):
             for helper in helpers_inicio:
                 helper.start()
             try:
-                self.assertEqual(self.client.get('/').status_code, 200)
+                self.assertRedirects(self.client.get('/'), f'/dashboard_grafico/?_empresa_id={empresa.pk}')
             finally:
                 for helper in reversed(helpers_inicio):
                     helper.stop()

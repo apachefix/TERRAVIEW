@@ -22,19 +22,19 @@ ZONAS = {
     )
 }
 
-# Manual rectangles, relative to the FULL PNG (top-left origin). Initial visual
-# supplied by the user on 2026-10-04: waiting at (44,66), operation at (45,37).
+# Manual rectangles, relative to the FULL PNG (top-left origin).
+# Landscape projection places waiting on the left and operation on the right.
 # Initial coordinates, not final physical calibration.
 # Edit only these four percentages to calibrate; no template/JS coordinates.
 ZONAS.update({
     'ZONA_ESPERA': {
         'codigo': 'ZONA_ESPERA', 'nombre': 'Zona de espera',
-        'x_pct': 44, 'y_pct': 66, 'width_pct': 22, 'height_pct': 16,
+        'x_pct': 45, 'y_pct': 37, 'width_pct': 21, 'height_pct': 18,
         'habilitado': True, 'distribucion': 'espera', 'columnas': 4,
     },
     'ZONA_CARGA_DESCARGA': {
         'codigo': 'ZONA_CARGA_DESCARGA', 'nombre': 'Carga / descarga',
-        'x_pct': 45, 'y_pct': 37, 'width_pct': 21, 'height_pct': 18,
+        'x_pct': 44, 'y_pct': 66, 'width_pct': 22, 'height_pct': 16,
         'habilitado': True, 'distribucion': 'por_tipo', 'slots_por_tipo': 4,
     },
 })

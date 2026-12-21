@@ -152,7 +152,7 @@ class AccesoInicialPlanificacionEmpresaTestCase(TestCase):
         response = self.client.get(reverse('seleccionar_empresa'), follow=True)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.redirect_chain, [('/', 302)])
+        self.assertEqual(response.redirect_chain, [('/', 302), (reverse('dashboard_grafico') + '?_empresa_id=1', 302)])
         self.assertEqual(self.client.session['empresa_id'], self.empresa_harinas.id)
         self.assertNotContains(response, 'No tiene acceso a la empresa seleccionada.')
 
