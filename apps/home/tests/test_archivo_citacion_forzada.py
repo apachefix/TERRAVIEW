@@ -16,7 +16,7 @@ from apps.home.services import archivo_citacion as archivo
 from apps.home.archivo_citacion_views import ARCHIVAR_CITACION_FORZADA
 from apps.home.middleware_archivo_citacion import CitacionArchivadaMiddleware
 from apps.home.models import (
-    CALENDARIO, CAMION_PATIO, CAMION_PATIO_TRAZABILIDAD_PLANIFICACION,
+    ARCHIVO_CITACION_USUARIO_EMPRESA, CALENDARIO, CAMION_PATIO, CAMION_PATIO_TRAZABILIDAD_PLANIFICACION,
     CITACION, CITACION_ARCHIVO, CITACION_DOCUMENTO, EMPRESA, PERFIL, PERFIL_USUARIO,
     NOTIFICACION, OPERACION_PLANTA_LOG, PERMISO, PLANIFICACION, SECUENCIA,
     SYSLOGGER, USERS_EMPRESA, VISTA,
@@ -35,11 +35,12 @@ class ArchivoForzadoGuardTests(SimpleTestCase):
         request = self.factory.post('/operacion-planta/42/guardar-paso/', {})
         request.resolver_match = resolve(request.path)
         with patch('apps.home.middleware_archivo_citacion.CITACION.objects.filter') as filtro:
-            filtro.return_value.exists.return_value = True
+            # La consulta SAP manual precede al bloqueo de citaci?n archivada.
+            filtro.return_value.exists.side_effect = [False, True]
             response = self.middleware.process_view(request, None, (), {'pk': 42})
         self.assertEqual(response.status_code, 409)
         self.assertFalse(json.loads(response.content)['success'])
-        filtro.assert_called_once_with(pk=42, CI_BARCHIVADO=True)
+        filtro.assert_any_call(pk=42, CI_BARCHIVADO=True)
 
     def test_new_jersey_prosesa_y_servicios_pasan_por_guard(self):
         for ruta in (
@@ -534,3 +535,95 @@ class ArchivoForzadoBodegaExternaDBTests(TestCase):
         self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
         self.assertFalse(CITACION_ARCHIVO.objects.filter(CI_NID=self.citacion).exists())
         self.assertTrue(NOTIFICACION.objects.filter(NOT_BREAD=False).exists())
+
+
+class ArchivoPorUsuarioEmpresaTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        User = get_user_model()
+        cls.actor = User.objects.create_superuser('admin_archivo', password='qa')
+        cls.usuario = User.objects.create_user('archivo_sbh')
+        cls.otro = User.objects.create_user('mismo_perfil')
+        cls.legacy = User.objects.create_user('archivo_legacy')
+        perfil = PERFIL.objects.create(US_NID=cls.actor, PR_CCODIGO='QA_PLAN', PR_CNOMBRE='QA')
+        for u in (cls.usuario, cls.otro):
+            PERFIL_USUARIO.objects.create(US_NID=u, PR_NID=perfil)
+        cls.citaciones = {}
+        for eid in (1, 2):
+            e = EMPRESA.objects.create(id=eid, EP_CRAZONSOCIAL=f'Empresa QA {eid}',
+                EP_CRUT=str(eid), EP_CBASEDATOS='qa', EP_CUSUARIOSBD='qa', EP_CPORT='5432')
+            for u in (cls.usuario, cls.otro, cls.legacy):
+                USERS_EMPRESA.objects.create(US_NID=u, EP_NID=e)
+            cal = CALENDARIO.objects.create(EP_NID=e, CA_NDIA=21, CA_NMES=12, CA_NANO=2026, CA_NCANTIDADCUPOS=1)
+            plan = PLANIFICACION.objects.create(EP_NID=e, CAL_NID=cal, PL_CTIPOCUPO='RECEPCION')
+            sec = SECUENCIA.objects.create(EP_NID=e, SE_CTIPO='RECEPCION',
+                SE_CCODIGO='RECEPCION_ESTANQUE_SBH' if eid == 2 else 'RECEPCION_TERRAMAR', SE_CNOMBRE='QA')
+            cls.citaciones[eid] = CITACION.objects.create(EP_NID=e, PL_NID=plan, SC_NID=sec,
+                CI_FFECHACITACION=timezone.now(), CI_NCUPO=1, CI_CTIPO='RECEPCION', CI_CESTADO='EN PROCESO')
+        cls.permiso = ARCHIVO_CITACION_USUARIO_EMPRESA.objects.create(
+            US_NID=cls.usuario, EP_NID_id=2, asignado_por=cls.actor)
+        perfil_legacy = PERFIL.objects.create(US_NID=cls.actor, PR_CCODIGO='QA_ARCHIVO', PR_CNOMBRE='QA archivo')
+        vista = VISTA.objects.create(US_NID=cls.actor, VI_CCODIGO=archivo.PERMISO_ARCHIVO_FORZADO, VI_CNOMBRE='Archivo')
+        PERMISO.objects.create(US_NID=cls.actor, PR_NID=perfil_legacy, VI_NID=vista)
+        PERFIL_USUARIO.objects.create(US_NID=cls.legacy, PR_NID=perfil_legacy)
+
+    def test_acotado_sin_afectar_perfil_compartido_y_legacy(self):
+        self.assertTrue(archivo.usuario_puede_archivar_citacion(self.usuario, '2'))
+        self.assertFalse(archivo.usuario_puede_archivar_citacion(self.usuario, 1))
+        for e in (1, 2):
+            self.assertFalse(archivo.usuario_puede_archivar_citacion(self.otro, e))
+            self.assertTrue(archivo.usuario_puede_archivar_citacion(self.legacy, e))
+
+    def test_membresia_y_usuario_activo_obligatorios(self):
+        USERS_EMPRESA.objects.filter(US_NID=self.usuario, EP_NID_id=2).delete()
+        self.assertFalse(archivo.usuario_puede_archivar_citacion(self.usuario, 2))
+        self.usuario.is_active = False
+        self.assertFalse(archivo.usuario_puede_archivar_citacion(self.usuario, 1))
+
+    def test_revocacion(self):
+        self.permiso.habilitado = False
+        self.permiso.save()
+        self.assertFalse(archivo.usuario_puede_archivar_citacion(self.usuario, 2))
+
+    def test_get_post_terramar_rechazados_aunque_url_diga_sbh(self):
+        ci = self.citaciones[1]
+        self.client.force_login(self.usuario)
+        url = f'/citaciones/{ci.pk}/archivo-forzado/?_empresa_id=2'
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, {'motivo':'QA', 'confirmacion':str(ci.pk)}).status_code, 403)
+        with self.assertRaises(PermissionError):
+            archivo.archivar_citacion_forzada(ci.pk, self.usuario, 'QA')
+        ci.refresh_from_db()
+        self.assertFalse(ci.CI_BARCHIVADO)
+        self.assertFalse(CITACION_ARCHIVO.objects.exists())
+
+    def test_get_post_sbh_auditado_y_confirmacion_obligatoria(self):
+        ci = self.citaciones[2]
+        self.client.force_login(self.usuario)
+        url = f'/citaciones/{ci.pk}/archivo-forzado/?_empresa_id=1'
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.post(url, {'motivo':'QA', 'confirmacion':'erronea'}).status_code, 400)
+        self.assertEqual(self.client.post(url, {'motivo':'Prueba sint?tica', 'confirmacion':str(ci.pk)}).status_code, 302)
+        ci.refresh_from_db()
+        self.assertTrue(ci.CI_BARCHIVADO)
+        self.assertEqual(CITACION_ARCHIVO.objects.filter(CI_NID=ci).count(), 1)
+        self.assertTrue(SYSLOGGER.objects.filter(EP_NID_id=2, US_NID=self.usuario, LOG_CMODULO='CITACION_ARCHIVO').exists())
+
+    def test_boton_usa_misma_empresa_real(self):
+        from django.template import Context, Template
+        template = Template('{% load permission_filters %}{% if user|puede_archivar_citacion_forzada:ci.EP_NID_id %}Archivar citaci?n{% endif %}')
+        self.assertIn('Archivar citaci?n', template.render(Context({'user':self.usuario,'ci':self.citaciones[2]})))
+        self.assertNotIn('Archivar citaci?n', template.render(Context({'user':self.usuario,'ci':self.citaciones[1]})))
+
+    def test_comando_idempotente_auditado_y_dry_run(self):
+        from django.core.management import call_command
+        from io import StringIO
+        args = dict(actor_id=self.actor.pk, usuario_id=self.otro.pk, empresa_id=2, stdout=StringIO())
+        call_command('asignar_archivo_citacion_empresa', dry_run=True, **args)
+        self.assertFalse(ARCHIVO_CITACION_USUARIO_EMPRESA.objects.filter(US_NID=self.otro).exists())
+        call_command('asignar_archivo_citacion_empresa', **args)
+        call_command('asignar_archivo_citacion_empresa', **args)
+        self.assertEqual(ARCHIVO_CITACION_USUARIO_EMPRESA.objects.filter(US_NID=self.otro).count(), 1)
+        self.assertEqual(SYSLOGGER.objects.filter(LOG_COPERACION='PERMISO_ARCHIVO_EMPRESA').count(), 1)
+        call_command('asignar_archivo_citacion_empresa', revocar=True, **args)
+        self.assertFalse(archivo.usuario_puede_archivar_citacion(self.otro, 2))

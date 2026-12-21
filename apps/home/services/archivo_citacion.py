@@ -9,7 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.home.models import (
-    CAMION_PATIO, CAMION_PATIO_NO_PLANIFICADO,
+    ARCHIVO_CITACION_USUARIO_EMPRESA, CAMION_PATIO, CAMION_PATIO_NO_PLANIFICADO,
     CAMION_PATIO_TRAZABILIDAD_PLANIFICACION, CITACION, CITACION_ARCHIVO,
     CITACION_DESPACHO_CARGA, CITACION_DESPACHO_DETALLE,
     CITACION_DETALLE_OPERACIONAL, CITACION_RECEPCION_TERRAMAR_DETALLE,
@@ -35,6 +35,10 @@ def citacion_operable(citacion):
 def usuario_puede_archivar_citacion(user, empresa_id):
     if not getattr(user, 'is_authenticated', False) or not getattr(user, 'is_active', False):
         return False
+    try:
+        empresa_id = int(empresa_id)
+    except (TypeError, ValueError):
+        return False
     cache = getattr(user, '_archivo_forzado_permiso_por_empresa', None)
     if cache is None:
         cache = {}
@@ -53,6 +57,10 @@ def usuario_puede_archivar_citacion(user, empresa_id):
         VI_NID__VI_CCODIGO=PERMISO_ARCHIVO_FORZADO,
         VI_NID__VI_BHABILITADO=True,
     ).exists()
+    if not autorizado:
+        autorizado = ARCHIVO_CITACION_USUARIO_EMPRESA.objects.filter(
+            US_NID=user, EP_NID_id=empresa_id, habilitado=True,
+        ).exists()
     cache[empresa_id] = autorizado
     return autorizado
 

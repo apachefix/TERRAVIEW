@@ -2545,6 +2545,29 @@ class PERFIL_USUARIO(models.Model):
     class Meta:
         db_table = "PERFIL_USUARIO"
 
+
+class ARCHIVO_CITACION_USUARIO_EMPRESA(models.Model):
+    US_NID = models.ForeignKey(User, on_delete=models.PROTECT, verbose_name='Usuario autorizado')
+    EP_NID = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, verbose_name='Empresa')
+    habilitado = models.BooleanField(default=True)
+    asignado_por = models.ForeignKey(
+        User, on_delete=models.PROTECT, related_name='asignaciones_archivo_citacion',
+        verbose_name='Asignado por',
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ARCHIVO_CITACION_USUARIO_EMPRESA'
+        verbose_name = 'Permiso de archivo por usuario y empresa'
+        verbose_name_plural = 'Permisos de archivo por usuario y empresa'
+        constraints = [models.UniqueConstraint(
+            fields=['US_NID', 'EP_NID'], name='archivo_usuario_empresa_unico',
+        )]
+
+    def __str__(self):
+        return f'{self.US_NID} / {self.EP_NID}'
+
 class PROFORMA(models.Model):
     EP_NID = models.ForeignKey(EMPRESA, verbose_name='Id empresa', on_delete=models.PROTECT)
     US_NID = models.ForeignKey(User, verbose_name='Id usuario', on_delete=models.PROTECT)
