@@ -14,7 +14,7 @@ from apps.home.api_calidad import resultado_calidad_integracion_api
 from apps.home import muestreo_patio_views
 from apps.home import apertura_lote_views
 from apps.home import control_sernapesca_views
-from apps.home import ingreso_sap_sbh_views
+from apps.home import ingreso_sap_sbh_views, sap_manual_views
 from django.contrib.auth.views import login_required
 from django.conf import settings
 from django.conf.urls.static import static
@@ -23,6 +23,9 @@ from django.conf.urls.static import static
 
 
 urlpatterns = [
+    path('planificaciones/sap-manual/<str:tipo>/', login_required(sap_manual_views.planificar), name='sap_manual_planificar'),
+    path('sap-manual/citacion/<int:pk>/', login_required(sap_manual_views.operacion), name='sap_manual_citacion'),
+    path('sap-manual/citacion/<int:pk>/documento/<int:documento_id>/', login_required(sap_manual_views.documento), name='sap_manual_documento'),
     path('api/recepcion-terramar/insumos/', login_required(views.catalogo_recepcion_terramar), name='catalogo_recepcion_terramar'),
     path('pla-citacion/<int:pk>/ingreso-sbh/<str:accion>/', login_required(ingreso_sap_sbh_views.accion), name='ingreso_sbh_accion'),
     path('operacion-planta/<int:pk>/ingreso-sbh-cierre/<str:accion>/', login_required(ingreso_sap_sbh_views.preparar_cierre), name='ingreso_sbh_preparar_cierre'),
@@ -406,6 +409,7 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/guardar-preparacion-descarga/', login_required(views.ajax_operacion_planta_guardar_preparacion_descarga), name='ajax_operacion_planta_guardar_preparacion_descarga'),
     path('operacion-planta/<int:pk>/autorizar-salida-bodega-externa/', login_required(views.ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa), name='ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa'),
     path('operacion-planta/<int:pk>/validar-salida-temporal-prosesa-piso-2/', login_required(views.ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2), name='ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2'),
+    path('operacion-planta/<int:pk>/confirmar-salida-temporal-sbh/', login_required(views.ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2), name='ajax_operacion_planta_confirmar_salida_temporal_sbh'),
     path('operacion-planta/<int:pk>/registrar-regreso-bodega-externa/', login_required(views.ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa), name='ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa'),
     path('operacion-planta/<int:pk>/iniciar-ciclo-descarga/', login_required(views.ajax_operacion_planta_iniciar_ciclo_descarga), name='ajax_operacion_planta_iniciar_ciclo_descarga'),
     path('operacion-planta/<int:pk>/finalizar-proceso-despacho/', login_required(views.ajax_operacion_planta_finalizar_proceso_despacho), name='ajax_operacion_planta_finalizar_proceso_despacho'),

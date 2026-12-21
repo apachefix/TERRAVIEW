@@ -94,6 +94,7 @@
                                                 <th><input type="checkbox" id="select-all"></th>
                                             {% endif %}
                                             <th>ACCIONES</th>
+                                            <th>PLANIFICACIÓN N.º</th>
                                             <th>TIPO PLANIFICACION</th>
                                             <th>FECHA INGRESO</th>
                                             <th>NUMERO DE CUPOS</th>
@@ -125,6 +126,7 @@
                                                         {% endif %}
                                                     {% endif %}
                                                 </td>
+                                                <td data-search="{{ object.pk }} {{ object|citaciones_planificacion_visible }}">{{ object.pk }}</td>
                                                 <th>{{ object|tipo_planificacion_visible }}</th>
                                                 <td>{{ object.PL_FFECHAINICIO|date:'d/m/Y' }}</td>
                                                 <td>{{ object.PL_NCANTIDADCUPOS|default:0 }}</td>

@@ -51,7 +51,7 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         requiere_final_terramar=False, es_sbh_recepcion=False,
         secuencia='DESPACHO_SBH', es_new_jersey_p1=False,
         es_new_jersey_p3=False, transferencia_sbh_v2=False,
-        es_sbh_estanque=False, conformidad='SI',
+        es_sbh_estanque=False, conformidad='SI', requiere_final_documental=False,
     ):
         contexto = Context({
             'es_new_jersey_p1': es_new_jersey_p1,
@@ -68,6 +68,7 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
                 'es_despacho': es_despacho,
                 'requiere_autorizar_salida': requiere_autorizar_salida,
                 'requiere_autorizar_salida_despacho_terramar': requiere_final_terramar,
+                'requiere_autorizar_salida_terramar': requiere_final_documental,
                 'es_sbh_recepcion': es_sbh_recepcion,
                 'ingreso_sbh_preparacion_cierre': {'aplica': True} if es_sbh_estanque else None,
                 'es_new_jersey_p3': es_new_jersey_p3,
@@ -191,6 +192,28 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
                     secuencia=secuencia,
                 )
                 self.assertIn('btn-autorizar-salida-operacion', html)
+
+    def test_recepcion_con_timbraje_tiene_un_solo_boton_final(self):
+        for secuencia in ('RECEPCION_PROSESA_PISO_1', 'RECEPCION_TRASVASIJE',
+                          'RECEPCION_BODEGA_EXTERNA', 'RECEPCION_ESTANQUE_SBH'):
+            for timbrado in (False, True):
+                with self.subTest(secuencia=secuencia, timbrado=timbrado):
+                    revision = self.render_actions(
+                        es_despacho=False, es_sbh_recepcion=True, secuencia=secuencia,
+                        requiere_final_documental=True,
+                    )
+                    documentos = self.documentos_transferencia_template.render(Context({
+                        'paso': {
+                            'activo': True, 'puede_editar': True,
+                            'requiere_autorizar_salida_terramar': True,
+                            'documentacion_terramar': {'timbrado_completo': timbrado},
+                        },
+                    }))
+                    self.assertNotIn('btn-autorizar-salida-operacion', revision)
+                    self.assertEqual((revision + documentos).count('btn-autorizar-salida-terramar'), 1)
+                    boton = re.search(r'<button[^>]*btn-autorizar-salida-terramar[^>]*>', documentos)
+                    self.assertIsNotNone(boton)
+                    self.assertEqual('disabled' in boton.group(), not timbrado)
 
     def test_estanque_sbh_tiene_solo_boton_final_tras_documentos(self):
         for conformidad in ('', 'SI', 'NO'):

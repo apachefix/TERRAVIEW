@@ -7,10 +7,11 @@
     const unidadCaptura = document.getElementById('unidad-captura');
     const unidadFijaMt = form.dataset.unidadFijaMt === 'true';
     const suiComun = form.dataset.suiComun === 'true';
+    const conservarSuiFila = form.dataset.conservarSuiFila === 'true';
     const suiMaxSap = Number(form.dataset.suiMaxSap);
     let suiConfirmado = detalle.sui_confirmado === true;
     let confirmandoSui = false;
-    const camposFila = suiComun ? ['sernapesca', 'cantidad', 'elaboracion', 'vencimiento']
+    const camposFila = suiComun && !conservarSuiFila ? ['sernapesca', 'cantidad', 'elaboracion', 'vencimiento']
         : ['sui_reporte', 'sernapesca', 'cantidad', 'elaboracion', 'vencimiento'];
     const estado = document.getElementById('estado-guardado');
     const dialogoVolver = document.getElementById('volver-dialogo');
@@ -80,11 +81,11 @@
                 <div class="card-header"><h2 class="h5 mb-0">${escape(grupo.referencia)}</h2>
                 <button type="button" class="btn btn-sm btn-outline-danger" data-accion="eliminar-grupo" ${bloqueado ? 'disabled' : ''}>Eliminar lote</button></div>
                 <div class="card-body"><div class="table-responsive"><table class="table"><thead><tr>
-                ${suiComun ? '<th scope="col">SUI confirmado</th>' : `<th scope="col">${etiquetas.sui_reporte} *</th>`}<th scope="col">${etiquetas.sernapesca} *</th>
+                ${suiComun && !conservarSuiFila ? '<th scope="col">SUI confirmado</th>' : `<th scope="col">${etiquetas.sui_reporte} *</th>`}<th scope="col">${etiquetas.sernapesca} *</th>
                 <th scope="col">Cantidad por lote (${escape(detalle.unidad || 'Sin información')}) *</th>
                 <th scope="col">Fecha de elaboración *</th><th scope="col">Fecha de vencimiento *</th><th scope="col">Acciones</th>
                 </tr></thead><tbody>${grupo.filas.map(fila => `<tr data-fila="${escape(fila.id)}">
-                    ${suiComun ? `<td><input class="form-control" data-sui-lote aria-label="SUI confirmado del lote" readonly value="${escape(suiConfirmado ? detalle.sui_comun : '')}"></td>` : ''}
+                    ${suiComun && !conservarSuiFila ? `<td><input class="form-control" data-sui-lote aria-label="SUI confirmado del lote" readonly value="${escape(suiConfirmado ? detalle.sui_comun : '')}"></td>` : ''}
                     ${camposFila.map(campo =>
                         `<td><input class="form-control" data-campo="${campo}" aria-label="${escape(etiquetas[campo])}"
                         type="${['elaboracion', 'vencimiento'].includes(campo) ? 'date' : 'text'}"
@@ -123,7 +124,7 @@
         return JSON.stringify({numero_guia: document.getElementById('numero-guia').value, unidad: detalle.unidad,
             ...(suiComun ? {sui_comun: document.getElementById('sui-comun').value} : {}),
             grupos: detalle.grupos.map(grupo => ({id: grupo.id, filas: grupo.filas.map(fila => {
-                if (!suiComun) return fila;
+                if (!suiComun || conservarSuiFila) return fila;
                 const {sui_reporte, ...editables} = fila;
                 return editables;
             })}))});
@@ -196,7 +197,13 @@
             detalle.sui_comun = resultado.sui_comun;
             detalle.sui_confirmado = true;
             suiConfirmado = true;
-            detalle.grupos.forEach(grupo => grupo.filas.forEach(fila => { fila.sui_reporte = resultado.sui_comun; }));
+            detalle.grupos.forEach(grupo => grupo.filas.forEach(fila => {
+                if (!conservarSuiFila || !String(fila.sui_reporte || '').trim()) {
+                    fila.sui_reporte = resultado.sui_comun;
+                    const entrada = contenedor.querySelector('[data-fila="' + fila.id + '"] [data-campo="sui_reporte"]');
+                    if (entrada) entrada.value = fila.sui_reporte;
+                }
+            }));
             // Solo este dato se guardo: el resto de la captura conserva su estado pendiente.
             const anterior = JSON.parse(guardadoInicial);
             anterior.sui_comun = resultado.sui_comun;

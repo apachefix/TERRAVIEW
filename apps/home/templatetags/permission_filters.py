@@ -13,6 +13,19 @@ register = template.Library()
 
 
 @register.filter
+def puede_planificar_recepcion_manual(user, empresa_id):
+    from apps.home.services.sap_manual import puede_planificar
+    return puede_planificar(user, empresa_id, 'RECEPCION')
+
+
+@register.filter
+def puede_planificar_despacho_manual(user, empresa_id):
+    from apps.home.services.sap_manual import puede_planificar
+    return puede_planificar(user, empresa_id, 'DESPACHO')
+
+
+
+@register.filter
 def puede_control_sernapesca(usuario, empresa_id):
     from apps.home.services.trazabilidad_sernapesca import puede_mantener
     return str(empresa_id or '') == '2' and puede_mantener(usuario)

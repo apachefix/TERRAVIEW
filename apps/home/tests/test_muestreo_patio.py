@@ -626,12 +626,20 @@ class MuestreoPatioTests(TestCase):
             with self.subTest(marca=valor):
                 ci = self.crear_citacion(respuesta=valor)
                 self.camion(ci, patente=f'QA{ci.pk}')
-                denegado = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.usuarios['GUARDIA'], ci=ci)
+                denegado = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.sin_rol, ci=ci)
                 self.assertEqual(denegado.status_code, 403)
+                guardia_pendiente = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.usuarios['GUARDIA'], ci=ci)
+                self.assertEqual(guardia_pendiente.status_code, 400)
+                self.assertIn('Asistente Recepcion', json.loads(guardia_pendiente.content)['message'])
                 previo = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.usuarios['GUARDIA_PORTERIA'], ci=ci)
                 self.assertEqual(previo.status_code, 400)
                 self.assertIn('aun no fue enviada', json.loads(previo.content)['message'])
-                self.envio_porteria(ci)
+                ETAPA_LOG.objects.create(CI_NID=ci, EP_NID=ci.EP_NID, SC_NID=ci.SC_NID,
+                    ET_NID=self.etapas[2], US_INICIO_ID=self.actor, EL_FFECHAINICIO=timezone.now())
+                SYSLOGGER.objects.create(US_NID=self.actor, EP_NID=ci.EP_NID,
+                    LOG_COPERACION='APRUEBA_AR', LOG_CADD1=str(ci.pk))
+                enviado = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.usuarios['GUARDIA'], ci=ci)
+                self.assertEqual(enviado.status_code, 200, enviado.content)
                 autorizado = self.request(views.ENVIAR_GUARDIA_PORTERIA, self.usuarios['GUARDIA_PORTERIA'], ci=ci)
                 self.assertEqual(autorizado.status_code, 200, autorizado.content)
                 self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(CI_NID=ci, OPL_CPASO='Habilitar Operacion Planta').exists())

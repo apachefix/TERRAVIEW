@@ -41,7 +41,10 @@
                 </div>
             </div>
         </td>
-        <td>{{ fila.secuencia }}</td>
+        <td>
+            {{ fila.secuencia }}
+            <small class="d-block text-muted">Apertura de lote: {{ fila.apertura_lote }}</small>
+        </td>
         <td>{{ fila.producto }}</td>
         <td>{{ fila.cliente }}</td>
         <td>{{ fila.estanque_destino }}</td>

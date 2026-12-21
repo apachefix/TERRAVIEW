@@ -48,7 +48,7 @@
     </li>
 
     {% if request.user|has_vista:'PLANIFICACIONES' or request.user|es_planificador or request.user|es_usuario_maesc or request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user|puede_muestreo_patio:request.session.empresa_id or request.user|puede_control_sernapesca:request.session.empresa_id or request.user.is_superuser == 1 %}
-    <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.tipo == 'DESPACHO' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' or request.resolver_match.url_name == 'muestreo_patio_bandeja' %}pcoded-trigger{% endif %}">
+    <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.tipo == 'DESPACHO' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' or request.resolver_match.url_name == 'muestreo_patio_bandeja' or request.resolver_match.url_name == 'sap_manual_planificar' or request.resolver_match.url_name == 'sap_manual_citacion' %}pcoded-trigger{% endif %}">
         <a href="#" class="nav-link "><span class="pcoded-micon"><i class="fas fa-tasks"></i></span><span class="pcoded-mtext">{% if request.user|puede_muestreo_patio:request.session.empresa_id %}Ingreso de cami&oacute;n{% elif request.user|prioriza_planificacion_empresa:request.session.empresa_id %}Planificaciones{% elif request.user|es_ingreso_camion or request.user|es_asistente_despacho_empresa:request.session.empresa_id or request.user|es_asistente_bodega_empresa:request.session.empresa_id or request.user|puede_consultar_control_traslado:request.session.empresa_id or request.user|puede_muestreo_patio:request.session.empresa_id %}Ingreso de cami&oacute;n{% else %}Planificaciones{% endif %}</span></a>
         <ul class="pcoded-submenu">
             {% if request.user|puede_muestreo_patio:request.session.empresa_id %}
@@ -81,7 +81,7 @@
                 {% endif %}
             {% endif %}
             {% if request.user|prioriza_planificacion_empresa:request.session.empresa_id or not request.user|es_ingreso_camion and not request.user|es_asistente_despacho_empresa:request.session.empresa_id and not request.user|es_asistente_bodega_empresa:request.session.empresa_id and not request.user|puede_consultar_control_traslado:request.session.empresa_id and not request.user|puede_muestreo_patio:request.session.empresa_id %}
-                <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' %}pcoded-trigger{% endif %}">
+                <li class="nav-item pcoded-hasmenu {% if request.GET.tipo == 'RECEPCION' or request.GET.flujo == 'TRANSFERENCIA' or request.resolver_match.url_name == 'planificacion_recepcion_transferencia' or request.resolver_match.url_name == 'planificacion_new_jersey_p2' or request.resolver_match.url_name == 'sap_manual_planificar' or request.resolver_match.url_name == 'sap_manual_citacion' %}pcoded-trigger{% endif %}">
                     <a href="#" class="nav-link">Planificaciones</a>
                     <ul class="pcoded-submenu">
                         {% if not request.user|planifica_solo_despacho_sbh:request.session.empresa_id %}
@@ -99,6 +99,19 @@
                             {% endif %}
                         {% endif %}
                         <li class="{% if request.GET.tipo == 'DESPACHO' %}active{% endif %}"><a href="{% url 'pla_listall' %}?tipo=DESPACHO{% if request.session.empresa_id %}&_empresa_id={{ request.session.empresa_id }}{% endif %}">Despacho</a></li>
+                        {% if request.user|puede_planificar_recepcion_manual:request.session.empresa_id or request.user|puede_planificar_despacho_manual:request.session.empresa_id %}
+                        <li class="pcoded-hasmenu {% if request.resolver_match.url_name == 'sap_manual_planificar' or request.resolver_match.url_name == 'sap_manual_citacion' %}pcoded-trigger{% endif %}">
+                            <a href="#!">SAP manual</a>
+                            <ul class="pcoded-submenu">
+                                {% if request.user|puede_planificar_recepcion_manual:request.session.empresa_id %}
+                                <li><a href="{% url 'sap_manual_planificar' 'recepcion' %}">Recepci&oacute;n SBH</a></li>
+                                {% endif %}
+                                {% if request.user|puede_planificar_despacho_manual:request.session.empresa_id %}
+                                <li><a href="{% url 'sap_manual_planificar' 'despacho' %}">Despacho SBH</a></li>
+                                {% endif %}
+                            </ul>
+                        </li>
+                        {% endif %}
                         {% if request.session.empresa_id == 1 and request.user|es_planificador or request.session.empresa_id == 1 and request.user.is_superuser %}
                         <li class="{% if request.resolver_match.url_name == 'traslado_bodegas_registro' %}active{% endif %}"><a href="{% url 'traslado_bodegas_registro' %}?_empresa_id=1">Traslado entre bodegas</a></li>
                         {% endif %}

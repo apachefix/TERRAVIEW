@@ -204,7 +204,13 @@
                                 </td>
                                 <td class="tracking-guide-column">{{ camion.numero_guia }}</td>
                                 <td>
-                                    <span class="tracking-state"><i class="fas fa-route"></i>{{ camion.estado_actual }}</span>
+                                    {% if camion.salida_temporal %}
+                                        <span class="badge {% if camion.salida_temporal.retorno_registrado %}badge-success{% elif camion.salida_temporal.fuera_planta %}badge-danger{% else %}badge-warning{% endif %} text-wrap text-left"><i class="fas fa-route mr-1"></i>{{ camion.estado_actual }}</span>
+                                        <div class="small mt-1 font-weight-bold">{{ camion.salida_temporal.estado_ciclo_externo }}</div>
+                                        <div class="small text-muted">{{ camion.salida_temporal.ubicacion_camion }} · {{ camion.salida_temporal.motivo }} · {{ camion.salida_temporal.destino }}</div>
+                                    {% else %}
+                                        <span class="tracking-state"><i class="fas fa-route"></i>{{ camion.estado_actual }}</span>
+                                    {% endif %}
                                     {% if camion.responsable_actual %}
                                         <div class="text-muted mt-1" style="font-size: 12px;">Responsable: {{ camion.responsable_actual }}</div>
                                     {% endif %}
@@ -229,6 +235,9 @@
                                                 {% if paso.estado == 'completed' %}<i class="fas fa-check"></i>{% elif paso.estado == 'active' %}<i class="fas fa-truck"></i>{% else %}{{ forloop.counter }}{% endif %}
                                             </span>
                                             <span>{{ paso.nombre }}</span>
+                                            {% if camion.salida_temporal.paso_progreso == paso.nombre %}
+                                            <span class="d-block mt-1 font-weight-bold text-wrap">{{ camion.salida_temporal.progreso_label }}</span>
+                                            {% endif %}
                                         </div>
                                         {% endfor %}
                                     </div>
@@ -247,6 +256,12 @@
                                     <button type="button" class="btn btn-outline-primary btn-sm btn-detalle-seguimiento" data-detalle='{{ camion.detalle_json|escape }}'>
                                         Ver detalle
                                     </button>
+                                    {% if camion.salida_temporal %}
+                                    <a class="btn btn-outline-primary btn-sm mt-1" href="{{ camion.salida_temporal.accion_url }}">{{ camion.salida_temporal.proxima_accion }}</a>
+                                    {% endif %}
+                                    {% if camion.es_sap_manual %}
+                                    <a class="btn btn-outline-primary btn-sm" href="{% url 'sap_manual_citacion' camion.citacion_id %}">Cita #{{ camion.citacion_id }}</a>
+                                    {% endif %}
                                     {% if request.user.is_superuser %}
                                     <button type="button" class="btn btn-outline-danger btn-sm btn-eliminar-seguimiento ml-1" data-citacion-id="{{ camion.citacion_id }}">
                                         <i class="fas fa-trash"></i> Eliminar
@@ -381,6 +396,7 @@
             </div>
             <div class="mb-3">
                 <strong>Etapa actual</strong><br><span class="tracking-state">${escapeHtml(detalle.etapa_actual)}</span>
+                ${detalle.salida_temporal && detalle.salida_temporal.estado_ciclo_externo ? `<div class="alert ${detalle.salida_temporal.retorno_registrado ? 'alert-success' : detalle.salida_temporal.fuera_planta ? 'alert-danger' : 'alert-warning'} mt-2">${escapeHtml(detalle.salida_temporal.mensaje)}<br><a href="${escapeHtml(detalle.salida_temporal.accion_url)}">${escapeHtml(detalle.salida_temporal.proxima_accion)}</a></div>` : ''}
                 ${detalle.estado_ciclo_descarga ? `<div class="text-muted mt-1"><i class="fas fa-hourglass-half"></i> Descarga en proceso - ${escapeHtml(detalle.estado_ciclo_descarga.tipo_descarga || '')}</div>` : ''}
             </div>
             <h6>Historial de etapas completadas</h6>

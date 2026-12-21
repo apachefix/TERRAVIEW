@@ -1447,7 +1447,7 @@
                             <ul class="breadcrumb">
                                 <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
                                 <li class="breadcrumb-item"><a href="/">TERRAVIEW</a></li>
-                                <li class="breadcrumb-item"><a href="{% url 'pla_listall' %}">Planificación #{{planificacion.pk}}</a></li>
+                                <li class="breadcrumb-item"><a href="{% url 'pla_listall' %}?_empresa_id={{ empresa_id }}&tipo={{ planificacion.PL_CTIPOCUPO }}{% if flujo_listado %}&flujo={{ flujo_listado }}{% endif %}">Planificación #{{planificacion.pk}}</a></li>
                                 
                             </ul>
                         </div>
@@ -1952,7 +1952,7 @@
                                                                         <div>Usuario: {{ object.29|default:'No registrado' }}</div>
                                                                         <div>Etapa: {{ object.5 }}</div>
                                                                     </div>
-                                                                {% elif request.user|es_guardia and object.57 and object.24 or request.user|es_guardia and object.47.es_new_jersey_p3 and object.24 and not object.28 %}
+                                                                {% elif request.user|es_guardia and object.57 and object.24 or request.user|es_guardia and object.47.es_new_jersey_p3 and object.24 and not object.28 or request.user|es_guardia and object.47.es_prosesa_piso_2 and object.24 and not object.28 %}
                                                                     <button type="button" class="btn btn-primary btn-sm" onclick="openRevisionAsistenteModal({{ object.0 }})" title="Enviar a Guardia Portería">
                                                                         <i class="fas fa-arrow-right"></i>
                                                                     </button>
@@ -3501,6 +3501,7 @@
     let estanqueCamionEsDespachoSbh = false;
     let estanqueCamionEsRecepcionProsesaCamion = false;
     let estanqueCamionEsRecepcionProsesaPiso1 = false;
+    let aperturaProsesaIngreso = null;
     let estanqueCamionEsRecepcionNewJerseyP1 = false;
     let estanqueCamionIngresoNewJerseyUrl = '';
     let ingresoNewJerseyPendiente = false;
@@ -6304,6 +6305,17 @@
         actualizarEstadoRutaRevision();
     }
 
+    function validarNumeroContenedorRevision() {
+        const campo = $('#revision_numero_contenedor');
+        if (!campo.length) return true;
+        const numero = normalizarTexto(campo.val());
+        const mensaje = !numero ? 'Ingrese el número de contenedor'
+            : numero.length > 128 ? 'El número de contenedor no puede superar 128 caracteres.' : '';
+        campo.toggleClass('is-invalid', !!mensaje).attr('aria-invalid', String(!!mensaje));
+        $('#revision_numero_contenedor_error').text(mensaje).toggle(!!mensaje);
+        return !mensaje;
+    }
+
     function actualizarEstadoAprobacionRevision() {
         const confirmado = !revisionRequiereConfirmacionDatos || $('#revisionDatosValidados').is(':checked');
         const rutaPendiente = revisionPuedeEditar && revisionRequiereRutaTransportista && !revisionRutaGuardada;
@@ -6314,7 +6326,8 @@
             const numero = Number(String($(input).val()).replace(',', '.'));
             return !Number.isFinite(numero) || numero <= 0;
         });
-        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || pesosMovimientosPendientes || !confirmado);
+        const contenedorPendiente = !validarNumeroContenedorRevision();
+        $('#btn_revision_aprobar').prop('disabled', revisionAprobadoAsistente || rutaPendiente || pesoPendiente || pesosMovimientosPendientes || contenedorPendiente || !confirmado);
         if (revisionEsNewJerseyP1) {
             const motivos = bloqueosRevisionNewJersey();
             $('#btn_revision_aprobar').prop('disabled', motivos.length > 0 || revisionEnvioNewJerseyPendiente);
@@ -6831,7 +6844,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         });
     }
     function renderRevisionValidacion(data, esDespacho) {
-        const pesoEstanqueMt = !!data.es_flujo_recepcion_estanque_sbh;
+        const pesoEstanqueMt = !!(data.peso_informado_guia_en_mt || data.es_flujo_recepcion_estanque_sbh);
         // El backend conserva el peso de guia en kg, incluidos los historicos.
         const pesoVisible = pesoEstanqueMt && data.peso_informado_guia
             ? String(Number(String(data.peso_informado_guia).replace(',', '.')) / 1000).replace('.', ',')
@@ -6848,9 +6861,17 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             </div>`;
         }).join('') : '';
         return `
-            <div class="revision-section" id="revision_validacion_seccion" tabindex="-1">
+            <div class="revision-section" id="revision_validacion_seccion" data-borrador-apertura="${!!(data.apertura_lote || data.apertura_new_jersey || data.requiere_numero_contenedor_prosesa)}" tabindex="-1">
                 <h6>Validación Asistente Recepción</h6>
                 <div class="row" id="revision_validacion_campos">
+                    ${data.requiere_numero_contenedor_prosesa ? `
+                    <div class="form-group col-md-6">
+                        <label for="revision_numero_contenedor">Número de contenedor <span class="text-danger">*</span></label>
+                        <input type="text" class="form-control" id="revision_numero_contenedor" maxlength="128" required aria-describedby="revision_numero_contenedor_ayuda revision_numero_contenedor_error" value="${escapeHtml(campos.numero_contenedor || '')}">
+                        <small id="revision_numero_contenedor_ayuda" class="form-text text-muted">Identificador físico del contenedor que se retirará en Piso 2.</small>
+                        <div id="revision_numero_contenedor_error" class="invalid-feedback" role="alert" style="display:none;">Ingrese el número de contenedor</div>
+                    </div>` : ''}
+
                     ${esDespacho ? '' : `
                     <div class="form-group col-md-6">
                         <label for="revision_bl">BL</label>
@@ -6899,7 +6920,48 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         `;
     }
 
+    function capturarBorradorRevision() {
+        const valores = {};
+        if ($('#revision_validacion_seccion').attr('data-borrador-apertura') !== 'true') return valores;
+        ['revision_bl', 'revision_lote_contenedor', 'revision_numero_contenedor', 'revision_peso_informado_guia'].forEach(function (id) {
+            const campo = document.getElementById(id);
+            if (campo) valores[id] = campo.value;
+        });
+        return valores;
+    }
+
+    function restaurarBorradorRevision(valores) {
+        Object.keys(valores).forEach(function (id) {
+            const campo = document.getElementById(id);
+            if (campo) campo.value = valores[id];
+        });
+    }
+
+    function claveBorradorRevision(citacionId) {
+        return 'revision-sbh-apertura:{{ request.user.pk }}:' + citacionId;
+    }
+
+    function recuperarBorradorRevisionGuardado(citacionId, puedeEditar) {
+        const clave = claveBorradorRevision(citacionId);
+        const guardado = sessionStorage.getItem(clave);
+        if (guardado && puedeEditar) {
+            try { restaurarBorradorRevision(JSON.parse(guardado)); }
+            catch (error) { console.warn('Borrador de revisión inválido', error); }
+        }
+        sessionStorage.removeItem(clave);
+    }
+
+    $(document).on('click', '#ModalRevisionAsistente a[href*="/apertura-lote/"]', function () {
+        // Borrador de esta pestaña. El guardado de lotes no persiste estos campos.
+        sessionStorage.setItem(claveBorradorRevision(revisionAsistenteCitacionId),
+            JSON.stringify(capturarBorradorRevision()));
+    });
+
     function openRevisionAsistenteModal(citacionId) {
+        const borradorActual = $('#ModalRevisionAsistente').hasClass('show')
+            && String(revisionAsistenteCitacionId) === String(citacionId)
+            ? capturarBorradorRevision() : {};
+
         revisionDatosOrigen = 'revision';
         revisionAsistenteCitacionId = citacionId;
         revisionGuardiaAutorizaPlanta = false;
@@ -6938,7 +7000,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 const puedeEditarRevision = !!response.puede_editar_revision_asistente;
                 $('#btn_revision_aprobar').text(
                     response.es_prosesa_piso_2
-                        ? 'ENVIAR CAMIÓN A INGRESO DE PLANTA'
+                        ? 'Validar y enviar a Guardia'
                         : (response.accion_revision_display || 'Aprobar')
                 );
                 revisionPaisesTelefono = (response.datos_edicion_asistente && response.datos_edicion_asistente.paises_telefono) || [];
@@ -6991,8 +7053,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 }
 
                 $('#revision_asistente_contenido').html(html || '<div class="text-muted">Sin información registrada.</div>');
+                recuperarBorradorRevisionGuardado(citacionId, puedeEditarRevision);
+                if (puedeEditarRevision) restaurarBorradorRevision(borradorActual);
                 const regresoRevision = new URLSearchParams(window.location.search);
                 if (regresoRevision.get('revision_citacion') === String(citacionId)) {
+
                     const seccion = document.getElementById('revision_validacion_seccion');
                     if (seccion) {
                         seccion.scrollIntoView({block: 'start'});
@@ -7024,7 +7089,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 }
 
                 if (response.guardia_puede_enviar_porteria || response.guardia_porteria_puede_autorizar) {
-                    revisionGuardiaAutorizaPlanta = !(response.es_new_jersey_p3 && response.guardia_puede_enviar_porteria);
+                    revisionGuardiaAutorizaPlanta = !((response.es_new_jersey_p3 || response.es_prosesa_piso_2) && response.guardia_puede_enviar_porteria);
                     $('#btn_revision_guardia_porteria')
                         .text(revisionGuardiaAutorizaPlanta ? 'Autorizar ingreso a planta' : 'Enviar a Guardia Portería')
                         .show();
@@ -7041,14 +7106,16 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
     }
 
     $(document).on('change', '#revisionDatosValidados', actualizarEstadoAprobacionRevision);
-    $(document).on('input change', '#revision_peso_informado_guia, #revision_lote_contenedor', actualizarEstadoAprobacionRevision);
+    $(document).on('input change', '#revision_peso_informado_guia, #revision_lote_contenedor, #revision_numero_contenedor', actualizarEstadoAprobacionRevision);
     $(document).on('input change', '.revision-transferencia-peso', function () {
         let total = 0;
         $('.revision-transferencia-peso').each(function () {
             const peso = Number(String($(this).val()).replace(',', '.'));
             if (Number.isFinite(peso) && peso > 0) total += peso;
         });
-        $('#revision_peso_informado_guia').val(Number(total.toFixed(8)));
+        const pesoGuia = $('#revision_peso_informado_guia');
+        const totalKg = Number(total.toFixed(8));
+        pesoGuia.val(pesoGuia.attr('data-estanque-mt') === 'true' ? totalKg / 1000 : totalKg);
         actualizarEstadoAprobacionRevision();
     });
     $(document).on('change', '#revision_tipo_despacho, #revision_tipo_traslado', function () {
@@ -7057,6 +7124,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
 
     function aprobarRevisionAsistente() {
         if (!revisionAsistenteCitacionId) {
+            return;
+        }
+        if (!validarNumeroContenedorRevision()) {
+            actualizarEstadoAprobacionRevision();
+            $('#revision_numero_contenedor').trigger('focus');
             return;
         }
         if (revisionEsNewJerseyP1) {
@@ -7096,10 +7168,11 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         if (revisionEsNewJerseyP1) revisionEnvioNewJerseyPendiente = true;
         boton.prop('disabled', true).text('Procesando...');
         const pesoParaGuardar = $('#revision_peso_informado_guia').attr('data-estanque-mt') === 'true'
-            ? String(pesoInformadoNumero * 1000) : pesoInformadoGuia;
+            ? String(Number((pesoInformadoNumero * 1000).toFixed(8))) : pesoInformadoGuia;
         const dataAprobacion = {
             destino_revision: revisionDerivarCalidadMuestreo ? 'calidad_muestreo' : '',
             lote_contenedor: $('#revision_lote_contenedor').val(),
+            numero_contenedor: normalizarTexto($('#revision_numero_contenedor').val()),
             datos_validados: revisionRequiereConfirmacionDatos ? 'true' : '',
             peso_informado_guia: revisionRequierePesoInformadoGuia ? pesoParaGuardar : '',
             tipo_despacho: tiposDocumento.tipo_despacho,
@@ -7119,11 +7192,17 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             data: dataAprobacion,
             headers: { 'X-CSRFToken': '{{ csrf_token }}' },
             success: function (response) {
+                sessionStorage.removeItem(claveBorradorRevision(revisionAsistenteCitacionId));
                 if (revisionEsNewJerseyP1) revisionAprobadoAsistente = true;
                 Swal.fire({ icon: 'success', title: revisionDerivarCalidadMuestreo ? 'Enviado a Calidad' : 'Aprobado', text: response.message || 'Camión aprobado correctamente.' }).then(function () { location.reload(); });
             },
             error: function (xhr) {
                 const message = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : 'No fue posible aprobar la citación.';
+                if (xhr.responseJSON?.field === 'numero_contenedor' && $('#revision_numero_contenedor').length) {
+                    $('#revision_numero_contenedor').addClass('is-invalid').attr('aria-invalid', 'true').trigger('focus');
+                    $('#revision_numero_contenedor_error').text(message).show();
+                    return;
+                }
                 Swal.fire({ icon: 'warning', title: 'No se pudo aprobar', text: message });
             },
             complete: function () {
@@ -8084,6 +8163,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         const esProsesaPiso1 = !!datos.es_recepcion_prosesa_contenedor_piso_1;
         const esNewJerseyP1 = !!datos.es_recepcion_new_jersey_p1;
         const loteSap = datos.lote_sap || {};
+        const aperturaProsesa = datos.apertura_prosesa;
         const etiquetaCantidad = esProsesaCamion
             ? 'Cantidad informada en gu&iacute;a (MT)'
             : 'Peso informado de gu&iacute;a (' + escapeHtml(unidadPeso) + ')';
@@ -8126,13 +8206,25 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 <input type="text" class="form-control" id="destino_sap_inicial" value="${escapeHtml(datos.destino_sap_inicial || 'Sin información')}" readonly>
                 <small class="form-text text-muted">Bodega virtual usada exclusivamente para crear el ingreso inicial en SAP.</small>
             </div>
-            ${esProsesaPiso1 ? `<div class="form-group">
+            ${esProsesaPiso1 && aperturaProsesa?.requerida === false ? `<div class="form-group">
                 <label for="lote_sap_prosesa_piso1">Lote SAP</label>
                 <input type="text" class="form-control" id="lote_sap_prosesa_piso1" value="${escapeHtml(loteSap.batch_number || '')}" placeholder="Genere el lote SAP" readonly>
                 <small class="form-text text-muted" id="lote_sap_prosesa_piso1_ayuda">${loteSap.batch_number
                     ? 'Lote calculado segun correlativo SAP para ItemCode ' + escapeHtml(loteSap.item_code || '') + '.'
                     : 'Use Generar lote SAP para consultar el correlativo vigente.'}</small>
             </div>` : ''}` : ''}
+            ${esProsesaPiso1 && aperturaProsesa?.requerida !== false ? `
+            <div class="form-group" id="prosesa_apertura_lotes">
+                <label>Lotes guardados en Apertura de lotes</label>
+                ${aperturaProsesa?.error ? `<div class="alert alert-warning" role="alert">${escapeHtml(aperturaProsesa.error)}</div>` : ''}
+                ${aperturaProsesa?.filas?.length ? `
+                <div class="table-responsive"><table class="table table-sm">
+                    <thead><tr><th>Lote / fila</th><th>SUI o reporte</th><th>Sernapesca</th><th>Cantidad (${escapeHtml(aperturaProsesa.unidad || 'MT')})</th><th>Código SAP</th></tr></thead>
+                    <tbody>${aperturaProsesa.filas.map(f => `<tr><td>${escapeHtml(f.grupo || '')}</td><td>${escapeHtml(f.sui_reporte)}</td><td>${escapeHtml(f.sernapesca)}</td><td>${escapeHtml(f.cantidad)}</td><td>${escapeHtml(f.codigo_sap || 'Pendiente de preparar')}${f.codigo_sap ? (f.codigo_confirmado ? ' · Confirmado' : ' · Reservado') : ''}</td></tr>`).join('')}</tbody>
+                </table></div>
+                <p class="font-weight-bold">Total: ${escapeHtml(aperturaProsesa.total)} ${escapeHtml(aperturaProsesa.unidad || '')}</p>
+                <small class="form-text text-muted">Los códigos SAP se preparan en conjunto para el ingreso. Los códigos reservados se confirman al crear el ingreso en SAP.</small>` : ''}
+            </div>` : ''}
             ${esNewJerseyP1 ? `
             <div class="form-group" id="nj_p1_lotes" tabindex="-1">
                 <label>Lotes SAP</label>
@@ -8493,7 +8585,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         if (estanqueCamionEsRecepcionProsesaPiso1) {
             $('#btn_crear_borrador_sap_recepcion')
                 .show()
-                .prop('disabled', !puedeEditar || !estanqueGuardado || creado)
+                .prop('disabled', !puedeEditar || !estanqueGuardado || creado || !aperturaProsesaIngreso?.valida)
                 .text(creado ? 'Ingreso SAP creado' : 'Crear Ingreso SAP');
             $('#btn_enviar_estanque').prop('disabled', !!bloqueoMuestreoPatio || !puedeEditar || !estanqueGuardado || !creado);
             $('#sap_recepcion_draft_panel').html(renderSapRecepcionDraftPanel(estado, resultado)).show();
@@ -8911,11 +9003,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 estanqueCamionEsDespachoSbh = !!response.es_despacho_sbh;
                 estanqueCamionEsRecepcionProsesaCamion = !!response.es_recepcion_prosesa_descarga_camion;
                 estanqueCamionEsRecepcionProsesaPiso1 = !!response.es_recepcion_prosesa_contenedor_piso_1;
+                aperturaProsesaIngreso = response.apertura_prosesa || null;
                 estanqueCamionEsRecepcionNewJerseyP1 = !!response.es_recepcion_new_jersey_p1;
                 estanqueCamionIngresoNewJerseyUrl = response.ingreso_sap_new_jersey_url || '';
                 const ingresoProsesaPiso1Creado = !!((response.sap_recepcion_draft || {}).sent);
                 $('#btn_generar_lote_sap_prosesa_piso1')
-                    .toggle(estanqueCamionEsRecepcionProsesaPiso1)
+                    .toggle(estanqueCamionEsRecepcionProsesaPiso1 && aperturaProsesaIngreso?.requerida === false)
                     .prop('disabled', !puedeEditar || ingresoProsesaPiso1Creado);
                 const previewProsesaCamionHabilitado = !!response.sap_recepcion_preview_enabled && !!response.es_recepcion_prosesa_descarga_camion;
                 const previewProsesaPiso1Habilitado = !!response.sap_recepcion_preview_enabled && !!response.es_recepcion_prosesa_contenedor_piso_1;
@@ -9237,7 +9330,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             ['ItemCode', line.ItemCode || source.item_code || '-'],
             ['Quantity usado', line.Quantity ?? source.peso_informado_guia ?? '-'],
             ['BaseType / BaseLine', (line.BaseType ?? '-') + ' / ' + (line.BaseLine ?? '-')],
-            ['BatchNumber', batch.BatchNumber || source.batch_number || '-'],
+            ['BatchNumber', (line.BatchNumbers || []).map(b => b.BatchNumber).join(', ') || source.batch_number || '-'],
             ['NumAtCard', payload.NumAtCard || source.num_at_card || '-'],
             ['Origen cantidad', source.origen_cantidad || response.origen_cantidad || 'peso_guia']
         ];

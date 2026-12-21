@@ -4,13 +4,17 @@ from apps.home.services import muestreo_patio as mp
 PASOS_CALIDAD_PLANTA = {'Toma de muestra', 'Analisis y calidad', 'Resultado Calidad'}
 
 
+def muestra_aprobada(toma):
+    return bool(toma and toma.inicio and toma.termino and toma.resultado == 'APROBADO'
+                and toma.usuario_resultado_id and toma.fecha_resultado)
+
+
 def estado(citacion):
     from apps.home.views import es_flujo_recepcion_estanque_sbh
     if not es_flujo_recepcion_estanque_sbh(citacion) or getattr(citacion, 'CI_BMUESTREO_PATIO', None) is not True:
         return {'aplica': False, 'aprobada': False}
     toma = mp.toma_actual(citacion)
-    aprobada = bool(toma and toma.inicio and toma.termino and toma.resultado == 'APROBADO'
-                    and toma.usuario_resultado_id and toma.fecha_resultado)
+    aprobada = muestra_aprobada(toma)
     motivo = ''
     if not aprobada:
         if toma and toma.resultado == 'RECHAZADO':

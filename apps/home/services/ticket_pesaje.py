@@ -7,6 +7,7 @@ congelarlo en la citación.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from io import BytesIO
 import logging
 import os
 import re
@@ -170,7 +171,9 @@ def _datos_pdf(ruta):
 
     try:
         with open(ruta, 'rb') as archivo:
-            reader = PdfReader(archivo)
+            contenido = BytesIO(archivo.read())
+            contenido.name = archivo.name
+            reader = PdfReader(contenido)
 
             for pagina in reader.pages:
                 texto = pagina.extract_text() or ''
@@ -234,12 +237,59 @@ def timestamp_real_ticket(ruta, tipo, timestamp_nombre=None):
     return timestamp_nombre, 'NOMBRE_ARCHIVO'
 
 
+def _nombres_ticket(carpeta, patente, tipo):
+    """Filtra en el servidor SMB antes de transferir el catálogo completo."""
+    if os.name != 'nt' or not str(carpeta).startswith('\\\\') or not os.path.isdir(carpeta):
+        return os.listdir(carpeta)
+    import ctypes
+    from ctypes import wintypes
+
+    class FindData(ctypes.Structure):
+        _fields_ = [
+            ('attributes', wintypes.DWORD), ('creation', wintypes.FILETIME),
+            ('access', wintypes.FILETIME), ('write', wintypes.FILETIME),
+            ('size_high', wintypes.DWORD), ('size_low', wintypes.DWORD),
+            ('reserved0', wintypes.DWORD), ('reserved1', wintypes.DWORD),
+            ('name', wintypes.WCHAR * 260), ('alternate', wintypes.WCHAR * 14),
+        ]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(FindData)]
+    kernel.FindFirstFileW.restype = wintypes.HANDLE
+    kernel.FindNextFileW.argtypes = [wintypes.HANDLE, ctypes.POINTER(FindData)]
+    kernel.FindNextFileW.restype = wintypes.BOOL
+    kernel.FindClose.argtypes = [wintypes.HANDLE]
+    kernel.FindClose.restype = wintypes.BOOL
+    # Admite los separadores de una patente normalizada; el patrón contractual
+    # y la patente exacta vuelven a validarse en descubrir_candidatos.
+    patron = 'COM_' + tipo + '_*' + '*'.join(patente) + '*_*.pdf'
+    datos = FindData()
+    handle = kernel.FindFirstFileW(os.path.join(carpeta, patron), ctypes.byref(datos))
+    if handle == ctypes.c_void_p(-1).value:
+        error = ctypes.get_last_error()
+        if error == 2:
+            return []
+        raise ctypes.WinError(error)
+    nombres = []
+    try:
+        while True:
+            nombres.append(datos.name)
+            if not kernel.FindNextFileW(handle, ctypes.byref(datos)):
+                error = ctypes.get_last_error()
+                if error != 18:
+                    raise ctypes.WinError(error)
+                return nombres
+    finally:
+        kernel.FindClose(handle)
+
+
 def descubrir_candidatos(
     carpetas,
     patente,
     tipo,
     excluir_nombres=None,
     diagnostico=None,
+    nombres_incluidos=None,
 ):
     """Lista físicamente todas las fuentes y ordena por timestamp descendente."""
 
@@ -256,6 +306,7 @@ def descubrir_candidatos(
         return []
 
     por_nombre = {}
+    incluidos = {str(nombre).casefold() for nombre in nombres_incluidos} if nombres_incluidos is not None else None
     if diagnostico is not None:
         diagnostico.update(carpetas_accesibles=[], carpetas_inaccesibles=[],
                            errores_carpetas=[], coincidencias=0, archivos_invalidos=0)
@@ -265,7 +316,7 @@ def descubrir_candidatos(
             continue
 
         try:
-            nombres = os.listdir(carpeta)
+            nombres = _nombres_ticket(carpeta, patente, tipo)
         except OSError as exc:
             if diagnostico is not None:
                 diagnostico['carpetas_inaccesibles'].append(carpeta)
@@ -292,6 +343,8 @@ def descubrir_candidatos(
         for nombre in nombres:
             clave = nombre.casefold()
 
+            if incluidos is not None and clave not in incluidos:
+                continue
             if clave in excluidos or clave in por_nombre:
                 continue
 

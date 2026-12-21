@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
@@ -309,6 +310,7 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
         sap_date="2026-09-24",
         sap_date_error=None,
         lote_error=None,
+        usar_documentos_guardados=False,
     ):
         purchase_order = dict(self.purchase_order)
         purchase_order["DocumentLines"] = [
@@ -360,13 +362,15 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
                 side_effect=lote_generado,
             )
         )
+        documentos_patch = (
+            nullcontext() if usar_documentos_guardados else patch.object(
+                sap_recepcion, "resolver_datos_documentales_recepcion",
+                return_value=self.documentos if documentos is None else documentos,
+            )
+        )
         with patch.object(
             sap_recepcion, "_latest_detail", return_value=self.detalle
-        ), patch.object(
-            sap_recepcion,
-            "resolver_datos_documentales_recepcion",
-            return_value=self.documentos if documentos is None else documentos,
-        ), patch.object(
+        ), documentos_patch, patch.object(
             sap_recepcion, "_dato_valor", side_effect=dato_valor
         ), patch.object(
             sap_recepcion, "load_config", return_value=config
@@ -406,6 +410,8 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
         self.assertEqual(line["BatchNumbers"], [{
             "BatchNumber": "LOTE-PT-950105-7-01",
             "Quantity": 24,
+            "ExpiryDate": "2027-05-15",
+            "ManufacturingDate": "2026-05-15",
         }])
 
     def test_sufijo_usa_posicion_ordinal_y_conserva_baseline_sap(self):
@@ -502,14 +508,15 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
         ):
             self.assertNotIn(field, line)
 
-    def test_udf_vacios_se_omiten(self):
+    def test_falta_vencimiento_bloquea_antes_de_consultar_sap(self):
         documentos = dict(self.documentos)
         documentos["fecha_produccion"] = ""
         documentos["fecha_vencimiento"] = ""
-        preview, _ = self._build(documentos=documentos)
-        line = preview["payload"]["DocumentLines"][0]
-        self.assertNotIn("U_HCO_FVEN", line)
-        self.assertNotIn("U_NXFlote", line)
+        preview, client = self._build(documentos=documentos)
+        self.assertFalse(preview["payload"])
+        self.assertIn("Falta fecha de vencimiento", " ".join(preview["errors"]))
+        client.login.assert_not_called()
+        client.post_purchase_delivery_note.assert_not_called()
 
     def test_saldo_abierto_inferior_es_warning_no_bloqueo(self):
         preview, _ = self._build(remaining=Decimal("20"))
@@ -564,11 +571,12 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
         self.assertTrue(any("lote SAP" in item for item in preview["errors"]))
         client.post_purchase_delivery_note.assert_not_called()
 
-    def test_batch_numbers_no_inventa_fechas_nativas(self):
-        preview, _ = self._build()
+    def test_batch_numbers_usa_vencimiento_y_no_inventa_produccion_ausente(self):
+        documentos = dict(self.documentos, fecha_produccion="")
+        preview, _ = self._build(documentos=documentos)
         batch = preview["payload"]["DocumentLines"][0]["BatchNumbers"][0]
         self.assertNotIn("ManufacturingDate", batch)
-        self.assertNotIn("ExpiryDate", batch)
+        self.assertEqual(batch["ExpiryDate"], "2027-05-15")
         self.assertNotIn("AdmissionDate", batch)
 
     def test_builder_generico_delega_al_builder_semantico_piso_1(self):
@@ -919,6 +927,7 @@ class ProsesaContenedorPiso1EndpointOrmTests(TestCase):
             EP_NID=self.empresa,
             US_NID=self.user,
             CDO_CCODIGO_SAP="950105",
+            CDO_BREQUIERE_APERTURA_LOTE=False,
         )
 
     def test_endpoint_carga_citacion_con_queryset_real_y_alcanza_generador(self):
@@ -987,6 +996,9 @@ class ProsesaContenedorPiso1EndpointTests(SimpleTestCase):
             views, "Verificar_empresa", return_value=2
         ), patch.object(
             views.CITACION.objects, "select_related", return_value=queryset
+        ), patch.object(
+            views, "obtener_detalle_operacional_citacion",
+            return_value=SimpleNamespace(CDO_BREQUIERE_APERTURA_LOTE=False),
         ), patch.object(
             views,
             "get_purchase_delivery_note_prosesa_piso_1_status",
@@ -1111,6 +1123,6 @@ class ProsesaContenedorPiso1FrontendContractTests(SimpleTestCase):
             self.template_source,
         )
         self.assertIn(
-            ".toggle(estanqueCamionEsRecepcionProsesaPiso1)",
+            ".toggle(estanqueCamionEsRecepcionProsesaPiso1 && aperturaProsesaIngreso?.requerida === false)",
             self.template_source,
         )

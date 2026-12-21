@@ -243,6 +243,36 @@ def es_recepcion_prosesa_contenedor_piso_1(citacion: CITACION) -> bool:
     )
 
 
+def _bl_explicito_revision(citacion, detalle):
+    if getattr(citacion, "EP_NID_id", None) != 2 or getattr(citacion, "CI_CTIPO", "") != "RECEPCION":
+        return None
+    from apps.home.services.apertura_lote import CAMPO_BL_REVISION
+    registro = _dato_valor(citacion, CAMPO_BL_REVISION)
+    if registro:
+        try:
+            return _clean_text(json.loads(registro)["bl"])
+        except (ValueError, TypeError, KeyError):
+            return ""
+    if getattr(detalle, "CDO_BREQUIERE_APERTURA_LOTE", None) is True:
+        return ""
+    return None
+
+
+def _contenedor_explicito_revision(citacion, detalle):
+    if getattr(citacion, "EP_NID_id", None) != 2 or getattr(citacion, "CI_CTIPO", "") != "RECEPCION":
+        return None
+    from apps.home.services.apertura_lote import CAMPO_CONTENEDOR_REVISION
+    registro = _dato_valor(citacion, CAMPO_CONTENEDOR_REVISION)
+    if registro:
+        try:
+            return _clean_text(json.loads(registro)["lote_contenedor"])
+        except (ValueError, TypeError, KeyError):
+            return ""
+    if getattr(detalle, "CDO_BREQUIERE_APERTURA_LOTE", None) is True:
+        return ""
+    return None
+
+
 def resolver_datos_documentales_recepcion(
     citacion: CITACION,
     detalle: Optional[CITACION_DETALLE_OPERACIONAL] = None,
@@ -306,6 +336,25 @@ def resolver_datos_documentales_recepcion(
             (getattr(detalle, "CDO_CBOOKING", ""), "CITACION_DETALLE_OPERACIONAL.CDO_CBOOKING"),
         ),
     }
+    if es_recepcion_prosesa_contenedor_piso_1(citacion):
+        from apps.home.services.muestreo_patio import camion_actual
+
+        # Las fechas registradas al ingreso físico prevalecen sobre la planificación.
+        camion_fechas = camion_actual(citacion) or camion
+        campos["fecha_produccion"] = primero(
+            (getattr(camion_fechas, "CPA_CFECHAPRODUCCION", ""), "CAMION_PATIO.CPA_CFECHAPRODUCCION"),
+            (getattr(detalle, "CDO_CFECHA_PRODUCCION", ""), "CITACION_DETALLE_OPERACIONAL.CDO_CFECHA_PRODUCCION"),
+        )
+        campos["fecha_vencimiento"] = primero(
+            (getattr(camion_fechas, "CPA_CFECHAVENCIMIENTOPRODUCTO", ""), "CAMION_PATIO.CPA_CFECHAVENCIMIENTOPRODUCTO"),
+            (getattr(citacion, "CI_CFECHAVENCIMIENTOPRODUCTO", ""), "CITACION.CI_CFECHAVENCIMIENTOPRODUCTO"),
+            (getattr(detalle, "CDO_CFECHA_VENCIMIENTO", ""), "CITACION_DETALLE_OPERACIONAL.CDO_CFECHA_VENCIMIENTO"),
+        )
+    bl_revision = _bl_explicito_revision(citacion, detalle)
+    if bl_revision is not None:
+        fuente = "DATO_OPERACION.SBH_BL_REVISION_EXPLICITO"
+        campos["bl"] = (bl_revision, fuente)
+        campos["bl_documental"] = (bl_revision, fuente)
     datos = {nombre: valor for nombre, (valor, _) in campos.items()}
     fuentes = {nombre: fuente for nombre, (_, fuente) in campos.items()}
     return {
@@ -361,6 +410,10 @@ def resolver_datos_documentales_estanque_sbh(
                 datos[campo] = valor_util(datos.get(campo))
             if not datos[campo]:
                 datos["fuentes"][campo] = ""
+    bl_revision = _bl_explicito_revision(citacion, detalle)
+    if bl_revision is not None:
+        datos["bl"] = bl_revision
+        datos["fuentes"]["bl"] = "DATO_OPERACION.SBH_BL_REVISION_EXPLICITO"
     tipo_patio = valor_util(getattr(camion, "CPA_CTIPO_RECEPCION", "")).upper()
     tipo_detalle = valor_util(getattr(detalle, "CDO_CTIPO_RECEPCION", "")).upper()
     datos["tipo_recepcion"] = tipo_patio or tipo_detalle
@@ -490,6 +543,7 @@ def resolver_datos_ingreso_mercaderia_sbh(
     """Agrupa datos de recepcion; cada builder decide que campos SAP enviar."""
     detalle = detalle if detalle is not None else _latest_detail(citacion)
     documentos = resolver_datos_documentales_recepcion(citacion, detalle)
+    contenedor_revision = _contenedor_explicito_revision(citacion, detalle)
     transporte = resolver_datos_transporte_recepcion(citacion)
     nombre_transporte = _clean_text(transporte.get("nombre_transporte"))
     if nombre_transporte.upper() in {"TERRAMAR", "CLIENTE"}:
@@ -528,7 +582,8 @@ def resolver_datos_ingreso_mercaderia_sbh(
         "recepcion": {
             "tipo_documento": _clean_text(getattr(citacion, "CI_CTIPODOCUMENTO", "")),
             "numero_documento": _clean_text(getattr(citacion, "CI_CNUMERODOCUMENTO", "")),
-            "contenedor": _clean_text(getattr(detalle, "CDO_CBL_CONTENEDOR", "")),
+            "contenedor": (contenedor_revision if contenedor_revision is not None
+                           else _clean_text(getattr(detalle, "CDO_CBL_CONTENEDOR", ""))),
         },
     }
 
@@ -831,6 +886,10 @@ def get_num_at_card_from_citation(citacion: CITACION) -> Tuple[str, Optional[str
 
 
 def get_batch_number_from_citation(citacion: CITACION) -> Optional[str]:
+    explicito = _contenedor_explicito_revision(citacion, None)
+    if explicito is not None:
+        return explicito
+
     for codigo in ("AR_LOTE_CONTENEDOR", "ING_LOTE_CONTENEDOR"):
         value = _dato_valor(citacion, codigo)
         if value:
@@ -880,6 +939,8 @@ def find_matching_purchase_order_line(
         citation_data.get("ar_bl_validado"),
         citation_data.get("ing_bl"),
     ]
+    if "contenedor_revision" in citation_data:
+        containers = [citation_data["contenedor_revision"]]
     containers = [_clean_text(value).upper() for value in containers if _clean_text(value)]
 
     for container in containers:
@@ -917,6 +978,8 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
     client: Optional[SapServiceLayerClient] = None
     fecha_sistema_sap = ""
     lote_sap: Dict[str, Any] = {}
+    batches = []
+    from apps.home.services import apertura_lote_prosesa as apertura_prosesa
 
     if not es_recepcion_prosesa_contenedor_piso_1(citacion):
         return {
@@ -947,6 +1010,15 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
     warehouse_code = _clean_text(resolver_bodega_virtual_prosesa())
     peso_informado_kg = _as_decimal(_dato_valor(citacion, CAMPO_PESO_INFORMADO_GUIA))
     quantity = convertir_peso_salida_kg_a_cantidad_sap_mt(peso_informado_kg)
+    requiere_apertura = apertura_prosesa.requisito(citacion, detalle)
+    if requiere_apertura is None:
+        errors.append("No se pudo confirmar si el pedido requiere apertura de lote.")
+    elif requiere_apertura:
+        try:
+            apertura_prosesa.validar(citacion, quantity)
+        except (ValidationError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            errors.append(" ".join(exc.messages) if isinstance(exc, ValidationError) else "La apertura contiene datos inválidos.")
+
     folio_prefix, folio_number, folio_errors = get_folio_from_citation(citacion)
     fechas_documentales: Dict[str, str] = {}
     for campo, etiqueta in (
@@ -955,6 +1027,8 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
     ):
         valor_fecha = _clean_text(datos_documentales.get(campo))
         if not valor_fecha:
+            if campo == "fecha_vencimiento" and requiere_apertura is False:
+                errors.append("Falta fecha de vencimiento del producto registrada al ingreso del camión.")
             continue
         fecha_normalizada = normalizar_fecha_documental_sap(valor_fecha)
         if fecha_normalizada:
@@ -1044,6 +1118,10 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             "No está configurada la bodega virtual SAP para Contenedor a Piso 1."
         )
 
+    contenedor_revision = _contenedor_explicito_revision(citacion, detalle)
+    if contenedor_revision is not None:
+        source_data["contenedor_revision"] = contenedor_revision
+
     if folio_errors:
         errors.extend(folio_errors)
     else:
@@ -1064,7 +1142,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
 
     purchase_order_summary: Dict[str, Any] = {}
     selected_line_summary: Dict[str, Any] = {}
-    if doc_entry and warehouse_code:
+    if doc_entry and warehouse_code and not errors:
         try:
             config = load_config(citacion.EP_NID_id)
             source_data["company_db"] = config.company_db
@@ -1123,16 +1201,20 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
                     "card_name_sap": purchase_order_summary["CardName"],
                 })
                 try:
-                    lote_sap = generar_lote_sap_recepcion_prosesa_piso_1(
-                        item_code,
-                        numero_linea=numero_linea,
-                    )
-                    source_data["lote_sap"] = _json_safe(lote_sap)
-                    validations.append(
-                        "Lote SAP calculado desde el correlativo HANA: "
-                        f"{lote_sap['batch_number']}."
-                    )
-                except (GoodsReceiptDraftError, SapDiApiError) as exc:
+                    if requiere_apertura:
+                        batches = apertura_prosesa.preparar(citacion, quantity, doc_entry, item_code, base_line)
+                        source_data["lotes_apertura"] = batches
+                    else:
+                        lote_sap = generar_lote_sap_recepcion_prosesa_piso_1(
+                            item_code,
+                            numero_linea=numero_linea,
+                        )
+                        source_data["lote_sap"] = _json_safe(lote_sap)
+                        validations.append(
+                            "Lote SAP calculado desde el correlativo HANA: "
+                            f"{lote_sap['batch_number']}."
+                        )
+                except (GoodsReceiptDraftError, SapDiApiError, ValidationError, apertura_prosesa.apertura.CatalogoSernapescaNoDisponible) as exc:
                     errors.append(
                         f"No fue posible generar el lote SAP para el ItemCode "
                         f"{item_code}: {exc}"
@@ -1227,8 +1309,17 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
         and selected_line_summary
         and quantity is not None
         and fecha_sistema_sap
-        and lote_sap
+        and (batches if requiere_apertura else lote_sap)
     ):
+        if requiere_apertura is False:
+            lote_unico = {
+                "BatchNumber": lote_sap["batch_number"],
+                "Quantity": _json_safe(quantity),
+                "ExpiryDate": fechas_documentales["fecha_vencimiento"].split("T", 1)[0],
+            }
+            if fechas_documentales.get("fecha_produccion"):
+                lote_unico["ManufacturingDate"] = fechas_documentales["fecha_produccion"].split("T", 1)[0]
+            batches = [lote_unico]
         document_line = {
             "LineNum": 0,
             "ItemCode": selected_line_summary["ItemCode"],
@@ -1237,10 +1328,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             "BaseEntry": doc_entry,
             "BaseLine": selected_line_summary["BaseLine"],
             "WarehouseCode": warehouse_code,
-            "BatchNumbers": [{
-                "BatchNumber": lote_sap["batch_number"],
-                "Quantity": _json_safe(quantity),
-            }],
+            "BatchNumbers": batches,
         }
         udf_documentales_confirmados = {
             "U_HCO_FVEN": fechas_documentales.get("fecha_produccion"),
@@ -1657,7 +1745,9 @@ def build_goods_receipt_draft_preview(
         origen_cantidad = ORIGEN_CANTIDAD_PESAJE_SALIDA
         quantity = get_exit_weight_from_citation(citacion)
 
-    batch_number = get_batch_number_from_citation(citacion)
+    batch_number = _contenedor_explicito_revision(citacion, detalle)
+    if batch_number is None:
+        batch_number = get_batch_number_from_citation(citacion)
     folio_prefix, folio_number, folio_errors = get_folio_from_citation(citacion)
     estanque_destino = get_plant_destination_from_citation(citacion, detalle)
 
@@ -1736,6 +1826,10 @@ def build_goods_receipt_draft_preview(
         "datos_transporte": _json_safe(datos_transporte),
         "fechas_documentales_sap": fechas_documentales,
     }
+
+    contenedor_revision = _contenedor_explicito_revision(citacion, detalle)
+    if contenedor_revision is not None:
+        source_data["contenedor_revision"] = contenedor_revision
 
     if folio_errors:
         errors.extend(folio_errors)
@@ -3219,37 +3313,39 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             "preview": preview,
         }
 
-    lote_previo = obtener_lote_sap_prosesa_piso_1(citacion)
     lote_vigente = (preview.get("source_data") or {}).get("lote_sap") or {}
-    if not lote_vigente.get("batch_number"):
-        return {
-            "success": False,
-            "message": "No fue posible generar el lote SAP. No se envio a SAP.",
-            "preview": preview,
-        }
-    try:
-        lote_auditado = guardar_lote_sap_prosesa_piso_1(
-            citacion,
-            user,
-            lote_vigente,
-            motivo="RECALCULO_PRE_POST",
-        )
-        if (
-            lote_previo.get("batch_number")
-            and lote_previo.get("batch_number") != lote_vigente.get("batch_number")
-        ):
-            _registrar_cambio_lote_sap_prosesa_piso_1(
+    if not (preview.get("source_data") or {}).get("lotes_apertura"):
+        lote_previo = obtener_lote_sap_prosesa_piso_1(citacion)
+        lote_vigente = (preview.get("source_data") or {}).get("lote_sap") or {}
+        if not lote_vigente.get("batch_number"):
+            return {
+                "success": False,
+                "message": "No fue posible generar el lote SAP. No se envio a SAP.",
+                "preview": preview,
+            }
+        try:
+            lote_auditado = guardar_lote_sap_prosesa_piso_1(
                 citacion,
                 user,
-                lote_previo,
-                lote_auditado,
+                lote_vigente,
+                motivo="RECALCULO_PRE_POST",
             )
-    except Exception as exc:
-        return {
-            "success": False,
-            "message": f"No fue posible auditar el lote SAP vigente: {exc}",
-            "preview": preview,
-        }
+            if (
+                lote_previo.get("batch_number")
+                and lote_previo.get("batch_number") != lote_vigente.get("batch_number")
+            ):
+                _registrar_cambio_lote_sap_prosesa_piso_1(
+                    citacion,
+                    user,
+                    lote_previo,
+                    lote_auditado,
+                )
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": f"No fue posible auditar el lote SAP vigente: {exc}",
+                "preview": preview,
+            }
 
     config = load_config(citacion.EP_NID_id, for_write=True)
     client = SapServiceLayerClient(config)

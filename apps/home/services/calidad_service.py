@@ -168,6 +168,7 @@ def _advertencias_correlacion(contexto, datos):
 
 
 def buscar_resultado_calidad_correlacionado(datos):
+    from apps.home.services.sap_manual import CODIGOS_MANUALES, es_manual
     citacion_id = datos.get('citacion_id')
     resultado = None
     if citacion_id:
@@ -176,6 +177,8 @@ def buscar_resultado_calidad_correlacionado(datos):
             raise CorrelacionCalidadInvalida(
                 'CITACION_NO_ENCONTRADA', 'La citacion informada no existe o no esta habilitada.'
             )
+        if es_manual(citacion):
+            raise CorrelacionCalidadInvalida('CALIDAD_MANUAL_REQUERIDA', 'La citacion usa SAP manual.')
         contexto = contexto_correlacion_citacion(citacion)
         errores = _errores_correlacion(contexto, datos)
         if errores:
@@ -185,7 +188,7 @@ def buscar_resultado_calidad_correlacionado(datos):
             EP_NID_id=datos['empresa_id'],
             CI_CNUMERODOCUMENTO__iexact=datos['numero_guia'],
             CI_BHABILITADO=True,
-        ))
+        ).exclude(SC_NID__SE_CCODIGO__in=CODIGOS_MANUALES))
         if not citaciones:
             raise ProcesoCalidadNoEncontrado(
                 'No existe una citacion para la empresa y guia informadas.'

@@ -104,6 +104,15 @@ class TicketQaSbhTests(TestCase):
         self.assertEqual(confirmado.status_code, 200, confirmado.content)
         self.assertEqual(confirmado.json()['nombre_archivo_pdf'], viejo.name)
 
+    def test_descubrimiento_qa_no_consulta_asociaciones_por_cada_pdf(self):
+        viejo = self.generar(2, 'SAL', self.ahora - timedelta(days=1), folio='111222')
+        with patch.object(views, '_citacion_que_ya_usa_ticket',
+                          side_effect=AssertionError('La reutilización QA se audita al confirmar')):
+            previo = self.elegir(viejo.name)
+        self.assertEqual(previo.status_code, 200, previo.content)
+        self.assertEqual(previo.json()['nombre_archivo_pdf'], viejo.name)
+        self.assertFalse(previo.json()['guardado'])
+
     def test_ent_y_otra_patente_no_se_pueden_seleccionar_en_salida(self):
         sal = self.generar(2, 'SAL', self.ahora - timedelta(days=30), folio='111222')
         ent = self.generar(2, 'ENT', self.ahora - timedelta(days=30))

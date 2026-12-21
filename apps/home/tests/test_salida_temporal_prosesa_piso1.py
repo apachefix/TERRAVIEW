@@ -18,6 +18,7 @@ from apps.home.models import (
     OPERACION_PLANTA_LOG,
     PLANIFICACION,
     SECUENCIA,
+    USERS_EMPRESA,
 )
 
 
@@ -34,6 +35,8 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
             EP_CUSUARIOSBD='test',
             EP_CPORT='0',
         )
+        for usuario in (self.asistente, self.guardia):
+            USERS_EMPRESA.objects.create(US_NID=usuario, EP_NID=self.empresa)
         self.calendario = CALENDARIO.objects.create(
             US_NID=self.asistente,
             EP_NID=self.empresa,
@@ -113,6 +116,13 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
         )
 
+        OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.asistente, EP_NID=self.empresa, PL_NID=self.planificacion,
+            CI_NID=self.citacion, OPL_CPASO='Toma de muestra',
+            OPL_CPERFIL_RESPONSABLE='ASISTENTE C D',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        )
+
     def iniciar(self, fecha=None):
         contexto = patch.object(views, '_registrar_syslog_operacion_planta')
         if fecha is None:
@@ -145,13 +155,20 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
         with self.assertRaisesMessage(ValueError, 'Debe completar Pesaje Entrada'):
             self.iniciar()
 
-    def test_inicio_persiste_timestamp_y_marca_camion_fuera_sin_avanzar(self):
+    def test_inicio_persiste_timestamp_y_confirma_salida_sin_avanzar(self):
         inicio = timezone.now().replace(microsecond=0)
         payload, creado = self.iniciar(inicio)
 
         self.assertTrue(creado)
         self.assertTrue(payload['en_proceso'])
         self.assertEqual(payload['patente'], 'WR7934')
+        self.camion.refresh_from_db()
+        self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        self.assertTrue(payload['pendiente_confirmar_salida'])
+        with self.assertRaisesMessage(ValueError, 'confirmar la salida física'):
+            self.finalizar(inicio)
+        with patch.object(views.timezone, 'now', return_value=inicio):
+            views._confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         self.camion.refresh_from_db()
         self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_FUERA_TEMPORAL)
         self.assertEqual(self.camion.CI_NID_id, self.citacion.id)
@@ -219,6 +236,8 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
     def test_retorno_persiste_fin_duracion_y_habilita_siguiente_etapa(self):
         inicio = timezone.now().replace(microsecond=0)
         self.iniciar(inicio)
+        with patch.object(views.timezone, 'now', return_value=inicio):
+            views._confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         payload, creado = self.finalizar(inicio + timedelta(seconds=125))
 
         self.assertTrue(creado)
@@ -264,6 +283,8 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
         self.assertTrue(creado)
         self.assertFalse(repetido)
 
+        with patch.object(views.timezone, 'now', return_value=inicio):
+            views._confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _, cerrado = self.finalizar(inicio + timedelta(seconds=30))
         _, cierre_repetido = self.finalizar(inicio + timedelta(seconds=40))
         self.assertTrue(cerrado)
@@ -275,6 +296,19 @@ class SalidaTemporalProsesaPiso1Tests(TestCase):
             ).count(),
             1,
         )
+
+    def test_salida_historica_marcada_fuera_admite_retorno(self):
+        inicio = timezone.now().replace(microsecond=0)
+        self.iniciar(inicio)
+        metadata = self.metadata()
+        metadata.pop('fecha_salida_validada_iso')
+        views._guardar_metadata_ciclo_descarga(self.citacion, self.asistente, metadata)
+        self.camion.CPA_CESTADO = CAMION_PATIO.ESTADO_FUERA_TEMPORAL
+        self.camion.save(update_fields=['CPA_CESTADO'])
+        payload = views._payload_salida_temporal_prosesa_piso_1(self.citacion)
+        self.assertTrue(payload['fuera_planta'])
+        self.assertFalse(payload['pendiente_confirmar_salida'])
+        self.assertTrue(self.finalizar(inicio + timedelta(seconds=30))[0]['finalizada'])
 
     def test_piso_2_permanece_fuera_de_esta_rama(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_PROSESA_PISO_2'

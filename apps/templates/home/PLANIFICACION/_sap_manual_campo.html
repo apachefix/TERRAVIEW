@@ -1,0 +1,14 @@
+<div class="{{ ancho }}">
+    <div class="form-group{% if campo.errors %} has-error{% endif %}">
+        <label for="{{ campo.id_for_label }}"{% if campo.field.required %} class="required-label"{% endif %}>{{ campo.label }}</label>
+        {{ campo }}
+        {% if campo.help_text %}
+            <small class="form-help-text" id="{{ campo.auto_id }}_helptext">{{ campo.help_text }}</small>
+        {% endif %}
+        {% if campo.errors %}
+            <div class="invalid-feedback d-block" id="{{ campo.auto_id }}_error" role="alert">
+                {% for error in campo.errors %}<div>{{ error }}</div>{% endfor %}
+            </div>
+        {% endif %}
+    </div>
+</div>

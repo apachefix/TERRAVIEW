@@ -144,6 +144,15 @@ class TrasladoBodegasTests(TestCase):
         )
         self.assertEqual(respuesta.status_code, 302)
         while (actual := tb.paso_actual(detalle))[0] != tb.PASO_CARGA:
+            if detalle.origen_ambito == TRASLADO_BODEGA_UBICACION.AMBITO_PLANTA and actual[0] in (tb.PASO_CONTROL_PATIO, tb.PASO_PORTERIA_INICIAL):
+                fila = next(item for item in views._serializar_camiones_control_patio(1)
+                            if item['citacion_id'] == detalle.CI_NID_id)
+                if actual[0] == tb.PASO_CONTROL_PATIO:
+                    self.assertEqual(fila['estado_operacional'], 'llamado_planta')
+                else:
+                    self.assertEqual(fila['estado_operacional'], 'salida_hacia_planta')
+                    self.assertEqual(fila['zona'], 'entrada_salida')
+                    self.assertEqual(fila['estado_operacional_usuario'], self.guardia.username)
             self.client.force_login(usuarios[actual[2]])
             respuesta = self.client.post(
                 reverse('traslado_bodegas_completar_paso', args=[detalle.CI_NID_id]),

@@ -70,6 +70,8 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
             with patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', str(local)), patch.object(
                 views.os, 'listdir', side_effect=listar,
             ), patch.object(
+                servicio, '_nombres_ticket', side_effect=lambda carpeta, *_: listar(carpeta),
+            ), patch.object(
                 views.timezone, 'localdate', return_value=self.fecha_actual,
             ), self.assertLogs('apps.home.services.ticket_pesaje', level='WARNING') as logs:
                 seleccionado = views._buscar_ticket_pesaje_mas_reciente('RBXG51', 'ENT')
@@ -91,6 +93,8 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
 
         with patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', local), patch.object(
             views.os, 'listdir', side_effect=listar,
+        ), patch.object(
+            servicio, '_nombres_ticket', side_effect=lambda carpeta, *_: listar(carpeta),
         ), patch.object(
             views.os.path, 'isfile', return_value=True,
         ), patch.object(
@@ -137,6 +141,8 @@ class TicketPesajeRutasCompartidasTests(SimpleTestCase):
                     views, 'TICKET_PESAJE_LOCAL_PATH', str(local),
                 ), patch.object(
                     views.timezone, 'localdate', return_value=self.fecha_actual,
+                ), patch.object(
+                    views.timezone, 'localtime', return_value=datetime(2026, 10, 19, 15),
                 ):
                     salida = views._buscar_ticket_pesaje_mas_reciente('RBXG51', 'SAL')
                     timestamp_salida = views._timestamp_base_ticket_salida(Path(salida).name)

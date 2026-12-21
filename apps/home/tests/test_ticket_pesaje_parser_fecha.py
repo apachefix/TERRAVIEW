@@ -3,7 +3,7 @@ from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
@@ -41,7 +41,7 @@ class TicketPesajeParserTests(SimpleTestCase):
             )
         )
         lector = SimpleNamespace(pages=[pagina])
-        with patch('apps.home.views.PdfReader', return_value=lector), patch('builtins.open'):
+        with patch('apps.home.views.PdfReader', return_value=lector), patch('builtins.open', mock_open(read_data=b'%PDF-1.4')):
             datos = views._extraer_datos_ticket_pesaje('ticket.pdf', 'ENT')
         self.assertEqual(datos['folio'], '351273')
         self.assertEqual(datos['peso_neto'], 42550)

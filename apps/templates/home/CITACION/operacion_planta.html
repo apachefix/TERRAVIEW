@@ -2647,6 +2647,7 @@
                             {% if es_new_jersey_p2 %}<div class="operacion-hero-chip"><span>Contenedor</span> {{ snapshot_recepcion_sbh.Contenedor }}</div>{% else %}<div class="operacion-hero-chip"><span>Patente</span> {{ patente }}</div>{% endif %}
                             <div class="operacion-hero-chip"><span>Tipo</span> {{ citacion.CI_CTIPO }}</div>
                             <div class="operacion-hero-chip"><span>Flujo</span> {{ nombre_flujo }}</div>
+                            {% if apertura_lote_operacion %}<div class="operacion-hero-chip">Apertura de lote: {{ apertura_lote_operacion }}</div>{% endif %}
                             {% if es_despacho_servicio and detalle_despacho_servicio %}
                             <div class="operacion-hero-chip"><span>Servicio</span> {{ detalle_despacho_servicio.get_DSD_CTIPO_SERVICIO_display }}</div>
                             <div class="operacion-hero-chip"><span>Cliente</span> {{ detalle_despacho_servicio.CLI_NID.SN_CRAZONSOCIAL }}</div>
@@ -3808,15 +3809,15 @@
                                                 {% include 'home/CITACION/_process_hourglass.html' with finalizada=paso.ciclo_bodega_externa.finalizada only %}
                                                 <div>
                                                     <div class="op-dashboard-card-title">
-                                                        {% if paso.es_salida_temporal_prosesa_piso_2 %}{{ paso.ciclo_bodega_externa.estado }}{% elif paso.es_salida_temporal_prosesa_piso_1 %}{% if paso.ciclo_bodega_externa.finalizada %}Retorno a planta registrado{% else %}CAMION FUERA DE PLANTA{% endif %}{% elif paso.ciclo_bodega_externa.finalizada %}Ciclo Bodega Externa finalizado{% elif paso.es_terramar_bodega_externa %}CAMION EN DESCARGA EXTERNA{% else %}Camion en Bodega Externa{% endif %}
+                                                        {% if paso.es_salida_temporal_prosesa_piso_2 or paso.es_salida_temporal_prosesa_piso_1 or paso.ciclo_bodega_externa.pendiente_confirmar_salida or paso.ciclo_bodega_externa.fuera_planta %}{{ paso.ciclo_bodega_externa.estado }}{% elif paso.ciclo_bodega_externa.finalizada %}Ciclo Bodega Externa finalizado{% elif paso.es_terramar_bodega_externa %}CAMION EN DESCARGA EXTERNA{% else %}Camion en Bodega Externa{% endif %}
                                                     </div>
                                                     <div class="op-dashboard-muted">{% if paso.es_salida_temporal_prosesa_piso_1 or paso.es_salida_temporal_prosesa_piso_2 %}Tiempo de retiro temporal{% else %}Tiempo transcurrido desde salida hacia Bodega Externa{% endif %}</div>
                                                     <div class="op-wait-clock-time op-bodega-externa-live-time"
-                                                         {% if paso.ciclo_bodega_externa.en_proceso %}data-wait-start="{{ paso.ciclo_bodega_externa.inicio_iso }}" data-wait-start-ms="{{ paso.ciclo_bodega_externa.inicio_ms }}"{% endif %}>
-                                                        {{ paso.ciclo_bodega_externa.duracion_legible|default:"00:00:00" }}
+                                                         {% if paso.ciclo_bodega_externa.en_proceso and not paso.ciclo_bodega_externa.pendiente_confirmar_salida %}data-wait-start="{{ paso.ciclo_bodega_externa.inicio_iso }}" data-wait-start-ms="{{ paso.ciclo_bodega_externa.inicio_ms }}"{% endif %}>
+                                                        {% if paso.ciclo_bodega_externa.pendiente_confirmar_salida %}00:00:00{% else %}{{ paso.ciclo_bodega_externa.duracion_legible|default:"00:00:00" }}{% endif %}
                                                     </div>
                                                     <div class="op-dashboard-muted">
-                                                        Salida: {{ paso.ciclo_bodega_externa.inicio_legible|default:"Sin salida" }}{% if paso.ciclo_bodega_externa.usuario_inicio %} | Inicio: {{ paso.ciclo_bodega_externa.usuario_inicio }}{% endif %}{% if paso.ciclo_bodega_externa.observacion_inicio %} | Observacion: {{ paso.ciclo_bodega_externa.observacion_inicio }}{% endif %}{% if paso.ciclo_bodega_externa.finalizada %} | Regreso: {{ paso.ciclo_bodega_externa.fin_legible|default:"Sin regreso" }}{% if paso.ciclo_bodega_externa.usuario_fin %} | Registro: {{ paso.ciclo_bodega_externa.usuario_fin }}{% endif %}{% endif %}
+                                                        {% if paso.ciclo_bodega_externa.pendiente_confirmar_salida %}Autorización{% else %}Salida{% endif %}: {{ paso.ciclo_bodega_externa.inicio_legible|default:"Sin salida" }}{% if paso.ciclo_bodega_externa.usuario_inicio %} | Inicio: {{ paso.ciclo_bodega_externa.usuario_inicio }}{% endif %}{% if paso.ciclo_bodega_externa.observacion_inicio %} | Observacion: {{ paso.ciclo_bodega_externa.observacion_inicio }}{% endif %}{% if paso.ciclo_bodega_externa.finalizada %} | Regreso: {{ paso.ciclo_bodega_externa.fin_legible|default:"Sin regreso" }}{% if paso.ciclo_bodega_externa.usuario_fin %} | Registro: {{ paso.ciclo_bodega_externa.usuario_fin }}{% endif %}{% endif %}
                                                     </div>
                                                 </div>
                                             </div>
@@ -3840,6 +3841,12 @@
                                                         <i class="op-glass-icon fas {% if paso.es_terramar_bodega_externa %}fa-warehouse{% else %}fa-route{% endif %}"></i>
                                                         {% if paso.es_salida_temporal_prosesa_piso_2 %}INICIAR RETIRO DE CONTENEDOR{% elif paso.es_salida_temporal_prosesa_piso_1 %}AUTORIZAR SALIDA PARA DEPOSITAR CONTENEDOR{% elif paso.es_terramar_bodega_externa %}INICIAR SALIDA A BODEGA EXTERNA{% else %}AUTORIZAR SALIDA A BODEGA EXTERNA{% endif %}
                                                     </button>
+                                                {% elif paso.ciclo_bodega_externa.pendiente_confirmar_salida %}
+                                                    {% if paso.puede_finalizar_ciclo_bodega_externa %}
+                                                    <button type="button" class="op-glass-button is-success btn-validar-salida-temporal-prosesa-piso2" data-url="{% url 'ajax_operacion_planta_confirmar_salida_temporal_sbh' citacion.id %}">
+                                                        <i class="op-glass-icon fas fa-check-circle"></i> CONFIRMAR SALIDA FÍSICA
+                                                    </button>
+                                                    {% else %}<div class="alert alert-warning mb-0">Pendiente de confirmar salida por Guardia Portería.</div>{% endif %}
                                                 {% elif paso.es_salida_temporal_prosesa_piso_2 and paso.ciclo_bodega_externa.en_proceso and not paso.ciclo_bodega_externa.salida_validada and paso.puede_finalizar_ciclo_bodega_externa %}
                                                     <button type="button" class="op-glass-button is-success btn-validar-salida-temporal-prosesa-piso2">
                                                         <i class="op-glass-icon fas fa-check-circle"></i>
@@ -3852,7 +3859,7 @@
                                                         <div class="d-flex justify-content-end mt-2">
                                                             <button type="button" class="op-glass-button is-success btn-finalizar-ciclo-bodega-externa" data-paso="{{ paso.nombre }}">
                                                                 <i class="op-glass-icon fas fa-check-circle"></i>
-                                                                {% if paso.es_salida_temporal_prosesa_piso_2 or paso.es_salida_temporal_prosesa_piso_1 %}REGISTRAR RETORNO A PLANTA{% elif paso.es_terramar_bodega_externa %}CONFIRMAR REGRESO DE BODEGA EXTERNA{% else %}REGISTRAR REGRESO DESDE BODEGA EXTERNA{% endif %}
+                                                                {% if paso.es_salida_temporal_prosesa_piso_2 or paso.es_salida_temporal_prosesa_piso_1 or paso.ciclo_bodega_externa.fuera_planta %}REGISTRAR RETORNO A PLANTA{% elif paso.es_terramar_bodega_externa %}CONFIRMAR REGRESO DE BODEGA EXTERNA{% else %}REGISTRAR REGRESO DESDE BODEGA EXTERNA{% endif %}
                                                             </button>
                                                         </div>
                                                     </div>
@@ -4608,7 +4615,7 @@
                                         </div>
                                         {% if peso_real_prosesa.qa_habilitado %}
                                         <div class="alert alert-warning mt-3 mb-3">
-                                            <strong>MODO QA:</strong> los pesos pueden ajustarse manualmente para pruebas. Los tickets originales no seran modificados.
+                                            <strong>MODO QA:</strong> los pesos pueden ajustarse manualmente para pruebas. Los tickets originales no seran modificados. Deja el peso QA vacío para usar el peso del ticket. Guarda y recalcula para aplicar el ajuste.
                                         </div>
                                         {% endif %}
                                         {% if peso_real_prosesa.disponible %}
@@ -4627,21 +4634,21 @@
                                                 <thead class="thead-light">
                                                     <tr>
                                                         <th>Piso / pesaje</th><th>Ticket / folio</th><th>Peso original</th>
-                                                        {% if peso_real_prosesa.qa_habilitado and paso.activo and paso.puede_editar %}<th>Peso QA</th>{% endif %}
+                                                        {% if peso_real_prosesa.qa_habilitado and paso.activo and paso.puede_editar and not peso_real_prosesa.transferencia_sap.status.bloqueada %}<th>Peso QA (kg)</th>{% endif %}
                                                         <th>Peso usado</th><th>Fuente</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody>
                                                     {% for pesaje in peso_real_prosesa.pesajes %}
-                                                    <tr data-clave="{{ pesaje.clave }}" data-peso-efectivo="{{ pesaje.peso_efectivo }}">
-                                                        <td><strong>{{ pesaje.grupo }}</strong><br>{{ pesaje.nombre }}</td>
+                                                    <tr data-clave="{{ pesaje.clave }}" data-peso-efectivo="{{ pesaje.peso_efectivo }}" data-peso-original="{{ pesaje.peso_original }}">
+                                                        <td><strong>{{ pesaje.clave|upper }}</strong><br>{{ pesaje.grupo }} / {{ pesaje.nombre }}</td>
                                                         <td>{{ pesaje.folio|default:'Sin folio' }}<br><small class="text-muted">Dato #{{ pesaje.ticket_dato_id }}</small></td>
                                                         <td>{{ pesaje.peso_original }} kg</td>
-                                                        {% if peso_real_prosesa.qa_habilitado and paso.activo and paso.puede_editar %}
-                                                        <td><input type="number" min="1" step="1" class="form-control form-control-sm peso-qa-prosesa" name="{{ pesaje.clave }}" value="{{ pesaje.peso_efectivo }}" aria-label="Peso QA {{ pesaje.nombre }}"></td>
+                                                        {% if peso_real_prosesa.qa_habilitado and paso.activo and paso.puede_editar and not peso_real_prosesa.transferencia_sap.status.bloqueada %}
+                                                        <td><input type="number" min="1" step="1" class="form-control form-control-sm peso-qa-prosesa" name="{{ pesaje.clave }}" value="{{ pesaje.peso_qa }}" placeholder="{{ pesaje.peso_original }}" aria-label="Peso QA {{ pesaje.clave|upper }}"></td>
                                                         {% endif %}
                                                         <td><strong class="peso-usado-prosesa">{{ pesaje.peso_efectivo }} kg</strong></td>
-                                                        <td><span class="badge {% if pesaje.origen == 'QA_OVERRIDE' %}badge-warning{% else %}badge-secondary{% endif %}">{{ pesaje.origen }}</span></td>
+                                                        <td><span class="badge {% if pesaje.origen == 'QA_OVERRIDE' %}badge-warning{% else %}badge-secondary{% endif %}">{% if pesaje.origen == 'QA_OVERRIDE' %}Peso de prueba{% else %}Ticket{% endif %}</span>{% if pesaje.usuario_qa %}<small class="d-block text-muted">{{ pesaje.usuario_qa }} · {{ pesaje.fecha_qa }}</small>{% endif %}</td>
                                                     </tr>
                                                     {% endfor %}
                                                 </tbody>
@@ -4694,6 +4701,9 @@
                                             Formula aplicada: (<span class="formula-p1-ent-prosesa">{{ peso_real_prosesa.pesajes_por_clave.p1_ent.peso_efectivo }}</span> - <span class="formula-p1-sal-prosesa">{{ peso_real_prosesa.pesajes_por_clave.p1_sal.peso_efectivo }}</span>) - (<span class="formula-p2-sal-prosesa">{{ peso_real_prosesa.pesajes_por_clave.p2_sal.peso_efectivo }}</span> - <span class="formula-p2-tara-prosesa">{{ peso_real_prosesa.pesajes_por_clave.p2_ent.peso_efectivo }}</span>) = <strong class="formula-peso-real-prosesa">{{ peso_real_prosesa.peso_real_insumo }}</strong> kg<br>
                                             Transferencia SAP: {{ peso_real_prosesa.origen_sap|default:'Sin origen configurado' }} &rarr; {{ peso_real_prosesa.destino_sap|default:'Sin destino' }} | ItemCode {{ peso_real_prosesa.item_code|default:'-' }} | {% if peso_real_prosesa.transferencia_sap.source_data.quantity_mt %}Cantidad {{ peso_real_prosesa.transferencia_sap.source_data.quantity_mt|floatformat:'3u' }} MT{% else %}Cantidad pendiente{% endif %}.
                                         </div>
+                                        {% if peso_real_prosesa.error_calculo %}
+                                        <div class="alert alert-danger" role="alert">{{ peso_real_prosesa.error_calculo }}</div>
+                                        {% endif %}
                                         {% if peso_real_prosesa.resultado_valido %}
                                         <div class="alert alert-success"><i class="fas fa-check-circle mr-1"></i>Peso real validado y persistido: <strong>{{ peso_real_prosesa.peso_real_persistido }} kg</strong>.</div>
                                         {% else %}
@@ -4704,6 +4714,11 @@
                                             <button type="button" class="op-glass-button is-primary btn-calcular-peso-real-prosesa">
                                                 <i class="op-glass-icon fas fa-calculator"></i> CALCULAR Y VALIDAR PESO REAL
                                             </button>
+                                            {% if peso_real_prosesa.qa_habilitado and not peso_real_prosesa.transferencia_sap.status.bloqueada %}
+                                            <button type="button" class="op-glass-button is-secondary btn-restaurar-peso-qa-prosesa">
+                                                <i class="op-glass-icon fas fa-undo"></i> RESTAURAR PESOS ORIGINALES
+                                            </button>
+                                            {% endif %}
                                         </div>
                                         {% endif %}
                                         {% else %}
@@ -4727,24 +4742,13 @@
         <i class="op-glass-icon fas fa-file-code"></i> PREVISUALIZAR TRANSFERENCIA SAP
     </button>
     {% endif %}
-    {% if transferencia.ready_for_post %}
-    <button type="button" class="op-glass-button is-success btn-crear-transferencia-sap-prosesa">
-        <i class="op-glass-icon fas fa-paper-plane"></i> CREAR TRANSFERENCIA SAP
-    </button>
-    {% endif %}
 </div>
 {% endif %}
 {% endwith %}
                                         <div class="alert alert-info mt-3 mb-0">El retorno del camion, Pesaje Salida y el peso real validado deben estar completos antes de autorizar la salida final.</div>
                                         {% if paso.estado == 'COMPLETADO' %}
                                             <div class="op-update-strip mt-3"><i class="fas fa-check-circle"></i> Salida autorizada por {{ paso.usuario|default:'Asistente Recepcion' }}.</div>
-                                        {% elif paso.activo and paso.puede_editar %}
-                                            <div class="op-discharge-actions mt-3">
-                                                <button type="button" class="op-glass-button is-success btn-autorizar-salida-prosesa-piso2" {% if not peso_real_prosesa.resultado_valido %}disabled{% endif %}>
-                                                    <i class="op-glass-icon fas fa-check-circle"></i> AUTORIZAR SALIDA FINAL
-                                                </button>
-                                            </div>
-                                        {% else %}
+                                        {% elif not paso.activo or not paso.puede_editar %}
                                             <div class="alert alert-light border mt-3 mb-0">{{ paso.solo_lectura_msg|default:'Pendiente de Pesaje Salida' }}</div>
                                         {% endif %}
                                     </div>                                    {% elif paso.requiere_autorizar_salida %}
@@ -5382,7 +5386,7 @@
                                                 </div>{% endif %}
                                              </div>
                                             {# Recepcion Estanque SBH autoriza solo tras el paquete documental. #}
-                                            {% if not paso.es_despacho and not paso.ingreso_sbh_preparacion_cierre %}
+                                            {% if not paso.es_despacho and not paso.ingreso_sbh_preparacion_cierre and not paso.requiere_autorizar_salida_terramar %}
                                             {% if paso.activo and paso.puede_editar %}
                                             {% if not es_new_jersey_p1 and not paso.es_new_jersey_p3 %}
                                             {% if not paso.es_sbh_recepcion or citacion.SC_NID.SE_CCODIGO != 'RECEPCION_BODEGA_EXTERNA' %}
@@ -5875,7 +5879,10 @@
                                         {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
                                         {% if paso.activo and paso.puede_editar and not transferencia_sbh_v2 %}
                                         <div class="form-group"><label>Observación de autorización</label><textarea class="form-control autorizar-terramar-observacion" rows="3"></textarea></div>
-                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
+                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
+                                        {% if paso.requiere_autorizar_salida_prosesa_piso_2 %}
+                                        <span class="prosesa-piso2-transferencia-progreso ml-2 text-primary font-weight-bold" role="status" aria-live="polite" hidden><i class="fas fa-spinner fa-spin mr-1" aria-hidden="true"></i> Procesando transferencia en SAP&hellip;</span>
+                                        {% endif %}
                                         {% endif %}
                                     </div>
                                     {% endif %}
@@ -6842,7 +6849,7 @@
         const boton = $(this);
         boton.prop('disabled', true);
         $.ajax({
-            url: "{% url 'ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2' citacion.id %}",
+            url: boton.data('url') || "{% url 'ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2' citacion.id %}",
             type: 'POST',
             data: {_empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID},
             headers: {'X-CSRFToken': getCookie('csrftoken')},
@@ -7127,6 +7134,10 @@
     $(document).on('click', '.btn-autorizar-salida-terramar', function () {
         const boton = $(this);
         const box = boton.closest('.operacion-autorizar-terramar');
+        if (boton.attr('data-prosesa-piso2') === 'true') {
+            autorizarSalidaProsesaPiso2(boton, box);
+            return;
+        }
         if (boton.attr('data-new-jersey-p3') === 'true' || boton.attr('data-estanque-sbh') === 'true') {
             const p3box = boton.attr('data-new-jersey-p3') === 'true'
                 ? $('.operacion-transferencia-sap-new-jersey-p3-box').closest('.operacion-autorizar-salida-box').first()
@@ -7137,12 +7148,20 @@
             autorizarSalidaOperacion(p3box, conforme, boton);
             return;
         }
+        const revisionProsesa = box.closest('.tab-pane').find('.operacion-autorizar-salida-box[data-prosesa-piso1="true"]');
+        const ticketValidado = revisionProsesa.find('.op-ticket-salida-validado').prop('checked') === true;
+        if (revisionProsesa.length && !ticketValidado) {
+            Swal.fire({ icon: 'warning', title: 'Ticket pendiente', text: 'Debe revisar y validar el Ticket de Pesaje de Salida.' });
+            return;
+        }
         boton.prop('disabled', true);
         $.ajax({
             url: "{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}",
             type: 'POST',
             headers: { 'X-CSRFToken': getCookie('csrftoken') },
-            data: { observacion: box.find('.autorizar-terramar-observacion').val() || '', observacion_descarga: box.find('.autorizar-terramar-observacion').val() || '', recepcion_conforme: 'SI', _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
+            data: { observacion: box.find('.autorizar-terramar-observacion').val() || '', observacion_descarga: box.find('.autorizar-terramar-observacion').val() || '', recepcion_conforme: 'SI',
+                ...(revisionProsesa.length ? {ticket_validado: ticketValidado ? '1' : ''} : {}),
+                _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
             success: response => {
                 if (!response.success) {
                     Swal.fire({ icon: 'error', title: 'No fue posible autorizar', text: response.message });
@@ -7997,11 +8016,13 @@
         box.find('.tabla-pesos-prosesa tbody tr').each(function () {
             const fila = $(this);
             const input = fila.find('.peso-qa-prosesa');
-            const peso = Number(input.length ? input.val() : fila.data('peso-efectivo'));
+            const peso = Number(input.length ? (input.val() === '' ? fila.data('peso-original') : input.val()) : fila.data('peso-efectivo'));
             valores[String(fila.data('clave'))] = peso;
             fila.attr('data-peso-efectivo', peso);
             fila.find('.peso-usado-prosesa').text(peso + ' kg');
         });
+        box.find('.btn-preview-transferencia-sap-prosesa').prop('disabled', true);
+        box.closest('.tab-pane').find('.btn-autorizar-salida-terramar[data-prosesa-piso2=true]').prop('disabled', true);
         if (Object.keys(valores).length !== 4 || Object.values(valores).some(function (valor) { return !Number.isFinite(valor); })) {
             return;
         }
@@ -8017,7 +8038,6 @@
             box.find('.valor-remanente-virtual-prosesa').text(remanente);
             box.find('.valor-remanente-virtual-mt-prosesa').text((remanente / 1000).toFixed(3));
         }
-        box.find('.btn-preview-transferencia-sap-prosesa, .btn-crear-transferencia-sap-prosesa').prop('disabled', true);
         box.find('.formula-p1-ent-prosesa').text(valores.p1_ent);
         box.find('.formula-p1-sal-prosesa').text(valores.p1_sal);
         box.find('.formula-p2-tara-prosesa').text(valores.p2_ent);
@@ -8026,6 +8046,12 @@
 
     $(document).on('input', '.peso-qa-prosesa', function () {
         recalcularVistaPesoRealProsesa($(this).closest('.operacion-autorizar-salida-prosesa-piso2-box'));
+    });
+
+    $(document).on('click', '.btn-restaurar-peso-qa-prosesa', function () {
+        const box = $(this).closest('.operacion-autorizar-salida-prosesa-piso2-box');
+        box.find('.peso-qa-prosesa').val('');
+        recalcularVistaPesoRealProsesa(box);
     });
 
     $(document).on('click', '.btn-calcular-peso-real-prosesa', function () {
@@ -8053,7 +8079,12 @@
             },
             error: function (xhr) {
                 boton.prop('disabled', false).html(textoOriginal);
-                Swal.fire({icon: 'error', title: 'No fue posible calcular', text: (xhr.responseJSON || {}).message || 'Revise los cuatro pesajes.'});
+                const respuesta = xhr.responseJSON || {};
+                if (respuesta.ajustes_guardados) {
+                    Swal.fire({icon: 'warning', title: 'Ajustes QA guardados', text: respuesta.message}).then(function () { location.reload(); });
+                } else {
+                    Swal.fire({icon: 'error', title: 'No fue posible calcular', text: respuesta.message || 'Revise los cuatro pesajes.'});
+                }
             }
         });
     });
@@ -8111,55 +8142,48 @@
         });
     });
 
-    $(document).on('click', '.btn-crear-transferencia-sap-prosesa', function () {
-        const boton = $(this);
+    function autorizarSalidaProsesaPiso2(boton, box) {
+        if (boton.prop('disabled')) return;
+        const progreso = box.find('.prosesa-piso2-transferencia-progreso');
+        boton.prop('disabled', true);
         Swal.fire({
-            icon: 'question', title: 'Crear transferencia SAP',
-            text: 'Se transferirá el lote validado desde bodega virtual al TK PROSESA.',
-            showCancelButton: true, confirmButtonText: 'Crear transferencia', cancelButtonText: 'Cancelar'
+            icon: 'question', title: 'Autorizar salida',
+            text: 'Se verificara el traslado del lote y peso real validado desde la bodega virtual al estanque seleccionado antes de autorizar la salida.',
+            showCancelButton: true, confirmButtonText: 'Autorizar salida', cancelButtonText: 'Cancelar'
         }).then(function (confirmacion) {
-            if (!confirmacion.isConfirmed) return;
-            boton.prop('disabled', true);
+            if (!confirmacion.isConfirmed) {
+                boton.prop('disabled', false);
+                return;
+            }
+            progreso.prop('hidden', false);
+            boton.attr('aria-busy', 'true');
+            let autorizada = false;
             $.ajax({
-                url: "{% url 'ajax_operacion_planta_crear_transferencia_sap_prosesa' citacion.id %}",
+                url: "{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}",
                 type: 'POST',
-                data: {_empresa_id: OPERACION_PLANTA_EMPRESA_ID},
+                data: {_empresa_id: OPERACION_PLANTA_EMPRESA_ID, observacion: box.find('.autorizar-terramar-observacion').val() || ''},
                 headers: {'X-CSRFToken': getCookie('csrftoken')},
                 success: function (respuesta) {
-                    Swal.fire({
-                        icon: 'success', title: 'Transferencia SAP creada',
-                        html: 'DocEntry: <strong>' + escapeHtml(String(respuesta.docentry)) +
-                            '</strong><br>DocNum: <strong>' + escapeHtml(String(respuesta.docnum || '-')) +
-                            '</strong><br>Origen: ' + escapeHtml(respuesta.origen) +
-                            '<br>Destino: ' + escapeHtml(respuesta.destino) +
-                            '<br>Cantidad: ' + escapeHtml(String(respuesta.quantity_mt)) + ' MT' +
-                            '<br>Lote: ' + escapeHtml(respuesta.batch_number)
+                    autorizada = respuesta.success && respuesta.sap_confirmado && Boolean(respuesta.docentry);
+                    if (!autorizada) {
+                        Swal.fire('No fue posible autorizar', respuesta.message || 'Falta confirmar la transferencia SAP.', 'warning');
+                        return;
+                    }
+                    Swal.fire({icon: 'success', title: 'Salida autorizada',
+                        text: respuesta.message + ' DocEntry SAP: ' + respuesta.docentry
                     }).then(function () { location.reload(); });
                 },
                 error: function (xhr) {
-                    boton.prop('disabled', false);
-                    Swal.fire('No fue posible crear la transferencia', (xhr.responseJSON || {}).message || 'Revise el estado SAP.', 'warning');
+                    Swal.fire('No fue posible autorizar', (xhr.responseJSON || {}).message || 'No se pudo confirmar el resultado. Revise el estado antes de continuar.', 'warning');
+                },
+                complete: function () {
+                    progreso.prop('hidden', true);
+                    boton.removeAttr('aria-busy');
+                    if (!autorizada) boton.prop('disabled', false);
                 }
             });
         });
-    });
-    $(document).on('click', '.btn-autorizar-salida-prosesa-piso2', function () {
-        const boton = $(this);
-        boton.prop('disabled', true);
-        $.ajax({
-            url: "{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}",
-            type: 'POST',
-            data: {_empresa_id: OPERACION_PLANTA_EMPRESA_ID},
-            headers: {'X-CSRFToken': getCookie('csrftoken')},
-            success: function (respuesta) {
-                Swal.fire({icon: 'success', title: 'Salida autorizada', text: respuesta.message}).then(function () { location.reload(); });
-            },
-            error: function (xhr) {
-                boton.prop('disabled', false);
-                Swal.fire({icon: 'error', title: 'No fue posible autorizar', text: (xhr.responseJSON || {}).message || 'Intente nuevamente.'});
-            }
-        });
-    });
+    }
 
     $(document).on('click', '.btn-autorizar-salida-operacion', function () {
         const button = $(this);
@@ -8250,6 +8274,9 @@
 
     $(document).on('submit', '.op-confirmar-salida-form', function () {
         const form = $(this);
+        if (form.data('enviando')) return false;
+        form.data('enviando', true);
+        form.find('button[type="submit"]').prop('disabled', true);
         const box = form.closest('.operacion-confirmar-salida-box');
         form.find('input[name="observacion"]').val((box.find('.confirmar-salida-observacion').val() || '').trim());
     });
@@ -9148,7 +9175,7 @@
                 Swal.fire({
                     icon: 'warning',
                     title: 'Ticket no disponible',
-                    text: response.msg || 'No existe todavía un ticket válido reciente.',
+                    text: response.msg || 'No se pudo completar la búsqueda de tickets. Revise la conexión e intente nuevamente.',
                     showCancelButton: true,
                     confirmButtonText: 'Buscar nuevamente',
                     cancelButtonText: 'Cerrar'

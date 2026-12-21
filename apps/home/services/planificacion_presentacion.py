@@ -37,7 +37,15 @@ def obtener_flujos_recepcion_sbh(citaciones):
 
 def obtener_nombre_tipo_planificacion(planificacion, citaciones=None):
     tipo = str(getattr(planificacion, 'PL_CTIPOCUPO', '') or '').strip().upper()
-    if tipo != 'RECEPCION' or getattr(planificacion, 'EP_NID_id', None) != 2:
+    if getattr(planificacion, 'EP_NID_id', None) != 2:
+        return tipo
+    if tipo == 'DESPACHO':
+        from apps.home.services.sap_manual import es_manual, NOMBRES
+        filas = citaciones if citaciones is not None else getattr(planificacion, '_citaciones_tipo_planificacion', None)
+        if filas is not None and any(es_manual(citacion) for citacion in filas):
+            return NOMBRES[tipo]
+        return tipo
+    if tipo != 'RECEPCION':
         return tipo
 
     if citaciones is None:

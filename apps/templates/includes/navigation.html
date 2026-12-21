@@ -719,6 +719,7 @@
                 ['Fecha de salida', datos.fecha_salida_bodega_externa],
                 ['Fecha de regreso', datos.fecha_regreso_bodega_externa],
                 ['Estado del ciclo', datos.estado_ciclo_externo],
+                ['Ubicación del camión', datos.ubicacion_camion],
                 ['Producto SAP', datos.producto],
                 ['Codigo producto', datos.codigo_producto],
                 ['Cliente', datos.cliente]
@@ -728,7 +729,7 @@
                 campos.splice(4, 0, ['Guía', datos.guia], ['Contenedor', datos.contenedor], ['Estado Piso 2', datos.estado_prosesa_piso_2]);
             }
             var contenido = '<div class="text-left">';
-            contenido += '<div class="alert alert-info mb-3">' + escapeHtmlEstadoCamion(datos.mensaje) + '</div>';
+            contenido += '<div class="alert ' + (datos.pendiente_confirmar_salida ? 'alert-warning' : datos.fuera_planta ? 'alert-danger' : 'alert-info') + ' mb-3">' + escapeHtmlEstadoCamion(datos.mensaje) + '</div>';
             if (datos.accion_url) {
                 contenido += '<div class="d-flex flex-wrap align-items-center justify-content-between mb-3 p-2 border rounded bg-light">';
                 contenido += '<div class="mr-2">';
@@ -736,7 +737,7 @@
                 contenido += '<small class="text-muted">' + escapeHtmlEstadoCamion(datos.accion_etapa_nombre ? ('Abrir ' + datos.accion_etapa_nombre) : 'Abrir proceso actual en Operacion Planta') + '</small>';
                 contenido += '</div>';
                 contenido += '<a class="btn btn-primary btn-sm mt-2 mt-sm-0" href="' + escapeHtmlEstadoCamion(datos.accion_url) + '" title="' + escapeHtmlEstadoCamion(datos.accion_etapa_nombre ? ('Abrir ' + datos.accion_etapa_nombre) : 'Abrir proceso actual en Operacion Planta') + '">';
-                contenido += '<i class="fas fa-arrow-right mr-1"></i> Ir a la acci&oacute;n';
+                contenido += '<i class="fas fa-arrow-right mr-1"></i> ' + escapeHtmlEstadoCamion(datos.estado_prosesa_piso_2 && datos.accion_label ? datos.accion_label : 'Ir a la acción');
                 contenido += '</a>';
                 contenido += '</div>';
             }
@@ -750,7 +751,7 @@
                 contenido += '<button type="button" id="estado-camion-ingreso-piso2" class="btn btn-success mt-3 mr-2">Autorizar ingreso a planta</button>';
             }
             if (datos.puede_validar_salida_temporal) {
-                contenido += '<button type="button" id="estado-camion-validar-salida-piso2" class="btn btn-success mt-3">Validar salida temporal</button>';
+                contenido += '<button type="button" id="estado-camion-validar-salida-piso2" class="btn btn-success mt-3">' + (datos.pendiente_confirmar_salida ? (datos.estado_prosesa_piso_2 ? 'Confirmar salida temporal' : 'Confirmar salida física') : 'Validar salida temporal') + '</button>';
             }
             if (datos.puede_registrar_retorno) {
                 contenido += '<button type="button" id="estado-camion-retorno-piso2" class="btn btn-success mt-3">Registrar retorno a planta</button>';

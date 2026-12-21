@@ -1809,6 +1809,10 @@ class CITACION_DOCUMENTO(models.Model):
     id = models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')
     TIPO_GUIA = 'GUIA'
     TIPO_TICKET_ORIGEN = 'TICKET_ORIGEN'
+    TIPO_TICKET_ENT_MANUAL = 'TICKET_ENT_MANUAL'
+    TIPO_TICKET_SAL_MANUAL = 'TICKET_SAL_MANUAL'
+    TIPO_TICKET_MOP_MANUAL = 'TICKET_MOP_MANUAL'
+    TIPO_CALIDAD_MANUAL = 'CALIDAD_MANUAL'
     TIPO_SERNAPESCA = 'SERNAPESCA'
     TIPO_IMAGEN_SELLO_DESPACHO = 'IMAGEN_SELLO_DESPACHO'
     TIPO_RECEPCION_SERVICIO = 'RECEPCION_SERVICIO'
@@ -1820,6 +1824,10 @@ class CITACION_DOCUMENTO(models.Model):
     TIPOS_INICIALES = (
         (TIPO_GUIA, 'Guia'),
         (TIPO_TICKET_ORIGEN, 'Ticket origen'),
+        (TIPO_TICKET_ENT_MANUAL, 'Ticket COM_ENT manual'),
+        (TIPO_TICKET_SAL_MANUAL, 'Ticket COM_SAL manual'),
+        (TIPO_TICKET_MOP_MANUAL, 'Ticket MOP/Ejes manual'),
+        (TIPO_CALIDAD_MANUAL, 'Resultado Calidad manual'),
         (TIPO_SERNAPESCA, 'Sernapesca'),
         (TIPO_IMAGEN_SELLO_DESPACHO, 'Imagen sello despacho'),
         (TIPO_RECEPCION_SERVICIO, 'Recepcion Servicio'),

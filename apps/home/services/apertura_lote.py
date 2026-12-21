@@ -20,6 +20,8 @@ SUI_COMUN_MAX_SAP = 30
 CAMPO_SUI_CONFIRMADO = 'SBH_SUI_RECEPCION_CONFIRMADO'
 SUI_SIN_CONFIRMAR = 'Confirma el SUI de la recepción antes de guardar los lotes'
 
+CAMPO_CONTENEDOR_REVISION = 'SBH_CONTENEDOR_REVISION_EXPLICITO'
+CAMPO_BL_REVISION = 'SBH_BL_REVISION_EXPLICITO'
 CAMPO_APERTURA = 'SBH_APERTURA_LOTE'
 CAMPO_RESULTADO = 'SBH_APERTURA_LOTE_RESULTADO_SAP'
 INTEGRACION_PENDIENTE = (
@@ -187,14 +189,20 @@ def aplica(citacion):
 
 
 def captura_en_mt(citacion):
-    from apps.home.views import es_flujo_recepcion_estanque_sbh
-    return es_flujo_recepcion_estanque_sbh(citacion)
+    from apps.home.views import es_flujo_recepcion_estanque_sbh, es_recepcion_prosesa_piso_1
+    return es_flujo_recepcion_estanque_sbh(citacion) or es_recepcion_prosesa_piso_1(citacion)
 
+
+
+def sui_comun_aplica(citacion, *, servicio=None):
+    from apps.home.views import es_recepcion_prosesa_piso_1
+    servicio = servicio or sys.modules[__name__]
+    return servicio.captura_en_mt(citacion) or es_recepcion_prosesa_piso_1(citacion)
 
 
 def sui_ingreso(citacion, *, servicio=None):
     servicio = servicio or sys.modules[__name__]
-    if not servicio.captura_en_mt(citacion):
+    if not sui_comun_aplica(citacion, servicio=servicio):
         return ''
     from apps.home.services.muestreo_patio import camion_actual
     camion = camion_actual(citacion)
@@ -214,7 +222,7 @@ def validar_sui(valor):
 
 def estado_sui(citacion, *, servicio=None):
     servicio = servicio or sys.modules[__name__]
-    if not servicio.captura_en_mt(citacion):
+    if not sui_comun_aplica(citacion, servicio=servicio):
         return {'sui_comun': '', 'sui_confirmado': False}
     dato = DATO_OPERACION.objects.filter(
         CI_NID=citacion, EP_NID_id=2, CAMP_NID__CA_CCODIGO=CAMPO_SUI_CONFIRMADO,
@@ -230,7 +238,7 @@ def estado_sui(citacion, *, servicio=None):
 def confirmar_sui(citacion, usuario, valor, *, servicio=None):
     servicio = servicio or sys.modules[__name__]
     citacion = CITACION.objects.select_for_update(of=('self',)).select_related('PL_NID', 'SC_NID').get(pk=citacion.pk)
-    if not servicio.captura_en_mt(citacion) or not servicio.puede_editar(usuario, citacion):
+    if not sui_comun_aplica(citacion, servicio=servicio) or not servicio.puede_editar(usuario, citacion):
         raise ValidationError('La etapa o los permisos cambiaron. Vuelva a abrir la revisión.')
     if servicio.requisito(citacion) is not True:
         raise ValidationError('Planificación debe confirmar apertura de lote requerida.')
@@ -262,20 +270,23 @@ def sui_recepcion(citacion, detalle=None):
 
 def detalle_con_sui_comun(citacion, detalle, *, obligatorio=False, servicio=None):
     servicio = servicio or sys.modules[__name__]
-    if not servicio.captura_en_mt(citacion):
+    if not sui_comun_aplica(citacion, servicio=servicio):
         return deepcopy(detalle)
     if not isinstance(detalle, dict):
         raise ValidationError('Detalle de lotes invalido.')
     estado = estado_sui(citacion, servicio=servicio)
     if obligatorio and not estado['sui_confirmado']:
         raise ValidationError(SUI_SIN_CONFIRMAR)
+    from apps.home.views import es_recepcion_prosesa_piso_1
+    conservar_filas = es_recepcion_prosesa_piso_1(citacion)
     copia = deepcopy(detalle)
     copia.update(estado)
     for grupo in copia.get('grupos') or []:
         if isinstance(grupo, dict):
             for fila in grupo.get('filas') or []:
                 if isinstance(fila, dict):
-                    fila['sui_reporte'] = estado['sui_comun'] if estado['sui_confirmado'] else ''
+                    if not conservar_filas or not str(fila.get('sui_reporte') or '').strip():
+                        fila['sui_reporte'] = estado['sui_comun'] if estado['sui_confirmado'] else ''
     return copia
 
 
@@ -328,6 +339,29 @@ def requisito(citacion, detalle=None, *, solo_planificacion=False):
         return regla_sap
     except Exception:
         return None
+
+
+def usa_bl_explicito_revision(citacion, detalle=None):
+    return (
+        citacion.EP_NID_id == 2
+        and citacion.CI_CTIPO == 'RECEPCION'
+        and requisito(citacion, detalle) is True
+    )
+
+
+def lote_contenedor_explicito_revision(citacion):
+    if citacion.EP_NID_id != 2 or citacion.CI_CTIPO != 'RECEPCION':
+        return None
+    dato = DATO_OPERACION.objects.filter(
+        CI_NID=citacion, EP_NID_id=2,
+        CAMP_NID__CA_CCODIGO=CAMPO_CONTENEDOR_REVISION,
+    ).order_by('-pk').first()
+    if dato:
+        try:
+            return str(json.loads(dato.DO_CVALOR)['lote_contenedor']).strip()
+        except (ValueError, TypeError, KeyError):
+            return ''
+    return None
 
 
 def unidad_captura(unidad):
@@ -593,13 +627,13 @@ def guardar(citacion, usuario, datos, unidad=None, *, pedido_sap=None):
         raise ValidationError('La etapa o los permisos cambiaron. Vuelva a abrir la revisión.')
     if requisito(citacion) is not True:
         raise ValidationError('Planificación debe confirmar apertura de lote requerida.')
-    if captura_en_mt(citacion) and not estado_sui(citacion)['sui_confirmado']:
+    if sui_comun_aplica(citacion) and not estado_sui(citacion)['sui_confirmado']:
         raise ValidationError(SUI_SIN_CONFIRMAR)
     anterior = cargar(citacion)
     if captura_en_mt(citacion):
         if any(str(valor or '').strip() and unidad_captura(valor) != 'MT'
                for valor in (unidad, datos.get('unidad'))):
-            raise ValidationError('Recepcion Estanque SBH captura las cantidades de Apertura de lotes solo en MT.')
+            raise ValidationError('Esta recepcion captura las cantidades de Apertura de lotes solo en MT.')
         if anterior['version'] and not unidad_captura(anterior.get('unidad')):
             raise ValidationError('Las cantidades historicas no tienen unidad confirmada. Verifique su unidad de origen antes de guardar.')
         anterior = detalle_para_captura(citacion, anterior)
@@ -610,7 +644,7 @@ def guardar(citacion, usuario, datos, unidad=None, *, pedido_sap=None):
         raise ValidationError('El detalle fue actualizado en otra ventana. Recargue antes de guardar.')
     datos = detalle_con_sui_comun(citacion, datos, obligatorio=True)
     limpio = validar(datos)
-    if captura_en_mt(citacion):
+    if sui_comun_aplica(citacion):
         limpio['sui_comun'] = datos['sui_comun']
     antiguos = {g['id']: g for g in anterior['grupos']}
     nuevos = {g['id']: g for g in limpio['grupos']}

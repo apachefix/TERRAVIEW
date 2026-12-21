@@ -24,7 +24,7 @@
    {% if aviso_apertura %}<p class="alert alert-warning">{{ aviso_apertura }}</p>{% endif %}
    {% if solo_lectura %}<p class="alert alert-info">Consulta de apertura. Para corregirla, Asistente de Recepción debe abrir el Ingreso de camión antes del envío SAP. Si el registro ya avanzó, solicite regularización a Operaciones.</p>{% endif %}
   </header>
-  <form id="apertura-form" data-volver-url="{{ volver_url }}" data-unidad-fija-mt="{{ unidad_fija_mt|yesno:'true,false' }}" data-sui-comun="{{ sui_comun_aplica|yesno:'true,false' }}" data-sui-max-sap="{{ sui_comun_max_sap }}" novalidate>
+  <form id="apertura-form" data-volver-url="{{ volver_url }}" data-unidad-fija-mt="{{ unidad_fija_mt|yesno:'true,false' }}" data-conservar-sui-fila="{{ conservar_sui_fila|yesno:'true,false' }}" data-sui-comun="{{ sui_comun_aplica|yesno:'true,false' }}" data-sui-max-sap="{{ sui_comun_max_sap }}" novalidate>
    {% csrf_token %}
    <fieldset {% if solo_lectura %}disabled{% endif %}>
    <section class="card"><div class="card-body row">
@@ -39,7 +39,7 @@
       <div class="input-group-append"><button id="confirmar-sui" type="button" class="btn btn-primary" {% if detalle.sui_confirmado %}disabled{% endif %}>Confirmar SUI</button></div>
      </div>
      <span id="sui-estado" role="status" aria-live="polite" class="{% if detalle.sui_confirmado %}text-success{% else %}text-muted{% endif %}">{% if detalle.sui_confirmado %}SUI confirmado{% else %}SUI pendiente de confirmación{% endif %}</span>
-     <small class="text-muted">{% if sui_desde_ingreso %}Recuperado desde Ingreso de camión. {% endif %}Se aplica a todos los lotes de esta recepción. Máximo técnico SAP: {{ sui_comun_max_sap }} caracteres.</small>
+     <small class="text-muted">{% if sui_desde_ingreso %}Recuperado desde Ingreso de camión. {% endif %}{% if conservar_sui_fila %}Se usa en filas nuevas o vacías. Se conservan los SUI o reportes ya informados.{% else %}Se aplica a todos los lotes de esta recepción.{% endif %} Máximo técnico SAP: {{ sui_comun_max_sap }} caracteres.</small>
     </div>
     {% endif %}
     <div class="col-md-3 mb-3"><label for="codigo-sap">Código SAP</label><input id="codigo-sap" class="form-control" value="{{ item_code }}" readonly></div>
@@ -84,4 +84,4 @@
 </main>
 {{ detalle|json_script:'apertura-detalle' }}
 {% endblock %}
-{% block javascripts %}<script src="{% static 'assets/js/apertura-lote.js' %}?v=nj-errores-mt-20261211"></script>{% endblock %}
+{% block javascripts %}<script src="{% static 'assets/js/apertura-lote.js' %}?v=prosesa-sui-20261220"></script>{% endblock %}

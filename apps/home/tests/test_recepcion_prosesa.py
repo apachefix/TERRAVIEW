@@ -1,7 +1,9 @@
 import json
+import os
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -453,6 +455,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertTrue(inicio['iniciada'])
         self.assertFalse(views.usa_orden_historico_prosesa_piso_1(self.origen))
         self.assertIn('Toma de muestra', [paso for paso, _ in obtener_pasos_operacion_citacion(self.origen)[1]])
+        views._confirmar_salida_temporal_sbh(self.origen, self.usuario)
         views._finalizar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
         self.assertEqual(views.obtener_paso_activo_operacion(self.origen)[0], 'Pesaje Salida')
         self._log_piso_1('Pesaje Salida')
@@ -499,7 +502,15 @@ class RecepcionProsesaTestCase(TestCase):
             conforme = self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI'})
             self.assertEqual(conforme.status_code, 200)
             self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.origen, OPL_CPASO='Autorizar Salida').exists())
-            autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
+            sin_validar = self._post_autorizar_piso_1({})
+            self.assertEqual(sin_validar.status_code, 409)
+            self.assertIn('Debe revisar y validar el Ticket', json.loads(sin_validar.content)['message'])
+            sin_timbrar = self._post_autorizar_piso_1({'ticket_validado': '1'})
+            self.assertEqual(sin_timbrar.status_code, 409)
+            self.assertIn('Debe timbrar todos los documentos obligatorios', json.loads(sin_timbrar.content)['message'])
+            self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.origen, OPL_CPASO='Autorizar Salida').exists())
+            with patch('apps.home.views._estado_timbrado_documentos_terramar', return_value={'completo': True}):
+                autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
         self.assertEqual(autorizado.status_code, 200, autorizado.content)
         metadata = views._leer_metadata_autorizar_salida(self.origen)
         self.assertEqual(metadata['ticket_validacion']['ticket_dato_id'], ticket.id)
@@ -517,7 +528,8 @@ class RecepcionProsesaTestCase(TestCase):
         with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
             guardado = self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'NO', 'observacion_descarga': 'Diferencia de peso'})
             self.assertEqual(guardado.status_code, 200, guardado.content)
-            autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
+            with patch('apps.home.views._estado_timbrado_documentos_terramar', return_value={'completo': True}):
+                autorizado = self._post_autorizar_piso_1({'ticket_validado': '1'})
         self.assertEqual(autorizado.status_code, 200, autorizado.content)
         self.assertEqual(views._leer_metadata_autorizar_salida(self.origen)['observacion_descarga'], 'Diferencia de peso')
 
@@ -535,6 +547,7 @@ class RecepcionProsesaTestCase(TestCase):
         asistente = self._usuario_operacional('recepcion_autoriza_piso1', 'ASISTENTE_RECEPCION')
         guardia = self._usuario_operacional('guardia_confirma_piso1', 'GUARDIA_PORTERIA')
         self._preparar_autorizar_piso_1()
+        CAMION_PATIO.objects.filter(CI_NID=self.origen).update(transporte_a_cargo='CLIENTE')
         ticket = self._crear_ticket_prosesa(self.origen, 'SAL', 12000, 'PISO1')
         parametros = {'operacion_habilitada': True, 'etapa_preoperacional': ''}
         self.assertTrue(views.requiere_accion_operacion_planta(self.origen, asistente, 2, **parametros))
@@ -546,9 +559,30 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertContains(panel, 'He revisado y valido el Ticket de Pesaje de Salida.')
         self.assertContains(panel, f'{self.origen.id}-SAL')
         self.assertContains(panel, reverse('ajax_operacion_planta_descargar_ticket_pesaje'))
-        with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
-            self.assertEqual(self._post_autorizar_piso_1({'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI'}).status_code, 200)
-            self.assertEqual(self._post_autorizar_piso_1({'ticket_validado': '1'}).status_code, 200)
+        ruta = reverse('ajax_operacion_planta_autorizar_salida', args=[self.origen.id])
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+            'apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True,
+        ):
+            guardado = self.client.post(ruta, {
+                '_empresa_id': 2, 'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI',
+            })
+            self.assertEqual(guardado.status_code, 200, guardado.content)
+            recarga = self.client.get(reverse('operacion_planta_citacion', args=[self.origen.id]), {'_empresa_id': 2})
+            self.assertContains(recarga, 'He revisado y valido el Ticket de Pesaje de Salida.')
+            self.assertContains(recarga, 'data-recepcion-conforme="SI"')
+            self.assertEqual(self.client.post(ruta, {'_empresa_id': 2, 'ticket_validado': ''}).status_code, 409)
+            pendiente = self.client.post(ruta, {'_empresa_id': 2, 'ticket_validado': '1'})
+            self.assertEqual(pendiente.status_code, 409)
+            self.assertIn('Debe timbrar', pendiente.json()['message'])
+            self._iniciar_sesion_operacional(guardia)
+            with patch('apps.home.views._estado_timbrado_documentos_terramar', return_value={'completo': True}):
+                self.assertEqual(self.client.post(ruta, {'_empresa_id': 2, 'ticket_validado': '1'}).status_code, 403)
+                self._iniciar_sesion_operacional(asistente)
+                self.assertEqual(self.client.post(ruta, {'_empresa_id': 2, 'ticket_validado': ''}).status_code, 409)
+                autorizado = self.client.post(ruta, {'_empresa_id': 2, 'ticket_validado': '1'})
+                self.assertEqual(autorizado.status_code, 200, autorizado.content)
+        self.assertEqual(views._leer_metadata_autorizar_salida(self.origen)['ticket_validacion']['ticket_dato_id'], ticket.id)
+        self.assertEqual(views._leer_metadata_autorizar_salida(self.origen)['ticket_validacion']['usuario_id'], asistente.id)
         self.assertFalse(views.requiere_accion_operacion_planta(self.origen, asistente, 2, **parametros))
         self.assertTrue(views.requiere_accion_operacion_planta(self.origen, guardia, 2, **parametros))
         with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
@@ -566,6 +600,22 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA)
         self.origen.refresh_from_db()
         self.assertEqual(self.origen.CI_CESTADO, views.ESTADO_PROSESA_ESPERANDO_RETIRO)
+        ruta_cierre = reverse('operacion_planta_guardar_paso', args=[self.origen.pk])
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            for _ in range(2):
+                repetido = self.client.post(ruta_cierre, {
+                    '_empresa_id': 2, 'paso': 'Confirmar Salida', 'origen': 'confirmar_salida',
+                    'citacion_id': self.origen.pk,
+                }, follow=True)
+                self.assertContains(repetido, 'Historial disponible en modo solo lectura.')
+                self.assertFalse(any(m.level_tag == 'error' for m in repetido.context['messages']))
+                self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(
+                    CI_NID=self.origen, OPL_CPASO='Confirmar Salida',
+                    OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+                ).count(), 1)
+            bloqueo = self.client.post(ruta_cierre, {'_empresa_id': 2, 'paso': 'Pesaje Salida'})
+            self.assertEqual(bloqueo.status_code, 409)
+            self.assertIn('Operacion terminada', bloqueo.json()['message'])
 
     def test_piso_1_endpoints_comunes_y_post_de_deposito_bloqueado(self):
         self._log_piso_1('Pesaje Entrada')
@@ -659,10 +709,45 @@ class RecepcionProsesaTestCase(TestCase):
             LOG_CADD1=str(self.origen.id),
         )
         camion = CAMION_PATIO.objects.get(CI_NID=self.origen)
+        camion.transporte_a_cargo = 'CLIENTE'
+        camion.save(update_fields=['transporte_a_cargo'])
         cantidad_camiones = CAMION_PATIO.objects.filter(CI_NID=self.origen).count()
-        salida, creada = views._iniciar_salida_temporal_prosesa_piso_1(self.origen, asistente)
-        self.assertTrue(creada)
+        self._iniciar_sesion_operacional(asistente)
+        ruta_autorizar = reverse('ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa', args=[self.origen.id])
+        respuesta = self.client.post(ruta_autorizar, {'_empresa_id': 2})
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertTrue(respuesta.json()['creado'])
+        self.assertFalse(self.client.post(ruta_autorizar, {'_empresa_id': 2}).json()['creado'])
+        salida = respuesta.json()['ciclo_bodega_externa']
         self.assertEqual(salida['camion_patio_id'], camion.id)
+        self.assertTrue(salida['pendiente_confirmar_salida'])
+        camion.refresh_from_db()
+        self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        ruta_confirmar = reverse('ajax_operacion_planta_confirmar_salida_temporal_sbh', args=[self.origen.id])
+        ruta_retorno = reverse('ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa', args=[self.origen.id])
+        self._iniciar_sesion_operacional(asistente)
+        self.assertEqual(self.client.post(ruta_confirmar, {'_empresa_id': 2}).status_code, 403)
+        self._iniciar_sesion_operacional(porteria)
+        self.assertEqual(self.client.post(ruta_retorno, {'_empresa_id': 2}).status_code, 400)
+        for _ in range(2):
+            estado = self.client.get(reverse('estado_camion_ajax'), {'patente': 'PISO1', '_empresa_id': 2}).json()['data']
+            self.assertEqual(estado['ubicacion_camion'], 'En planta')
+            self.assertTrue(estado['pendiente_confirmar_salida'])
+            self.assertTrue(estado['puede_validar_salida_temporal'])
+            seguimiento = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+            self.assertContains(seguimiento, 'Pendiente de confirmar salida por Guardia Portería')
+        aviso = views.NOTIFICACION.objects.get(USER_RECEIVER_ID=porteria,
+            NOT_CURL__contains='evento=salida_temporal_salida', NOT_BREAD=False)
+        panel = self.client.get(aviso.NOT_CURL)
+        self.assertContains(panel, 'CONFIRMAR SALIDA FÍSICA')
+        self.assertNotContains(panel, 'REGISTRAR RETORNO A PLANTA')
+        respuesta = self.client.post(ruta_confirmar, {'_empresa_id': 2})
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertFalse(self.client.post(ruta_confirmar, {'_empresa_id': 2}).json()['creado'])
+        for _ in range(2):
+            seguimiento = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+            self.assertContains(seguimiento, 'Fuera de planta')
+            self.assertContains(seguimiento, 'Pendiente de retorno')
         camion.refresh_from_db()
         self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_FUERA_TEMPORAL)
         self.assertEqual(camion.CI_NID_id, self.origen.id)
@@ -680,7 +765,7 @@ class RecepcionProsesaTestCase(TestCase):
         datos = estado['data']
         self.assertEqual(datos['citacion_id'], self.origen.id)
         self.assertEqual(datos['camion_patio_id'], camion.id)
-        self.assertEqual(datos['estado_actual'], 'Salida temporal a PROSESA Piso 1')
+        self.assertEqual(datos['estado_actual'], 'Fuera de planta')
         self.assertEqual(datos['destino'], 'PROSESA Piso 1')
         self.assertEqual(datos['responsable_actual'], 'GUARDIA PORTERIA')
         self.assertEqual(datos['proxima_accion'], 'Registrar retorno a planta')
@@ -793,6 +878,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(
             CAMION_PATIO.objects.filter(EP_NID=self.empresa, CPA_CPATENTE='PISO1').count(), cantidad,
         )
+        views._confirmar_salida_temporal_sbh(self.origen, self.usuario)
         views._finalizar_salida_temporal_prosesa_piso_1(self.origen, self.usuario)
         datos['archivos_documentos'] = SimpleUploadedFile(
             'ingreso-2.pdf', b'%PDF-1.4\nprueba', content_type='application/pdf',
@@ -1036,7 +1122,7 @@ class RecepcionProsesaTestCase(TestCase):
         )
         lector = type('Lector', (), {'pages': [pagina]})()
         with patch('apps.home.views.PdfReader', return_value=lector), patch(
-            'builtins.open',
+            'builtins.open', mock_open(read_data=b'%PDF-1.4'),
         ):
             datos = views._extraer_datos_ticket_pesaje(
                 'ticket.pdf',
@@ -2527,6 +2613,42 @@ class RecepcionProsesaTestCase(TestCase):
             OPL_CPERFIL_RESPONSABLE='OPERADOR ROMANA',
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
         )
+        views.SYSLOGGER.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(),
+            LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+            LOG_CADD1=str(self.retiro.id),
+        )
+
+        def verificar_vistas(estado_camion, estado_proceso, pendiente, accion, fuera=False, retorno=False):
+            for _ in range(2):
+                respuesta = self.client.get(reverse('estado_camion_ajax'), {'patente': 'PISO2', '_empresa_id': 2})
+                self.assertEqual(respuesta.status_code, 200)
+                datos = respuesta.json()['data']
+                self.assertEqual(datos['estado_actual'], estado_camion)
+                self.assertEqual(datos['estado_prosesa_piso_2'], estado_camion)
+                self.assertEqual(datos['estado_ciclo_externo'], pendiente)
+                self.assertEqual(datos['proxima_accion'], accion)
+                self.assertEqual(datos['accion_label'], accion)
+                self.assertEqual(datos['responsable_actual'], 'OPERADOR ROMANA' if retorno else 'GUARDIA PORTERIA')
+                self.assertEqual(datos['fuera_planta'], fuera)
+                self.assertEqual(datos['pendiente_confirmar_salida'], not fuera and not retorno)
+                self.assertEqual(bool(datos['fecha_salida_bodega_externa']), fuera or retorno)
+                self.assertIn('etapa_codigo=', datos['accion_url'])
+                seguimiento = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+                self.assertEqual(seguimiento.status_code, 200)
+                fila = next(c for c in seguimiento.context['camiones'] if c['citacion_id'] == self.retiro.pk)
+                self.assertEqual(fila['estado_actual'], estado_proceso)
+                self.assertEqual(fila['salida_temporal']['estado_ciclo_externo'], pendiente)
+                self.assertEqual(fila['responsable_actual'], datos['responsable_actual'])
+                self.assertEqual({p['nombre']: p['estado'] for p in fila['pasos']}['Pesaje Entrada'], 'completed')
+                paso_activo = 'Pesaje Salida' if retorno else PASO_PROSESA_INICIO_RETIRO
+                self.assertEqual(next(p['nombre'] for p in fila['pasos'] if p['estado'] == 'active'), paso_activo)
+                self.assertContains(seguimiento, estado_proceso)
+                self.assertContains(seguimiento, pendiente)
+                self.assertContains(seguimiento, fila['salida_temporal']['progreso_label'])
+            return datos
+
         self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], PASO_PROSESA_INICIO_RETIRO)
         self._iniciar_sesion_operacional(guardia)
         ruta_inicio = reverse('ajax_operacion_planta_iniciar_ciclo_recepcion_bodega_externa', args=[self.retiro.id])
@@ -2552,8 +2674,11 @@ class RecepcionProsesaTestCase(TestCase):
             camion = CAMION_PATIO.objects.get(CI_NID=self.retiro)
             self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
             self._iniciar_sesion_operacional(porteria)
-            estado = self.client.get(reverse('estado_camion_ajax'), {'patente': 'PISO2', '_empresa_id': 2}).json()['data']
-            self.assertEqual(estado['estado_prosesa_piso_2'], 'Autorizado salida temporal por retiro')
+            estado = verificar_vistas(
+                'Camión autorizado para salir de planta a retirar el contenedor vacío',
+                'Retiro de contenedor vacío autorizado',
+                'Pendiente de confirmar salida por Guardia Portería', 'Confirmar salida temporal',
+            )
             self.assertTrue(estado['puede_validar_salida_temporal'])
             self.assertEqual(estado['timer_inicio_ms'], ciclo['inicio_ms'])
             self.assertEqual(self.client.post(ruta_validar, {'_empresa_id': 2}).status_code, 200)
@@ -2561,7 +2686,11 @@ class RecepcionProsesaTestCase(TestCase):
             self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_FUERA_TEMPORAL)
             fuera = self.client.get(reverse('estado_camion_ajax'), {'patente': 'PISO2', '_empresa_id': 2}).json()
             self.assertEqual(fuera['tipo_resultado'], 'PROCESO_ACTIVO')
-            self.assertEqual(fuera['data']['estado_prosesa_piso_2'], 'Fuera temporalmente')
+            verificar_vistas(
+                'Fuera de planta · Retirando contenedor vacío',
+                'Fuera de planta · Retirando contenedor vacío',
+                'Pendiente de retorno', 'Registrar retorno a planta', fuera=True,
+            )
             self.assertTrue(fuera['data']['puede_registrar_retorno'])
             self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], PASO_PROSESA_INICIO_RETIRO)
             retorno = self.client.post(ruta_retorno, {'_empresa_id': 2, 'observacion': 'Sin novedades'})
@@ -2570,9 +2699,10 @@ class RecepcionProsesaTestCase(TestCase):
         camion.refresh_from_db()
         self.assertEqual(camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
         self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], 'Pesaje Salida')
-        retornado = self.client.get(reverse('estado_camion_ajax'), {'patente': 'PISO2', '_empresa_id': 2}).json()['data']
-        self.assertEqual(retornado['estado_prosesa_piso_2'], 'Retornado')
-        self.assertEqual(retornado['proxima_accion'], 'Registrar Pesaje Salida')
+        verificar_vistas(
+            'Retorno registrado', 'Retorno registrado', 'Siguiente etapa: Pesaje Salida',
+            'Registrar Pesaje Salida', retorno=True,
+        )
         self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
             CI_NID=self.retiro, OPL_CPASO=PASO_PROSESA_INICIO_RETIRO,
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
@@ -2594,7 +2724,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], PASO_PROSESA_INICIO_RETIRO)
 
 
-    def test_asistente_recepcion_envia_piso_2_directo_a_porteria(self):
+    def test_asistente_recepcion_envia_piso_2_a_guardia_y_porteria_autoriza(self):
         retiro = self._preparar_servicio()
         self.assertEqual(self._post_servicio(retiro).status_code, 302)
         etapa_revision = ETAPA.objects.create(
@@ -2607,7 +2737,12 @@ class RecepcionProsesaTestCase(TestCase):
             ET_CCODIGO='INGRESO_PORTERIA_PISO2_TEST', ET_CNOMBRE='Ingreso Porteria Piso 2',
             ET_NCANTIDADMAXIMA=1, ET_BHABILITADO=True,
         )
-        for orden, etapa in ((2, etapa_revision), (3, etapa_porteria)):
+        etapa_guardia = ETAPA.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, ET_CTIPO='OPERACION',
+            ET_CCODIGO='GUARDIA_PISO2_TEST', ET_CNOMBRE='Guardia Piso 2',
+            ET_NCANTIDADMAXIMA=1, ET_BHABILITADO=True,
+        )
+        for orden, etapa in ((2, etapa_revision), (3, etapa_guardia), (4, etapa_porteria)):
             DETALLE_SECUENCIA.objects.create(
                 US_NID=self.usuario, EP_NID=self.empresa, SC_NID=self.secuencia_piso_2,
                 ET_NID=etapa, SE_NPASO=orden, SE_BOBLIGATORIO=True, SE_BHABILITADO=True,
@@ -2627,27 +2762,77 @@ class RecepcionProsesaTestCase(TestCase):
         ).status_code, 200)
         self._iniciar_sesion_operacional(self.usuario)
         ruta_aprobar = reverse('pla_citacion_aprobar_asistente', args=[retiro.id])
-        sin_ruta = self.client.post(ruta_aprobar, {'_empresa_id': 2, 'peso_informado_guia': '24000'})
+        sin_ruta = self.client.post(ruta_aprobar, {'_empresa_id': 2})
         self.assertEqual(sin_ruta.status_code, 400)
         self.assertIn('ruta del transportista', sin_ruta.json()['message'])
         with patch('apps.home.views.requiere_ruta_transportista_revision', return_value=False):
-            aprobado = self.client.post(ruta_aprobar, {'_empresa_id': 2, 'peso_informado_guia': '24000'})
+            aprobado = self.client.post(ruta_aprobar, {'_empresa_id': 2})
         self.assertEqual(aprobado.status_code, 200, aprobado.content)
+        self.assertFalse(DATO_OPERACION.objects.filter(CI_NID=retiro,
+            CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).exists())
         self.assertEqual(aprobado.json()['notificados_cd'], 0)
-        self.assertGreaterEqual(aprobado.json()['notificados_guardia_porteria'], 1)
-        self.assertTrue(views.SYSLOGGER.objects.filter(
+        self.assertEqual(aprobado.json()['notificados_guardia_porteria'], 0)
+        self.assertGreaterEqual(aprobado.json()['notificados_guardia'], 1)
+        self.assertFalse(views.SYSLOGGER.objects.filter(
             LOG_COPERACION='ENVIA_GUARDIA_PORTERIA', LOG_CADD1=str(retiro.id),
         ).exists())
-        self.assertFalse(views.SYSLOGGER.objects.filter(
+        self.assertTrue(views.SYSLOGGER.objects.filter(
             LOG_COPERACION='APRUEBA_AR', LOG_CADD1=str(retiro.id),
         ).exists())
         retiro.refresh_from_db()
-        self.assertEqual(retiro.ETAPA_ACTUAL, etapa_porteria)
+        self.assertEqual(retiro.ETAPA_ACTUAL, etapa_guardia)
+        for _ in range(2):
+            carpeta = self.client.get(reverse('pla_listone', args=[retiro.PL_NID_id]), {
+                '_empresa_id': 2, 'tipo': 'RECEPCION', 'flujo': 'INGRESO_MERCADERIA',
+            })
+            self.assertEqual(carpeta.status_code, 200)
+            fila = next(f for f in carpeta.context['recepciones'] if f[0] == retiro.pk)
+            self.assertEqual(fila[47]['responsable_preoperacional_display'], 'Guardia')
+            self.assertTrue(fila[47]['es_prosesa_piso_2'])
+            self.assertContains(carpeta, 'Enviado a Guardia</span>')
+            self.assertNotContains(carpeta, 'Enviado a Guardia_Porteria</span>')
+        self.assertFalse(views.citacion_habilitada_operacion(retiro))
+        self.assertEqual(views.obtener_etapa_preoperacional_citacion(retiro), views.NOMBRE_ETAPA_PENDIENTE_GUARDIA)
+        aviso = views.NOTIFICACION.objects.filter(USER_RECEIVER_ID=guardia,
+            NOT_CURL__endswith=f'citacion={retiro.pk}', NOT_BREAD=False).latest('pk')
+        self.assertIn(aviso.pk, views._avisos_ingreso_guardia_pendientes(guardia, 2, [(aviso.pk, aviso.NOT_CURL)]))
+        ruta_revision = reverse('pla_citacion_revision_asistente', args=[retiro.pk])
+        ruta_envio = reverse('pla_citacion_enviar_guardia_porteria', args=[retiro.pk])
+        romana = self._usuario_operacional('romana_p2_ingreso', 'OPERADOR_ROMANA')
+        self._iniciar_sesion_operacional(romana)
+        ticket = self.client.get(reverse('ajax_operacion_planta_obtener_ticket_pesaje'), {
+            '_empresa_id': 2, 'citacion_id': retiro.pk, 'paso_nombre': 'Pesaje Entrada',
+        })
+        self.assertNotEqual(ticket.status_code, 200)
+        self.assertEqual(self.client.post(reverse('operacion_planta_guardar_paso', args=[retiro.pk]), {
+            '_empresa_id': 2, 'paso': 'Pesaje Entrada',
+        }).status_code, 400)
         self._iniciar_sesion_operacional(porteria)
+        self.assertEqual(self.client.post(ruta_envio, {'_empresa_id': 2}).status_code, 400)
+        self._iniciar_sesion_operacional(guardia)
+        revision = self.client.get(ruta_revision, {'_empresa_id': 2}).json()
+        self.assertTrue(revision['guardia_puede_enviar_porteria'])
+        self.assertFalse(revision['guardia_porteria_puede_autorizar'])
+        self.assertFalse(revision['requiere_peso_informado_guia'])
+        self.assertEqual(self.client.post(ruta_envio, {'_empresa_id': 2}).status_code, 200)
+        self.assertEqual(self.client.post(ruta_envio, {'_empresa_id': 2}).status_code, 409)
+        retiro.refresh_from_db()
+        self.assertEqual(retiro.ETAPA_ACTUAL, etapa_porteria)
+        self.assertFalse(views.citacion_habilitada_operacion(retiro))
+        self.assertTrue(views.NOTIFICACION.objects.filter(USER_RECEIVER_ID=porteria,
+            NOT_CURL__endswith=f'citacion={retiro.pk}', NOT_BREAD=False).exists())
+        self._iniciar_sesion_operacional(romana)
+        self.assertEqual(self.client.post(reverse('operacion_planta_guardar_paso', args=[retiro.pk]), {
+            '_empresa_id': 2, 'paso': 'Pesaje Entrada',
+        }).status_code, 400)
+        self._iniciar_sesion_operacional(porteria)
+        revision = self.client.get(ruta_revision, {'_empresa_id': 2}).json()
+        self.assertFalse(revision['guardia_puede_enviar_porteria'])
+        self.assertTrue(revision['guardia_porteria_puede_autorizar'])
         estado = self.client.get(reverse('estado_camion_ajax'), {
             'patente': 'HGH43', '_empresa_id': 2,
         }).json()['data']
-        self.assertEqual(estado['estado_prosesa_piso_2'], 'Autorizado ingreso planta')
+        self.assertEqual(estado['estado_prosesa_piso_2'], 'Pendiente autorizacion de Guardia Porteria')
         self.assertTrue(estado['puede_autorizar_ingreso_planta'])
         ingreso = self.client.post(
             reverse('pla_citacion_enviar_guardia_porteria', args=[retiro.id]),
@@ -2657,10 +2842,47 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertTrue(views.SYSLOGGER.objects.filter(
             LOG_COPERACION='AUTORIZA_INGRESO_PLANTA', LOG_CADD1=str(retiro.id),
         ).exists())
+        retiro.refresh_from_db()
+        self.assertTrue(views.citacion_habilitada_operacion(retiro))
         self.assertEqual(views.obtener_paso_activo_operacion(retiro)[0], 'Pesaje Entrada')
+        self.assertEqual(views.OPERACION_PLANTA_LOG.objects.filter(CI_NID=retiro,
+            OPL_CPASO='Habilitar Operacion Planta').count(), 1)
+        self.assertEqual(self.client.post(ruta_envio, {'_empresa_id': 2}).status_code, 409)
+        self.assertEqual(views.CITACION_PROSESA_RELACION.objects.get(CI_NID_RETIRO=retiro).CI_NID_ORIGEN_id, self.origen.pk)
+        self._crear_ticket_prosesa(retiro, 'ENT', 16000, 'HGH43')
+        self._iniciar_sesion_operacional(romana)
+        with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
+            pesaje = self.client.post(reverse('operacion_planta_guardar_paso', args=[retiro.pk]), {
+                '_empresa_id': 2, 'paso': 'Pesaje Entrada',
+            })
+        self.assertEqual(pesaje.status_code, 200, pesaje.content)
+        self.assertTrue(views.OPERACION_PLANTA_LOG.objects.filter(CI_NID=retiro,
+            OPL_CPASO='Pesaje Entrada', OPL_CESTADO='COMPLETADO').exists())
 
+
+
+    def _cierre_prosesa_sap_simulado(self):
+        def registrar_transferencia(citacion, usuario, *, validar_cierre=None):
+            validar_cierre(citacion)
+            OPERACION_PLANTA_LOG.objects.create(
+                US_NID=usuario, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
+                CI_NID=citacion, OPL_CPASO='STOCK_TRANSFER_PROSESA_PISO_2',
+                OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+                OPL_COBSERVACION=json.dumps({'estado': 'CREADO', 'verificada': True,
+                    'response': {'DocEntry': 88, 'DocNum': 99}}),
+            )
+            return {'success': True, 'docentry': 88, 'docnum': 99}
+        stack = ExitStack()
+        stack.enter_context(patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True))
+        stack.enter_context(patch('apps.home.views._estado_timbrado_documentos_terramar', return_value={
+            'completo': True, 'obligatorios_pendientes': [], 'documentos': [],
+        }))
+        stack.enter_context(patch('apps.home.views.send_stock_transfer_prosesa_piso_2_to_sap', side_effect=registrar_transferencia))
+        return stack
 
     def test_confirmar_salida_piso_2_solo_guardia_porteria(self):
+        CAMION_PATIO.objects.filter(CI_NID__in=[self.origen, self.retiro]).update(transporte_a_cargo='CLIENTE')
         self.origen.CI_CESTADO = ESTADO_PROSESA_ESPERANDO_RETIRO
         self.origen.save(update_fields=['CI_CESTADO'])
         self._crear_cuatro_pesajes_validos()
@@ -2671,7 +2893,7 @@ class RecepcionProsesaTestCase(TestCase):
         ).delete()
         ar = self._usuario_operacional('ar_confirmar_piso2', 'ASISTENTE_RECEPCION')
         self._iniciar_sesion_operacional(ar)
-        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), self._cierre_prosesa_sap_simulado():
             autorizado = self.client.post(
                 reverse('ajax_operacion_planta_autorizar_salida', args=[self.retiro.id]),
                 {'_empresa_id': 2},
@@ -2722,7 +2944,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertNotIn(PASO_PROSESA_TRASLADO_MANUAL, html)
 
 
-    def test_autorizar_salida_piso_2_avanza_sin_consultar_sap(self):
+    def test_autorizar_salida_piso_2_exige_transferencia_confirmada(self):
         self._crear_cuatro_pesajes_validos()
         calcular_y_persistir_peso_real_prosesa(self.relacion, self.usuario)
         self._completar_retiro_temporal()
@@ -2734,14 +2956,15 @@ class RecepcionProsesaTestCase(TestCase):
         porteria = self._usuario_operacional('porteria_no_autoriza_piso2', 'GUARDIA_PORTERIA')
         ruta = reverse('ajax_operacion_planta_autorizar_salida', args=[self.retiro.id])
         self._iniciar_sesion_operacional(porteria)
-        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), self._cierre_prosesa_sap_simulado():
             self.assertEqual(self.client.post(ruta, {'_empresa_id': 2}).status_code, 403)
             self._iniciar_sesion_operacional(ar)
             with patch('apps.home.views.get_goods_receipt_draft_update_status', side_effect=AssertionError('SAP no debe consultarse')):
                 with patch('apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True):
                     panel = self.client.get(reverse('operacion_planta_citacion', args=[self.retiro.id]), {'_empresa_id': 2})
                 self.assertEqual(panel.status_code, 200)
-                self.assertIn('AUTORIZAR SALIDA FINAL', panel.content.decode('utf-8'))
+                self.assertNotIn('AUTORIZAR SALIDA FINAL', panel.content.decode('utf-8'))
+                self.assertContains(panel, 'data-prosesa-piso2="true"', count=1)
                 autorizado = self.client.post(ruta, {'_empresa_id': 2})
             self.assertEqual(autorizado.status_code, 200, autorizado.content)
         self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
@@ -3052,7 +3275,7 @@ class RecepcionProsesaTestCase(TestCase):
         for folio in ('38724-ENT', '38724-SAL', '38729-ENT', '38729-SAL'):
             self.assertIn(folio, html)
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_qa_pesaje_true_muestra_cuatro_inputs_y_aviso(self):
         self._preparar_etapa_calculo_peso_real('ar_ui_qa_peso')
         with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
@@ -3097,7 +3320,7 @@ class RecepcionProsesaTestCase(TestCase):
             CAMP_NID__CA_CCODIGO__startswith='QA_PROSESA_',
         ).exists())
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_qa_true_sin_override_usa_tickets_y_backend_recalcula(self):
         _, url = self._preparar_etapa_calculo_peso_real('ar_calculo_ticket')
         response = self.client.post(url, {'_empresa_id': 2, 'peso_real_insumo': 999999})
@@ -3113,7 +3336,7 @@ class RecepcionProsesaTestCase(TestCase):
             for fuente in metadata['fuentes_pesajes'].values()
         ))
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_qa_pesaje_true_persiste_overrides_sin_modificar_tickets(self):
         fuentes = self._crear_cuatro_pesajes_validos()
         originales = {clave: dato.DO_NPESO for clave, dato in fuentes.items()}
@@ -3163,7 +3386,7 @@ class RecepcionProsesaTestCase(TestCase):
             for clave in ('p1_sal', 'p2_ent', 'p2_sal')
         ))
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_cambio_override_recalcula_y_conserva_historial(self):
         self._crear_cuatro_pesajes_validos()
         views.guardar_overrides_qa_pesaje_prosesa(
@@ -3188,7 +3411,7 @@ class RecepcionProsesaTestCase(TestCase):
     def test_autorizar_salida_exige_peso_real_y_luego_lo_acepta(self):
         asistente, calcular_url = self._preparar_etapa_calculo_peso_real('ar_bloqueo_peso')
         autorizar_url = reverse('ajax_operacion_planta_autorizar_salida', args=[self.retiro.id])
-        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), self._cierre_prosesa_sap_simulado():
             bloqueado = self.client.post(autorizar_url, {'_empresa_id': 2})
             self.assertEqual(bloqueado.status_code, 409)
             self.assertEqual(
@@ -3213,7 +3436,7 @@ class RecepcionProsesaTestCase(TestCase):
             17000,
         )
 
-    @override_settings(QA_PESAJE=True, BODEGA_VIRTUAL='B_TRANSI')
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True, BODEGA_VIRTUAL='B_TRANSI')
     def test_contexto_qa_expone_relacion_guia_contenedor_y_cuatro_pesos(self):
         self._crear_cuatro_pesajes_validos()
         self.retiro.CI_CNUMERODOCUMENTO = '57950'
@@ -3229,7 +3452,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(contexto['origen_sap'], 'B_TRANSI')
         self.assertIsNone(contexto['cantidad_sap'])
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_otro_flujo_no_expone_edicion_qa(self):
         contexto = views.contexto_peso_real_prosesa(self.legacy)
         self.assertFalse(contexto['aplicable'])
@@ -3237,7 +3460,7 @@ class RecepcionProsesaTestCase(TestCase):
     @override_settings(QA_PESAJE=False)
     def test_qa_false_ignora_override_existente_y_usa_ticket_original(self):
         self._crear_cuatro_pesajes_validos()
-        with override_settings(QA_PESAJE=True):
+        with override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True):
             views.guardar_overrides_qa_pesaje_prosesa(
                 self.relacion, {'p1_ent': 34000}, self.usuario,
             )
@@ -3246,7 +3469,7 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(pesajes['p1_ent']['peso_efectivo'], 32000)
         self.assertEqual(pesajes['p1_ent']['origen_peso'], 'TICKET')
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_qa_con_pesos_originales_no_crea_overrides(self):
         self._crear_cuatro_pesajes_validos()
         guardados = views.guardar_overrides_qa_pesaje_prosesa(
@@ -3259,7 +3482,7 @@ class RecepcionProsesaTestCase(TestCase):
             CAMP_NID__CA_CCODIGO__startswith='QA_PROSESA_',
         ).exists())
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_override_idempotente_no_duplica_dato_qa(self):
         self._crear_cuatro_pesajes_validos()
         primero = views.guardar_overrides_qa_pesaje_prosesa(
@@ -3275,7 +3498,7 @@ class RecepcionProsesaTestCase(TestCase):
             CAMP_NID__CA_CCODIGO=views.CAMPO_QA_PROSESA_P1_PESO_ENTRADA,
         ).count(), 1)
 
-    @override_settings(QA_PESAJE=True)
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
     def test_formula_efectiva_en_contexto_coincide_con_backend(self):
         self._crear_cuatro_pesajes_validos()
         views.guardar_overrides_qa_pesaje_prosesa(
@@ -3289,3 +3512,117 @@ class RecepcionProsesaTestCase(TestCase):
         self.assertEqual(contexto['peso_contenedor_vacio'], 4000)
         self.assertEqual(contexto['peso_real_insumo'], 18000)
         self.assertEqual(dato.DO_NPESO, contexto['peso_real_insumo'])
+
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True, SAP_RECEPCION_PREVIEW_ENABLED=True, BODEGA_VIRTUAL='B_TRANSI')
+    def test_qa_prosesa_calculo_invalido_ajuste_recarga_payload_y_restauracion(self):
+        from .test_sap_transferencia_prosesa_piso2 import TransferenciaSapProsesaPiso2TestCase
+        from apps.integrations.sap_b1.sap_recepcion import LOG_PURCHASE_DELIVERY_NOTE_PROSESA_PISO_1
+
+        asistente, url = self._preparar_etapa_calculo_peso_real('ar_qa_cuatro_pesos')
+        originales = {'p1_ent': 15960, 'p1_sal': 43210, 'p2_ent': 44960, 'p2_sal': 16880}
+        fuentes = resolver_pesajes_prosesa(self.relacion)
+        for clave, peso in originales.items():
+            dato = DATO_OPERACION.objects.get(pk=fuentes[clave]['dato_id'])
+            metadata = json.loads(dato.DO_CVALOR)
+            metadata['peso_bruto_kg'] = peso
+            dato.DO_NPESO = peso
+            dato.DO_CVALOR = json.dumps(metadata)
+            dato.save(update_fields=['DO_NPESO', 'DO_CVALOR'])
+        snapshot = list(DATO_OPERACION.objects.filter(
+            CI_NID=self.origen,
+        ).order_by('pk').values_list('pk', 'DO_NPESO', 'DO_CVALOR'))
+        panel_url = reverse('operacion_planta_citacion', args=[self.retiro.id])
+        autorizar_url = reverse('ajax_operacion_planta_autorizar_salida', args=[self.retiro.id])
+
+        def panel():
+            with patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+                'apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True,
+            ):
+                respuesta = self.client.get(panel_url, {'_empresa_id': 2})
+            self.assertEqual(respuesta.status_code, 200)
+            return respuesta
+
+        respuesta = panel()
+        self.assertContains(respuesta, 'class="form-control form-control-sm peso-qa-prosesa"', count=4)
+        self.assertContains(respuesta, 'El peso del contenedor cargado debe ser mayor que cero.')
+        self.assertContains(respuesta, 'data-prosesa-piso2="true" disabled')
+        contexto = respuesta.context['peso_real_prosesa']
+        self.assertTrue(contexto['disponible'])
+        self.assertFalse(contexto['resultado_valido'])
+        self.assertEqual(contexto['peso_contenedor_cargado'], -27250)
+        invalido = self.client.post(url, {'_empresa_id': 2, 'p1_ent': 16000})
+        self.assertEqual(invalido.status_code, 409)
+        self.assertTrue(invalido.json()['ajustes_guardados'])
+        for _ in range(2):
+            contexto = panel().context['peso_real_prosesa']
+            self.assertEqual(contexto['pesajes_por_clave']['p1_ent']['peso_qa'], 16000)
+            self.assertEqual(contexto['pesajes_por_clave']['p1_ent']['usuario_qa'], asistente.username)
+            self.assertTrue(contexto['pesajes_por_clave']['p1_ent']['fecha_qa'])
+            self.assertFalse(contexto['resultado_valido'])
+        with patch('apps.home.views.citacion_habilitada_operacion', return_value=True):
+            self.assertEqual(self.client.post(autorizar_url, {'_empresa_id': 2}).status_code, 409)
+        respuesta = self.client.post(url, {
+            '_empresa_id': 2, 'p1_ent': 43000, 'p1_sal': 16000, 'p2_ent': 25000, 'p2_sal': 28000,
+        })
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(respuesta.json()['peso_real_insumo'], 24000)
+        for _ in range(2):
+            contexto = panel().context['peso_real_prosesa']
+            self.assertTrue(contexto['resultado_valido'])
+            self.assertEqual(contexto['peso_real_persistido'], 24000)
+            self.assertEqual(contexto['peso_contenedor_cargado'], 27000)
+            self.assertEqual(contexto['peso_contenedor_vacio'], 3000)
+        self.assertEqual(snapshot, list(DATO_OPERACION.objects.filter(
+            CI_NID=self.origen,
+        ).order_by('pk').values_list('pk', 'DO_NPESO', 'DO_CVALOR')))
+        for clave, original in originales.items():
+            self.assertEqual(DATO_OPERACION.objects.get(pk=fuentes[clave]['dato_id']).DO_NPESO, original)
+        ingreso = OPERACION_PLANTA_LOG.objects.create(
+            US_NID=self.usuario, EP_NID=self.empresa, PL_NID=self.planificacion,
+            CI_NID=self.origen, OPL_CPASO=LOG_PURCHASE_DELIVERY_NOTE_PROSESA_PISO_1,
+            OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION', OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            OPL_COBSERVACION=json.dumps({
+                'success': True, 'response': {'DocEntry': 20347, 'DocNum': 13183},
+                'payload': {'DocumentLines': [{'ItemCode': 'ITEM-1', 'WarehouseCode': 'B_TRANSI',
+                    'Quantity': 24, 'BatchNumbers': [{'BatchNumber': 'LOTE-PROSESA-1', 'Quantity': 24}]}]},
+            }),
+        )
+        with TransferenciaSapProsesaPiso2TestCase.sap_read_mocks(self), patch(
+            'apps.home.sap_transferencia_prosesa.SapServiceLayerClient',
+        ) as sap:
+            preview = views.build_stock_transfer_prosesa_piso_2(self.retiro)
+            self.assertTrue(preview['ready_for_post'], preview['errors'])
+            linea = preview['payload']['StockTransferLines'][0]
+            self.assertEqual(linea['Quantity'], 24)
+            self.assertEqual(linea['BatchNumbers'], [{'BatchNumber': 'LOTE-PROSESA-1', 'Quantity': 24}])
+            self.assertEqual(preview['payload']['FromWarehouse'], 'B_TRANSI')
+            sap.assert_not_called()
+        with TransferenciaSapProsesaPiso2TestCase.sap_read_mocks(self, stock=23):
+            self.assertFalse(views.build_stock_transfer_prosesa_piso_2(self.retiro)['ready_for_post'])
+        ingreso.delete()
+        restaurado = self.client.post(url, {'_empresa_id': 2, **dict.fromkeys(originales, '')})
+        self.assertEqual(restaurado.status_code, 409)
+        self.assertTrue(restaurado.json()['ajustes_guardados'])
+        contexto = panel().context['peso_real_prosesa']
+        self.assertFalse(contexto['resultado_valido'])
+        for clave, original in originales.items():
+            self.assertEqual(contexto['pesajes_por_clave'][clave]['peso_efectivo'], original)
+            self.assertEqual(contexto['pesajes_por_clave'][clave]['origen'], 'TICKET')
+        self.assertTrue(DATO_OPERACION.objects.filter(CI_NID=self.retiro,
+            CAMP_NID__CA_CCODIGO__startswith='QA_PROSESA_', DO_NPESO__isnull=True).exists())
+
+    @override_settings(QA_PESAJE=True, QA_PESAJE_SBH=True)
+    def test_qa_prosesa_rechaza_ajuste_si_sbh_o_destino_no_es_qa(self):
+        _, url = self._preparar_etapa_calculo_peso_real('ar_qa_produccion')
+        panel_url = reverse('operacion_planta_citacion', args=[self.retiro.id])
+        for entorno, sociedad, qa_sbh in (('QA', 'SBO_TST_SBH_USD', False), ('PROD', 'SBO_SBH_USD', True)):
+            with self.subTest(entorno=entorno), override_settings(QA_PESAJE_SBH=qa_sbh), patch.dict(
+                os.environ, {'SAP_SBH_ENVIRONMENT': entorno, 'SAP_SBH_COMPANY_DB': sociedad},
+            ), patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+                'apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True,
+            ):
+                self.assertEqual(self.client.post(url, {'_empresa_id': 2, 'p1_ent': 43000}).status_code, 403)
+                respuesta = self.client.get(panel_url, {'_empresa_id': 2})
+                self.assertNotContains(respuesta, 'class="form-control form-control-sm peso-qa-prosesa"')
+                self.assertNotContains(respuesta, 'btn-restaurar-peso-qa-prosesa"')
+        self.assertFalse(DATO_OPERACION.objects.filter(CAMP_NID__CA_CCODIGO__startswith='QA_PROSESA_').exists())

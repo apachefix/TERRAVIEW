@@ -157,14 +157,16 @@ def consultar_stock_lote_prosesa(schema, item_code, origen, batch_number):
 
 
 def buscar_transferencia_sap_prosesa_piso_2(schema, citacion_id):
-    """Busca una transferencia no cancelada por referencias exactas de TerraView."""
+    """Busca una transferencia vigente por la referencia unica de citacion."""
     rows = _rows(f'''
         SELECT "DocEntry" AS "docentry", "DocNum" AS "docnum",
                "Filler" AS "origen", "ToWhsCode" AS "destino"
         FROM "{schema}"."OWTR"
-        WHERE "Ref1" = ? AND "Ref2" = ? AND "CANCELED" = 'N'
+        WHERE "Ref2" = ? AND "CANCELED" = 'N'
         ORDER BY "DocEntry" DESC
-    ''', [REFERENCIA_ORIGEN, str(citacion_id)], empresa_id=2)
+    ''', [str(citacion_id)], empresa_id=2)
+    if len(rows) > 1:
+        raise ValueError('Existen varias transferencias SAP para la misma citacion; requiere conciliacion.')
     return rows[0] if rows else None
 
 
@@ -182,7 +184,8 @@ def estado_local_transferencia_prosesa_piso_2(citacion):
         if estado == 'CREADO' and log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO:
             return {'creada': True, 'bloqueada': True, 'estado': estado,
                     'docentry': (data.get('response') or {}).get('DocEntry'),
-                    'docnum': (data.get('response') or {}).get('DocNum')}
+                    'docnum': (data.get('response') or {}).get('DocNum'),
+                    'verificada': bool(data.get('verificada'))}
         if estado in {'ENVIANDO', 'INCIERTO'}:
             return {'creada': False, 'bloqueada': True, 'estado': estado}
         rechazado = estado
@@ -242,6 +245,8 @@ def build_stock_transfer_prosesa_piso_2(citacion):
         })
         if ingreso['item_code'] != item_code or ingreso['warehouse'] != origen:
             errors.append('ItemCode o bodega del ingreso Piso 1 no coinciden con Piso 2.')
+        origen = ingreso['warehouse']
+        source['origen'] = origen
     except ValueError as exc:
         errors.append(str(exc))
 
@@ -365,9 +370,101 @@ def _actualizar_intento_transferencia(log, audit, estado, *, response=None, erro
     log.save(update_fields=['OPL_COBSERVACION', 'OPL_CESTADO'])
 
 
+def _docentry_valido(valor):
+    return not isinstance(valor, bool) and bool(re.fullmatch(r'[1-9]\d*', str(valor or '')))
+
+
+def _verificar_transferencia_prosesa(client, docentry, payload):
+    if not _docentry_valido(docentry):
+        raise ValueError('SAP no devolvio un DocEntry valido.')
+    documento = client.get_json(f'StockTransfers({int(docentry)})', diagnostic_context='Verificar transferencia PROSESA')
+    if str(documento.get('DocEntry')) != str(docentry):
+        raise ValueError('No se pudo verificar el DocEntry de la transferencia SAP.')
+    if documento.get('Cancelled') not in (None, 'tNO'):
+        raise ValueError('La transferencia SAP esta cancelada o su vigencia no es verificable.')
+    if documento.get('Cancelled') is None:
+        filas = _rows(f'''SELECT "CANCELED" AS "canceled" FROM "{_schema_sap()}"."OWTR"
+            WHERE "DocEntry" = ?''', [int(docentry)], empresa_id=2)
+        if len(filas) != 1 or filas[0].get('canceled') != 'N':
+            raise ValueError('No se pudo verificar la vigencia del DocEntry de la transferencia SAP.')
+    for campo in ('Reference2', 'FromWarehouse', 'ToWarehouse'):
+        if str(documento.get(campo)) != str(payload[campo]):
+            raise ValueError(f'La transferencia SAP difiere en {campo}.')
+    # SAP puede asignar su DocNum a Reference1. La intencion local ya esta reservada.
+    referencias = [payload['Reference1']]
+    if _docentry_valido(documento.get('DocNum')):
+        referencias.append(str(documento['DocNum']))
+    if documento.get('Reference1') not in referencias:
+        raise ValueError('La referencia de la transferencia SAP no coincide.')
+    lineas = documento.get('StockTransferLines') or []
+    if len(lineas) != 1:
+        raise ValueError('La transferencia SAP no contiene una linea unica auditable.')
+    real, esperada = lineas[0], payload['StockTransferLines'][0]
+    for campo in ('ItemCode', 'FromWarehouseCode', 'WarehouseCode'):
+        if real.get(campo) != esperada[campo]:
+            raise ValueError(f'La linea de transferencia SAP difiere en {campo}.')
+    if _decimal(real.get('Quantity')) != _decimal(esperada['Quantity']):
+        raise ValueError('La cantidad de la transferencia SAP no coincide.')
+    lotes = real.get('BatchNumbers') or []
+    lote_esperado = esperada['BatchNumbers'][0]
+    if (len(lotes) != 1 or lotes[0].get('BatchNumber') != lote_esperado['BatchNumber']
+            or _decimal(lotes[0].get('Quantity')) != _decimal(lote_esperado['Quantity'])):
+        raise ValueError('El lote o la cantidad de la transferencia SAP no coincide.')
+    return {'DocEntry': int(docentry), 'DocNum': documento.get('DocNum')}
+
+
+def _resultado_transferencia_prosesa(audit, response, *, reused=False):
+    return {
+        'success': True, 'message': 'Transferencia SAP verificada.',
+        'docentry': response['DocEntry'], 'docnum': response.get('DocNum'),
+        'origen': audit['origen'], 'destino': audit['destino'],
+        'quantity_mt': audit['quantity'], 'batch_number': audit['batch_number'],
+        'transferencia_sap_creada': True, 'reused': reused,
+    }
+
+
+def _validar_intencion_prosesa(citacion, audit):
+    from .views import obtener_peso_real_prosesa_para_sap
+    relacion = CITACION_PROSESA_RELACION.objects.get(CI_NID_RETIRO=citacion, EP_NID_id=2)
+    ingreso = _log_ingreso_piso_1(relacion.CI_NID_ORIGEN)
+    detalle = citacion.detalle_operacional
+    if (audit.get('citacion_piso_1') != relacion.CI_NID_ORIGEN_id
+            or audit.get('ingreso_docentry') != ingreso['docentry']
+            or audit.get('origen') != ingreso['warehouse']
+            or audit.get('destino') != detalle.CDO_CESTANQUE_DESTINO
+            or audit.get('item_code') != ingreso['item_code']
+            or detalle.CDO_CCODIGO_SAP != ingreso['item_code']
+            or audit.get('batch_number') != ingreso['batch_number']
+            or _decimal(audit.get('quantity')) != _decimal(obtener_peso_real_prosesa_para_sap(citacion)) / 1000):
+        raise ValueError('La intencion SAP guardada no coincide con los datos vigentes de Piso 2; requiere conciliacion.')
+
+
+def _conciliar_transferencia_prosesa(citacion, config, log, audit):
+    """Solo lectura SAP de una intencion local; nunca repite el POST."""
+    _validar_intencion_prosesa(citacion, audit)
+    respuesta = audit.get('response') or audit.get('post_response') or {}
+    docentry = respuesta.get('DocEntry')
+    if audit.get('estado') == 'CREADO' and audit.get('verificada') and _docentry_valido(docentry):
+        return _resultado_transferencia_prosesa(audit, respuesta, reused=True)
+    if not _docentry_valido(docentry):
+        existente = buscar_transferencia_sap_prosesa_piso_2(_schema_sap(), citacion.id)
+        docentry = (existente or {}).get('docentry')
+    if not _docentry_valido(docentry):
+        raise ValueError('Resultado SAP pendiente de conciliacion; no se encontro un DocEntry verificable. No se reenviara.')
+    client = SapServiceLayerClient(config)
+    try:
+        client.login()
+        respuesta = _verificar_transferencia_prosesa(client, docentry, audit['payload'])
+    finally:
+        client.logout()
+    audit['verificada'] = True
+    _actualizar_intento_transferencia(log, audit, 'CREADO', response=respuesta)
+    return _resultado_transferencia_prosesa(audit, respuesta, reused=True)
+
+
 @citation_destination
-def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user):
-    """Revalida y crea una sola transferencia; una respuesta ambigua bloquea reintentos."""
+def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user, *, validar_cierre=None):
+    """Reserva una sola transferencia y verifica el DocEntry antes del cierre local."""
     from .views import es_recepcion_prosesa_piso_2
 
     if not es_recepcion_prosesa_piso_2(citacion):
@@ -377,37 +474,39 @@ def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user):
     except Exception as exc:
         return {'success': False, 'message': f'Configuracion SAP invalida: {exc}'}
 
-    preview = build_stock_transfer_prosesa_piso_2(citacion)
-    if not preview['ready_for_post']:
-        return {'success': False, 'message': 'Transferencia SAP no valida.', 'preview': preview}
-
-    source = preview['source_data']
-    payload = preview['payload']
-    audit = {
-        'accion': LOG_TRANSFERENCIA_PROSESA_PISO_2,
-        'estado': 'ENVIANDO',
-        'endpoint': ENDPOINT_TRANSFERENCIA,
-        'company_db': config.company_db,
-        'citacion': citacion.id,
-        'citacion_piso_1': source['citacion_piso_1'],
-        'ingreso_docentry': source['ingreso_docentry'],
-        'item_code': source['item_code'],
-        'batch_number': source['batch_number'],
-        'quantity': source['quantity_mt'],
-        'origen': source['origen'],
-        'destino': source['destino'],
-        'fecha_sap': source['fecha_sap'],
-        'usuario': user.username,
-        'payload': payload,
-        'fecha_intento': timezone.now().isoformat(),
-    }
     with transaction.atomic():
-        CITACION.objects.select_for_update().get(
+        citacion = CITACION.objects.select_for_update().get(
             pk=citacion.pk, EP_NID_id=2, CI_BHABILITADO=True, CI_BARCHIVADO=False,
         )
+        if validar_cierre:
+            validar_cierre(citacion)
         estado = estado_local_transferencia_prosesa_piso_2(citacion)
         if estado['bloqueada']:
+            if validar_cierre and estado['estado'] in {'CREADO', 'INCIERTO'}:
+                log = OPERACION_PLANTA_LOG.objects.filter(
+                    CI_NID=citacion, OPL_CPASO=LOG_TRANSFERENCIA_PROSESA_PISO_2,
+                ).order_by('-OPL_FFECHAREGISTRO', '-id').first()
+                audit = json.loads(log.OPL_COBSERVACION or '{}')
+                try:
+                    return _conciliar_transferencia_prosesa(citacion, config, log, audit)
+                except Exception as exc:
+                    return {'success': False, 'message': f'Pendiente de conciliacion SAP: {exc}', 'status': estado}
             return {'success': False, 'message': 'Transferencia creada o envio pendiente de conciliacion.', 'status': estado}
+        preview = build_stock_transfer_prosesa_piso_2(citacion)
+        if not preview['ready_for_post']:
+            return {'success': False, 'message': ' '.join(preview['errors']) or 'Transferencia SAP no valida.', 'preview': preview}
+        source = preview['source_data']
+        payload = preview['payload']
+        audit = {
+            'accion': LOG_TRANSFERENCIA_PROSESA_PISO_2,
+            'estado': 'ENVIANDO', 'endpoint': ENDPOINT_TRANSFERENCIA,
+            'company_db': config.company_db, 'citacion': citacion.id,
+            'citacion_piso_1': source['citacion_piso_1'], 'ingreso_docentry': source['ingreso_docentry'],
+            'item_code': source['item_code'], 'batch_number': source['batch_number'],
+            'quantity': source['quantity_mt'], 'origen': source['origen'], 'destino': source['destino'],
+            'fecha_sap': source['fecha_sap'], 'usuario': user.username,
+            'payload': payload, 'fecha_intento': timezone.now().isoformat(),
+        }
         try:
             existente = buscar_transferencia_sap_prosesa_piso_2(_schema_sap(), citacion.id)
         except Exception as exc:
@@ -431,36 +530,25 @@ def send_stock_transfer_prosesa_piso_2_to_sap(citacion, user):
         )
 
     client = SapServiceLayerClient(config)
+    post_completado = False
     try:
         client.login()
         result = client.post_stock_transfer(payload)
-        response = result.get('data') or {}
-        if not response.get('DocEntry'):
-            raise ValueError('SAP respondio sin DocEntry; estado del envio incierto.')
+        post_completado = True
+        post_response = result.get('data') or {}
+        audit['post_response'] = post_response
+        response = _verificar_transferencia_prosesa(client, post_response.get('DocEntry'), payload)
     except Exception as exc:
         status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
-        estado_error = 'RECHAZADO' if isinstance(exc, HTTPError) and status_code and 400 <= status_code < 500 else 'INCIERTO'
-        _actualizar_intento_transferencia(
-            log, audit, estado_error, error=str(exc), status_code=status_code,
-        )
-        return {
-            'success': False,
-            'message': (
-                'SAP rechazo la transferencia.' if estado_error == 'RECHAZADO'
-                else 'Resultado SAP incierto. No reintentar antes de conciliar la referencia.'
-            ),
-            'status': {'estado': estado_error},
-        }
+        estado_error = 'RECHAZADO' if (not post_completado and isinstance(exc, HTTPError)
+            and status_code and 400 <= status_code < 500) else 'INCIERTO'
+        _actualizar_intento_transferencia(log, audit, estado_error, error=str(exc), status_code=status_code)
+        return {'success': False, 'message': ('SAP rechazo la transferencia.' if estado_error == 'RECHAZADO'
+                else 'Resultado SAP incierto. Se requiere conciliar el DocEntry antes de autorizar; no se reenviara.'),
+                'status': {'estado': estado_error}}
     finally:
         client.logout()
 
-    _actualizar_intento_transferencia(
-        log, audit, 'CREADO', response=response, status_code=result.get('status_code'),
-    )
-    return {
-        'success': True, 'message': 'Transferencia SAP creada.',
-        'docentry': response['DocEntry'], 'docnum': response.get('DocNum'),
-        'origen': source['origen'], 'destino': source['destino'],
-        'quantity_mt': source['quantity_mt'], 'batch_number': source['batch_number'],
-        'transferencia_sap_creada': True,
-    }
+    audit['verificada'] = True
+    _actualizar_intento_transferencia(log, audit, 'CREADO', response=response, status_code=result.get('status_code'))
+    return _resultado_transferencia_prosesa(audit, response)

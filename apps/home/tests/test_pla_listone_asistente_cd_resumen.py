@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from apps.home import views
 from apps.home.models import (
-    CALENDARIO, CAMPO, CITACION, CITACION_ITEM, DATO_OPERACION,
+    CALENDARIO, CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL, CITACION_ITEM, DATO_OPERACION,
     DETALLE_SECUENCIA, EMPRESA, ETAPA, ETAPA_LOG, ITEM, NOTIFICACION,
     PERFIL, PERFIL_USUARIO, PLANIFICACION, SECUENCIA, SOCIONEGOCIO, SYSLOGGER,
     USERS_EMPRESA,
@@ -90,6 +90,7 @@ class LayoutResumenAsistenteCdSbhTests(SimpleTestCase):
         fecha = datetime(2026, 10, 22, 8, 30)
         citacion = SimpleNamespace(
             pk=38832,
+            EP_NID_id=2, CI_CTIPO='RECEPCION',
             CI_FFECHACITACION=fecha,
             SC_NID=SimpleNamespace(SE_CNOMBRE='Recepción Estanque SBH'),
             PRO_NID=SimpleNamespace(SN_CRAZONSOCIAL='PROVEEDOR FALLBACK'),
@@ -115,6 +116,7 @@ class LayoutResumenAsistenteCdSbhTests(SimpleTestCase):
             'estado_recepcion_usuario': 'SCHAMBLAS',
             'estado_recepcion_fecha': datetime(2026, 10, 22, 10, 57),
             'secuencia': 'Recepción Estanque SBH',
+            'apertura_lote': '—',
             'producto': 'ACIDOS GRASOS MARINOS EWOS',
             'cliente': 'ACEITES SBH SPA.',
             'estanque_destino': 'TK03',
@@ -126,6 +128,7 @@ class LayoutResumenAsistenteCdSbhTests(SimpleTestCase):
     def test_estanque_no_confirmado_muestra_pendiente_y_proveedor_tiene_fallback(self):
         citacion = SimpleNamespace(
             pk=38832,
+            EP_NID_id=2, CI_CTIPO='RECEPCION', SC_NID=None,
             CI_FFECHACITACION=datetime(2026, 10, 22),
             PRO_NID=SimpleNamespace(SN_CRAZONSOCIAL='EWOS CHILE ALIMENTOS LTDA'),
         )
@@ -151,6 +154,7 @@ class LayoutResumenAsistenteCdSbhTests(SimpleTestCase):
     def test_citacion_38864_usa_nombre_legible_de_su_secuencia(self):
         citacion = SimpleNamespace(
             pk=38864,
+            EP_NID_id=2, CI_CTIPO='RECEPCION',
             CI_FFECHACITACION=datetime(2026, 10, 27),
             SC_NID=SimpleNamespace(
                 SE_CCODIGO='RECEPCION_PROSESA_PISO_1',
@@ -164,6 +168,7 @@ class LayoutResumenAsistenteCdSbhTests(SimpleTestCase):
                 aprobado_asistente=False, aprobado_usuario='', aprobado_fecha=None,
             )
         self.assertEqual(fila['secuencia'], 'Prosesa - Contenedor a Piso 1')
+        self.assertEqual(fila['apertura_lote'], '—')
 
 
 class PresentacionResumenAsistenteCdSbhTests(SimpleTestCase):
@@ -177,6 +182,7 @@ class PresentacionResumenAsistenteCdSbhTests(SimpleTestCase):
             'estado_recepcion_usuario': 'SCHAMBLAS',
             'estado_recepcion_fecha': datetime(2026, 10, 22, 10, 57),
             'secuencia': 'Recepción Estanque SBH',
+            'apertura_lote': 'Sí',
             'producto': 'ACIDOS GRASOS MARINOS EWOS',
             'cliente': 'ACEITES SBH SPA.',
             'estanque_destino': 'TK03',
@@ -200,6 +206,7 @@ class PresentacionResumenAsistenteCdSbhTests(SimpleTestCase):
         celdas = re.findall(r'<td\b[^>]*>(.*?)</td>', resultado, re.DOTALL)
         self.assertEqual(len(celdas), len(encabezados))
         self.assertIn('Recepción Estanque SBH', celdas[2])
+        self.assertIn('Apertura de lote: Sí', celdas[2])
         self.assertIn('onclick="openEstanqueCamionModal(38832)"', resultado)
         self.assertIn('class="fas fa-eye"', resultado)
         self.assertIn(
@@ -630,6 +637,11 @@ class PlaListoneResumenAsistenteCdRegresionTests(TestCase):
             EP_NID=self.empresa_2,
             IT_NID=CITACION_ITEM.objects.get(CI_NID=self.citacion_2).IT_NID,
         )
+        for citacion, apertura in ((self.citacion_2, True), (otra_citacion, False)):
+            CITACION_DETALLE_OPERACIONAL.objects.create(
+                CI_NID=citacion, EP_NID=self.empresa_2,
+                CDO_BREQUIERE_APERTURA_LOTE=apertura,
+            )
 
         response = self._request_listone(
             self.plan_2, 2,
@@ -647,6 +659,9 @@ class PlaListoneResumenAsistenteCdRegresionTests(TestCase):
             f'onclick="openEstanqueCamionModal({otra_citacion.pk})"',
             primera_fila,
         )
+        self.assertIn('Apertura de lote: No', primera_fila)
+        fila_original = tabla.split(f'data-citacion-id="{self.citacion_2.pk}"', 1)[1].split('</tr>', 1)[0]
+        self.assertIn('Apertura de lote: Sí', fila_original)
 
     def test_navegacion_directa_sin_evento_ni_flujo_usa_planificacion_real(self):
         response = self._request_listone(

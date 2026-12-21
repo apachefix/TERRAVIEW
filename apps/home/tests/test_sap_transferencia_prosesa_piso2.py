@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.home import views
 from apps.home.models import OPERACION_PLANTA_LOG
@@ -52,12 +53,12 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
             }),
         )
 
-    def sap_read_mocks(self, *, stock=24, duplicate=None):
+    def sap_read_mocks(self, *, stock=24, duplicate=None, ingreso_mt=24):
         stack = ExitStack()
         module = 'apps.home.sap_transferencia_prosesa.'
         stack.enter_context(patch(module + '_schema_sap', return_value='SBO_TST_SBH_USD'))
         stack.enter_context(patch(module + 'consultar_ingreso_virtual_prosesa_piso_1',
-            return_value={'docentry': 20347, 'docnum': 13183, 'quantity': Decimal('24')}))
+            return_value={'docentry': 20347, 'docnum': 13183, 'quantity': Decimal(str(ingreso_mt))}))
         stack.enter_context(patch(module + 'consultar_articulo_y_bodegas_prosesa',
             return_value={'unit': 'Toneladas Metricas', 'origin_stock_total': Decimal('24'),
                           'batch_managed': 'Y'}))
@@ -122,6 +123,9 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
             client = client_type.return_value
             client.post_stock_transfer.return_value = {
                 'data': {'DocEntry': 88, 'DocNum': 99}, 'status_code': 201,
+            }
+            client.get_json.side_effect = lambda *args, **kwargs: {
+                **client.post_stock_transfer.call_args.args[0], 'DocEntry': 88, 'DocNum': 99, 'Cancelled': 'tNO',
             }
             result = send_stock_transfer_prosesa_piso_2_to_sap(self.retiro, self.usuario)
             again = send_stock_transfer_prosesa_piso_2_to_sap(self.retiro, self.usuario)
@@ -241,7 +245,116 @@ class TransferenciaSapProsesaPiso2TestCase(TestCase):
         }
         output = fragment.render(Context(context))
         self.assertNotIn('btn-preview-transferencia-sap-prosesa', output)
-        self.assertIn('btn-crear-transferencia-sap-prosesa', output)
+        self.assertNotIn('btn-crear-transferencia-sap-prosesa', output)
         context['prosesa_transferencia_preview_enabled'] = True
         output = fragment.render(Context(context))
         self.assertIn('btn-preview-transferencia-sap-prosesa', output)
+    def _preparar_cierre_operacional(self):
+        from .test_recepcion_prosesa import RecepcionProsesaTestCase
+        RecepcionProsesaTestCase._completar_retiro_temporal(self)
+        OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.retiro, OPL_CPASO='Autorizar Salida').delete()
+        views.SYSLOGGER.objects.create(US_NID=self.usuario, EP_NID=self.empresa,
+            LOG_FFECHAREGISTRO=timezone.now(), LOG_COPERACION='AUTORIZA_INGRESO_PLANTA', LOG_CADD1=str(self.retiro.id))
+        asistente = RecepcionProsesaTestCase._usuario_operacional(self, 'ar_cierre_transferencia', 'ASISTENTE_RECEPCION')
+        RecepcionProsesaTestCase._iniciar_sesion_operacional(self, asistente)
+        return reverse('ajax_operacion_planta_autorizar_salida', args=[self.retiro.id])
+
+    def test_autorizar_salida_unica_timbraje_peso_docentry_y_doble_clic(self):
+        ruta = self._preparar_cierre_operacional()
+        detalle = self.retiro.detalle_operacional
+        detalle.CDO_CESTANQUE_DESTINO = 'PROSE_G4'
+        detalle.CDO_CCODIGO_SAP = '600030'
+        detalle.save(update_fields=['CDO_CESTANQUE_DESTINO', 'CDO_CCODIGO_SAP'])
+        ingreso = json.loads(self.ingreso_log.OPL_COBSERVACION)
+        ingreso['payload']['DocumentLines'] = [{'ItemCode': '600030', 'WarehouseCode': 'B_TRANSI',
+            'Quantity': 25, 'BatchNumbers': [{'BatchNumber': 'LOTE-PT-600030-14-01', 'Quantity': 25}]}]
+        self.ingreso_log.OPL_COBSERVACION = json.dumps(ingreso)
+        self.ingreso_log.save(update_fields=['OPL_COBSERVACION'])
+        pesos = {(self.origen.pk, 'ENT'): 43000, (self.origen.pk, 'SAL'): 16000,
+            (self.retiro.pk, 'ENT'): 25000, (self.retiro.pk, 'SAL'): 28000}
+        for dato in views.DATO_OPERACION.objects.filter(CI_NID__in=[self.origen, self.retiro],
+            CAMP_NID__CA_CCODIGO__startswith='OP_TICKET_PESAJE_'):
+            tipo = dato.CAMP_NID.CA_CCODIGO.rsplit('_', 1)[-1]
+            metadata = json.loads(dato.DO_CVALOR)
+            metadata['peso_bruto_kg'] = pesos[(dato.CI_NID_id, tipo)]
+            dato.DO_CVALOR = json.dumps(metadata)
+            dato.save(update_fields=['DO_CVALOR'])
+        module = 'apps.home.sap_transferencia_prosesa.'
+        with self.sap_read_mocks(stock=25, ingreso_mt=25), patch(module+'load_config',
+            return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(module+'SapServiceLayerClient') as client_type, patch(
+            'apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+            'apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True), patch(
+            'apps.home.views._estado_timbrado_documentos_terramar', return_value={
+                'completo': False, 'obligatorios_pendientes': [{'nombre': 'Guia'}], 'documentos': [],
+            }) as timbrado:
+            self.assertEqual(self.client.post(ruta, {'_empresa_id': 2}).status_code, 409)
+            client_type.assert_not_called()
+            views.calcular_y_persistir_peso_real_prosesa(self.relacion, self.usuario)
+            bloqueado = self.client.post(ruta, {'_empresa_id': 2})
+            self.assertEqual(bloqueado.status_code, 409)
+            self.assertIn('timbrar', bloqueado.json()['message'])
+            client_type.assert_not_called()
+            timbrado.return_value = {'completo': True, 'obligatorios_pendientes': [], 'documentos': []}
+            panel = self.client.get(reverse('operacion_planta_citacion', args=[self.retiro.pk]), {'_empresa_id': 2})
+            self.assertEqual(panel.status_code, 200)
+            self.assertContains(panel, 'data-prosesa-piso2="true"', count=1)
+            self.assertNotContains(panel, 'AUTORIZAR SALIDA FINAL')
+            self.assertNotContains(panel, 'btn-crear-transferencia-sap-prosesa')
+            self.assertContains(panel, 'Procesando transferencia en SAP&hellip;', html=False)
+            self.assertNotContains(panel, 'data-prosesa-piso2="true" disabled')
+            source = panel.context['peso_real_prosesa']['transferencia_sap']['source_data']
+            self.assertEqual(source['remanente_estimado_mt'], 1)
+            self.assertEqual(source['remanente_lote_mt'], 1)
+            ruta_anterior = reverse('ajax_operacion_planta_crear_transferencia_sap_prosesa', args=[self.retiro.pk])
+            self.assertEqual(self.client.post(ruta_anterior, {'_empresa_id': 2}).status_code, 409)
+            client_type.assert_not_called()
+            client = client_type.return_value
+            def enviar(payload):
+                # Simula otra peticion mientras la primera tiene la intencion ENVIANDO.
+                duplicada = self.client.post(ruta, {'_empresa_id': 2})
+                self.assertEqual(duplicada.status_code, 409)
+                self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.retiro,
+                    OPL_CPASO='Autorizar Salida', OPL_CESTADO='COMPLETADO').exists())
+                return {'data': {'DocEntry': 88, 'DocNum': 99}, 'status_code': 201}
+            client.post_stock_transfer.side_effect = enviar
+            client.get_json.side_effect = lambda *args, **kwargs: {
+                **client.post_stock_transfer.call_args.args[0], 'DocEntry': 88, 'DocNum': 99, 'Cancelled': 'tNO',
+            }
+            autorizado = self.client.post(ruta, {'_empresa_id': 2, 'observacion': 'QA cierre'})
+            self.assertEqual(autorizado.status_code, 200, autorizado.content)
+            self.assertTrue(autorizado.json()['sap_confirmado'])
+            self.assertEqual(autorizado.json()['docentry'], 88)
+            self.assertEqual(self.client.post(ruta, {'_empresa_id': 2}).status_code, 200)
+            self.assertEqual(client.post_stock_transfer.call_count, 1)
+            payload = client.post_stock_transfer.call_args.args[0]
+            self.assertEqual(payload['FromWarehouse'], 'B_TRANSI')
+            self.assertEqual(payload['ToWarehouse'], 'PROSE_G4')
+            self.assertEqual(payload['StockTransferLines'][0]['Quantity'], 24)
+            self.assertEqual(payload['StockTransferLines'][0]['BatchNumbers'], [{'BatchNumber': 'LOTE-PT-600030-14-01', 'Quantity': 24}])
+            client.get_json.assert_called_once()
+        self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.retiro, OPL_CPASO='Autorizar Salida').count(), 1)
+        self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.retiro, OPL_CPASO=LOG_TRANSFERENCIA_PROSESA_PISO_2).count(), 1)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], 'Confirmar Salida')
+
+    def test_autorizacion_concilia_docentry_incierto_sin_reenviar(self):
+        ruta = self._preparar_cierre_operacional()
+        module = 'apps.home.sap_transferencia_prosesa.'
+        with self.sap_read_mocks(), patch(module+'load_config', return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD')), patch(
+            module+'SapServiceLayerClient') as client_type, patch('apps.home.views.citacion_habilitada_operacion', return_value=True), patch(
+            'apps.home.views._ticket_pesaje_obligatorio_guardado', return_value=True), patch(
+            'apps.home.views._estado_timbrado_documentos_terramar', return_value={'completo': True, 'obligatorios_pendientes': []}):
+            client = client_type.return_value
+            client.post_stock_transfer.return_value = {'data': {'DocEntry': 88, 'DocNum': 99}, 'status_code': 201}
+            client.get_json.side_effect = TimeoutError('timeout verificacion')
+            respuesta = self.client.post(ruta, {'_empresa_id': 2})
+            self.assertEqual(respuesta.status_code, 409)
+            self.assertEqual(respuesta.json()['status']['estado'], 'INCIERTO')
+            self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.retiro, OPL_CPASO='Autorizar Salida').exists())
+            client.get_json.side_effect = lambda *args, **kwargs: {
+                **client.post_stock_transfer.call_args.args[0], 'DocEntry': 88, 'DocNum': 99, 'Cancelled': 'tNO',
+            }
+            conciliada = self.client.post(ruta, {'_empresa_id': 2})
+            self.assertEqual(conciliada.status_code, 200, conciliada.content)
+            self.assertTrue(conciliada.json()['reused'])
+            self.assertEqual(client.post_stock_transfer.call_count, 1)
+            self.assertEqual(views.obtener_paso_activo_operacion(self.retiro)[0], 'Confirmar Salida')

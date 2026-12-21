@@ -2,6 +2,7 @@
 
 from django.http import JsonResponse
 from django.db import transaction
+from django.db.models import Q
 from django.urls import Resolver404, resolve
 
 from apps.home.models import (
@@ -103,8 +104,10 @@ class CitacionArchivadaMiddleware:
                 int(clave[6:]) for clave in request.POST
                 if clave.startswith('campo_') and clave[6:].isdigit()
             ]
+            from apps.home.services.sap_manual import CODIGOS_MANUALES
             citacion_id = DATO_OPERACION.objects.filter(
-                pk__in=dato_ids, CI_NID__CI_BARCHIVADO=True,
+                Q(CI_NID__CI_BARCHIVADO=True) | Q(CI_NID__EP_NID_id=2, CI_NID__SC_NID__SE_CCODIGO__in=CODIGOS_MANUALES),
+                pk__in=dato_ids,
             ).values_list('CI_NID_id', flat=True).first()
         elif request.method == 'POST':
             # Rutas operativas antiguas sin PK en la URL.
@@ -117,6 +120,12 @@ class CitacionArchivadaMiddleware:
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         citacion_id = self._citacion_id(request, request.resolver_match, view_kwargs)
+        from apps.home.services.sap_manual import CODIGOS_MANUALES
+        if citacion_id and CITACION.objects.filter(pk=citacion_id, EP_NID_id=2,
+                SC_NID__SE_CCODIGO__in=CODIGOS_MANUALES).exists():
+            rutas_lectura = {'cit_listone', 'operacion_planta_citacion', 'pla_citacion_resumen'}
+            if request.method != 'GET' or request.resolver_match.url_name not in rutas_lectura:
+                return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
         if citacion_id and CITACION.objects.filter(pk=citacion_id, CI_BARCHIVADO=True).exists():
             return JsonResponse({
                 'success': False,

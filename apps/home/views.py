@@ -218,6 +218,7 @@ from .sap_recepcion_new_jersey import (
 )
 from .sap_transferencia_prosesa import (
     build_stock_transfer_prosesa_piso_2,
+    estado_local_transferencia_prosesa_piso_2,
     send_stock_transfer_prosesa_piso_2_to_sap,
 )
 from .sap_solicitud_new_jersey_p2 import (
@@ -249,6 +250,7 @@ from .despacho_sbh_transporte import (
 from .phone_utils import normalize_international_phone, split_legacy_phone
 from .constants.country_calling_codes import country_options
 from .services.planificacion_historica import construir_resumen_planificacion, construir_resumenes_planificaciones_archivadas
+from .services import sap_manual
 from .services.permisos_planificacion import (
     usuario_planifica_solo_despacho_sbh,
     usuario_prioriza_planificacion_empresa,
@@ -461,7 +463,7 @@ def queryset_secuencias_recepcion_sbh_por_flujo(empresa_id, flujo):
             SECUENCIA_RECEPCION_NEW_JERSEY_P1_SIN_CALIDAD,
             'RECEPCION_SERVICIO',  # Alta propia; Etapa 0 de mercadería no guarda su detalle.
         })
-    return secuencias
+    return secuencias.exclude(SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES)
 
 
 def contexto_etapa0_recepcion_sbh(empresa_id, tipo, flujo, secuencias, proveedores=None):
@@ -592,6 +594,8 @@ def _empresa_sap_request(request):
     if pk:
         if not str(pk).isdigit():
             raise SapDiApiError('El identificador de citación SAP no es válido.')
+        if CITACION.objects.filter(pk=pk, SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES).exists():
+            raise SapDiApiError('La citacion usa SAP manual.')
         empresa = CITACION.objects.filter(pk=pk, CI_BHABILITADO=True).values_list('EP_NID_id', flat=True).first()
     else:
         empresa = Verificar_empresa(request)
@@ -782,7 +786,6 @@ def unidad_peso_guia_revision_recepcion(citacion):
     if codigo not in {
         'RECEPCION_BODEGA_EXTERNA',
         SECUENCIA_RECEPCION_PROSESA_PISO_1,
-        SECUENCIA_RECEPCION_PROSESA_PISO_2,
         SECUENCIA_RECEPCION_ESTANQUE_SBH,
         SECUENCIA_RECEPCION_TRANSFERENCIA_SBH,
         'RECEPCION_TRASVASIJE',
@@ -961,7 +964,17 @@ def _contenedor_desde_ticket_entrada_prosesa(citacion):
     return '', ''
 
 
+CAMPO_NUMERO_CONTENEDOR_PROSESA = 'PROSESA_NUMERO_CONTENEDOR_CONFIRMADO'
+
+
 def resolver_contenedor_prosesa_piso_1(citacion):
+    confirmado = _dato_operacion_prosesa(citacion, CAMPO_NUMERO_CONTENEDOR_PROSESA)
+    if confirmado and str(confirmado.DO_CVALOR or '').strip():
+        return confirmado.DO_CVALOR.strip(), f'DATO_OPERACION.{CAMPO_NUMERO_CONTENEDOR_PROSESA}'
+    from apps.home.services import apertura_lote
+    explicito = apertura_lote.lote_contenedor_explicito_revision(citacion)
+    if explicito is not None:
+        return explicito, f'DATO_OPERACION.{apertura_lote.CAMPO_CONTENEDOR_REVISION}'
     detalle = getattr(citacion, 'detalle_operacional', None)
     camion_patio = _ultimo_camion_patio_prosesa(citacion)
     dato_lote = _dato_operacion_prosesa(citacion, 'AR_LOTE_CONTENEDOR')
@@ -1355,6 +1368,16 @@ def responsables_revision_despacho_terramar_bodega_externa(
 
 def presentacion_destino_revision_preoperacional(citacion):
     """Etiquetas del listado; no decide ni ejecuta transiciones."""
+    if es_recepcion_prosesa_piso_2(citacion):
+        return {
+            'codigo_responsable': 'GUARDIA',
+            'responsable_actual_label': 'Asistente Recepción',
+            'siguiente_responsable_label': 'Guardia',
+            'destino_revision_display': 'Guardia',
+            'accion_revision_display': 'Validar y enviar a Guardia',
+            'accion_validacion_revision_display': 'Validar y enviar a Guardia',
+            'responsable_revision_actual_display': 'Asistente Recepción',
+        }
     if mp.derivacion_aplica(citacion):
         return {
             'codigo_responsable': 'CALIDAD',
@@ -1453,7 +1476,7 @@ def _pk_corresponde_recepcion_terramar(pk):
 def operacion_envio_guardia_para_citacion(citacion):
     if es_flujo_preoperacional_terramar(citacion):
         return SYSLOGGER_OP_ENVIA_BODEGA_GUARDIA
-    if es_recepcion_new_jersey_p3(citacion):
+    if es_recepcion_new_jersey_p3(citacion) or es_recepcion_prosesa_piso_2(citacion):
         return 'APRUEBA_AR'
     return 'ENVIA_CD_NEXT'
 
@@ -2018,6 +2041,9 @@ def CREAR_PLANIFICACION_CITACION(request):
         if not citaciones_data:
             return JsonResponse({'success': False, 'message': 'Debe agregar al menos una citación antes de guardar.'})
 
+        if any(SECUENCIA.objects.filter(pk=item.get('secuencia_id'), SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES).exists()
+               for item in citaciones_data if str(item.get('secuencia_id') or '').isdigit()):
+            return JsonResponse({'success': False, 'message': 'Use la planificacion SAP manual.'}, status=403)
         primera_citacion = citaciones_data[0]
 
         fecha_llegada = primera_citacion.get('fecha_llegada', '').strip()
@@ -5288,6 +5314,8 @@ def _fecha_citacion_en_ventana_pendiente_ingreso(citacion, ahora=None):
 
 
 def citacion_disponible_para_asociar_camion_patio(citacion):
+    if sap_manual.es_manual(citacion):
+        return False
     if citacion and es_recepcion_new_jersey_p2(citacion):
         return False
     if not citacion or not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO:
@@ -5731,6 +5759,7 @@ PATIO_CONTROL_ZONA_ACEITE = 'aceite'
 PATIO_CONTROL_ZONA_HARINA = 'harina'
 PATIO_CONTROL_ZONA_TERRESTRES = 'terrestres'
 PATIO_CONTROL_ZONA_NO_PLANIFICADOS = 'no_planificados'
+PATIO_CONTROL_ZONA_ENTRADA_SALIDA = 'entrada_salida'
 
 PATIO_CONTROL_ZONAS = [
     PATIO_CONTROL_ZONA_ESPERA,
@@ -5738,6 +5767,7 @@ PATIO_CONTROL_ZONAS = [
     PATIO_CONTROL_ZONA_ACEITE,
     PATIO_CONTROL_ZONA_TERRESTRES,
     PATIO_CONTROL_ZONA_NO_PLANIFICADOS,
+    PATIO_CONTROL_ZONA_ENTRADA_SALIDA,
 ]
 
 PATIO_CONTROL_CAPACIDADES = {
@@ -5746,10 +5776,13 @@ PATIO_CONTROL_CAPACIDADES = {
     PATIO_CONTROL_ZONA_HARINA: 20,
     PATIO_CONTROL_ZONA_TERRESTRES: 4,
     PATIO_CONTROL_ZONA_NO_PLANIFICADOS: 8,
+    PATIO_CONTROL_ZONA_ENTRADA_SALIDA: 0,
 }
 
 
 def _slots_patio_control(zona):
+    if zona == PATIO_CONTROL_ZONA_ENTRADA_SALIDA:
+        return [{'x': 18 + columna * 13, 'y': 56, 'rotacion': 0} for columna in range(6)]
     if zona == PATIO_CONTROL_ZONA_ESPERA:
         slots = []
         for fila, y in enumerate([23, 29]):
@@ -5800,6 +5833,7 @@ def _texto_zona_patio_control(zona):
         PATIO_CONTROL_ZONA_HARINA: 'Zona Camiones Harina',
         PATIO_CONTROL_ZONA_TERRESTRES: 'Zona Camiones Terrestres',
         PATIO_CONTROL_ZONA_NO_PLANIFICADOS: 'Zona Camiones No Planificados',
+        PATIO_CONTROL_ZONA_ENTRADA_SALIDA: 'Entrada / Salida',
     }.get(zona, 'Zona Camiones No Planificados')
 
 
@@ -6020,6 +6054,7 @@ def _camiones_patio_en_control_queryset(empresa_id):
         CPA_CESTADO__in=[
             CAMION_PATIO.ESTADO_RECHAZADO,
             CAMION_PATIO.ESTADO_CANCELADO,
+            CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA,
         ]
     ).exclude(CI_NID__CI_BARCHIVADO=True)
 
@@ -6037,19 +6072,31 @@ def _eventos_operacionales_control_patio(camiones):
     operaciones_llamado = {
         operacion_envio_guardia_para_citacion(citacion)
         for citacion in citaciones.values()
-    } | {'ENVIA_GUARDIA_PORTERIA'}
+    } | {'ENVIA_GUARDIA_PORTERIA', 'SAP_MANUAL_ETAPA'}
     llamados = {}
+    manuales = {}
     for log in SYSLOGGER.objects.filter(
         EP_NID_id__in={camion.EP_NID_id for camion in camiones},
         LOG_CADD1__in=[str(pk) for pk in ids],
         LOG_COPERACION__in=operaciones_llamado,
     ).select_related('US_NID').order_by('-LOG_FFECHAREGISTRO', '-id'):
-        llamados.setdefault((log.LOG_CADD1, log.LOG_COPERACION), log)
+        if log.LOG_COPERACION == 'SAP_MANUAL_ETAPA':
+            manuales.setdefault((log.LOG_CADD1, log.LOG_CDESCRIPCION), log)
+        else:
+            llamados.setdefault((log.LOG_CADD1, log.LOG_COPERACION), log)
+    nombres_pasos_traslado = {
+        pk: {codigo: nombre for codigo, nombre, _ in tb.pasos(citacion.detalle_traslado_bodega)}
+        for pk, citacion in citaciones.items() if tb.es_traslado(citacion)
+    }
+    pasos_traslado = {
+        nombres[codigo] for nombres in nombres_pasos_traslado.values()
+        for codigo in (tb.PASO_SOLICITAR, tb.PASO_CONTROL_PATIO)
+    }
     pasos = {}
     for log in OPERACION_PLANTA_LOG.objects.filter(
         EP_NID_id__in={camion.EP_NID_id for camion in camiones},
         CI_NID_id__in=ids,
-        OPL_CPASO__in=['Autorizar Salida', 'Confirmar Salida', 'Habilitar Operacion Planta'],
+        OPL_CPASO__in={'Autorizar Salida', 'Confirmar Salida', 'Habilitar Operacion Planta'} | pasos_traslado,
         OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
     ).select_related('US_NID').order_by('-OPL_FFECHAREGISTRO', '-id'):
         pasos.setdefault((log.CI_NID_id, log.OPL_CPASO), log)
@@ -6058,6 +6105,18 @@ def _eventos_operacionales_control_patio(camiones):
         LOG_CADD1__in=[str(pk) for pk in ids],
         EP_NID_id__in={camion.EP_NID_id for camion in camiones},
     ).values_list('LOG_CADD1', flat=True))
+
+    def evento(codigo, etiqueta, log, anterior=None):
+        fecha = log.LOG_FFECHAREGISTRO if isinstance(log, SYSLOGGER) else log.OPL_FFECHAREGISTRO
+        return {'codigo': codigo, 'etiqueta': etiqueta, 'fecha': fecha,
+                'usuario': log.US_NID.username if log.US_NID else '', 'anterior': anterior}
+
+    def llamado(log):
+        return evento('llamado_planta', 'LLAMADO A PLANTA', log) if log else None
+
+    def hacia_planta(log, previo):
+        return evento('salida_hacia_planta', 'Salida hacia planta', log, llamado(previo))
+
     eventos = {}
     for pk, citacion in citaciones.items():
         if tb.es_traslado(citacion):
@@ -6065,6 +6124,16 @@ def _eventos_operacionales_control_patio(camiones):
             actual = tb.paso_actual(detalle)
             if not actual:
                 continue
+            if detalle.origen_ambito == TRASLADO_BODEGA_UBICACION.AMBITO_PLANTA:
+                nombres = nombres_pasos_traslado[pk]
+                solicitud = pasos.get((pk, nombres[tb.PASO_SOLICITAR]))
+                control = pasos.get((pk, nombres[tb.PASO_CONTROL_PATIO]))
+                if actual[0] == tb.PASO_CONTROL_PATIO and solicitud:
+                    eventos[pk] = llamado(solicitud)
+                    continue
+                if actual[0] == tb.PASO_PORTERIA_INICIAL and control:
+                    eventos[pk] = hacia_planta(control, solicitud)
+                    continue
             ultimo = OPERACION_PLANTA_LOG.objects.filter(
                 CI_NID_id=pk,
                 OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
@@ -6099,13 +6168,23 @@ def _eventos_operacionales_control_patio(camiones):
             continue
         if str(pk) in ingresos or (pk, 'Habilitar Operacion Planta') in pasos:
             continue
+        if sap_manual.es_manual(citacion):
+            llegada = manuales.get((str(pk), sap_manual.LLEGADA))
+            guardia = manuales.get((str(pk), sap_manual.GUARDIA))
+            requiere_calidad_patio = sap_manual.variante_citacion(citacion) == 'RECEPCION_ESTANQUE_SBH_PATIO'
+            autorizado = manuales.get((str(pk), sap_manual.PATIO_REVISION)) if requiere_calidad_patio else guardia
+            if autorizado:
+                eventos[pk] = hacia_planta(autorizado, llegada)
+            elif llegada and not guardia:
+                eventos[pk] = llamado(llegada)
+            continue
         operacion = operacion_envio_guardia_para_citacion(citacion)
-        if es_recepcion_prosesa_piso_2(citacion):
-            operacion = 'ENVIA_GUARDIA_PORTERIA'
-        llamado = llamados.get((str(pk), operacion))
-        if llamado:
-            eventos[pk] = {'codigo': 'llamado_planta', 'etiqueta': 'LLAMADO A PLANTA',
-                           'fecha': llamado.LOG_FFECHAREGISTRO, 'usuario': llamado.US_NID.username}
+        previo = llamados.get((str(pk), operacion))
+        envio_porteria = llamados.get((str(pk), 'ENVIA_GUARDIA_PORTERIA'))
+        if envio_porteria:
+            eventos[pk] = hacia_planta(envio_porteria, previo)
+        elif previo:
+            eventos[pk] = llamado(previo)
     return eventos
 
 
@@ -6225,7 +6304,9 @@ def _serializar_camiones_control_patio(empresa_id):
     indices_por_zona = {}
     data = []
     for camion in camiones:
-        zona = _zona_patio_control_camion(camion)
+        evento = eventos.get(camion.CI_NID_id) or {}
+        zona = (PATIO_CONTROL_ZONA_ENTRADA_SALIDA if evento.get('codigo') == 'salida_hacia_planta'
+                else _zona_patio_control_camion(camion))
         indice_zona = indices_por_zona.get(zona, 0)
         indices_por_zona[zona] = indice_zona + 1
         muestreo, decision = muestras.get(camion.pk, ([], None))
@@ -6240,7 +6321,9 @@ def _serializar_camiones_control_patio(empresa_id):
         if decision:
             historial.append(decision)
         fila['decision_calidad'] = decision[0] if decision else ''
-        evento = eventos.get(camion.CI_NID_id)
+        anterior = evento.get('anterior')
+        if anterior and anterior['fecha']:
+            historial.append((anterior['etiqueta'], anterior['fecha'], anterior['usuario']))
         if evento and evento['fecha']:
             historial.append((evento['etiqueta'], evento['fecha'], evento['usuario']))
         fila.update(cupo=indice_zona + 1, estado_muestreo=estado_muestra, historial=[
@@ -11090,7 +11173,7 @@ def fecha_snapshot_operacional(valor):
     if hasattr(valor, 'strftime'):
         return valor.strftime('%d/%m/%Y')
 
-    texto = str(valor).strip()
+    texto = _formatear_fecha_documental_camion_patio(valor)
     fecha = None
     try:
         fecha = parse_datetime(texto)
@@ -11123,6 +11206,10 @@ def datos_snapshot_recepcion_sbh_presentacion(citacion, detalle_operacional, dat
         detalle_operacional.get('proveedor_codigo')
         or valor_dato_operacion(datos_operacion, 'PLAN_CODIGO_PROVEEDOR_SAP')
     )
+    fechas_documentales = (
+        resolver_datos_documentales_recepcion(citacion)
+        if es_recepcion_prosesa_contenedor_piso_1(citacion) else detalle_operacional
+    )
 
     return {
         'Origen': valor_snapshot_operacional(detalle_operacional.get('origen')),
@@ -11145,13 +11232,47 @@ def datos_snapshot_recepcion_sbh_presentacion(citacion, detalle_operacional, dat
         'Nave / Naviera': valor_snapshot_operacional(detalle_operacional.get('nave_naviera')),
         'Booking': valor_snapshot_operacional(detalle_operacional.get('booking')),
         'Contenedor': valor_snapshot_operacional(detalle_operacional.get('contenedor')),
-        'Fecha producción': fecha_snapshot_operacional(detalle_operacional.get('fecha_produccion')),
-        'Fecha vencimiento': fecha_snapshot_operacional(detalle_operacional.get('fecha_vencimiento')),
+        'Fecha producción': fecha_snapshot_operacional(fechas_documentales.get('fecha_produccion')),
+        'Fecha vencimiento': fecha_snapshot_operacional(fechas_documentales.get('fecha_vencimiento')),
         'SUI': valor_snapshot_operacional(detalle_operacional.get('sui')),
         'Almacén destino': valor_snapshot_operacional(detalle_operacional.get('almacen_destino')),
         'Estanque destino': valor_snapshot_operacional(detalle_operacional.get('estanque_destino')),
         'Observación planificación': valor_snapshot_operacional(observacion_planificacion_visible(detalle_operacional.get('observacion'))),
     }
+
+def datos_recepcion_sbh_operacion(citacion, detalle, datos_operacion=None):
+    """Presentación de Operación Planta desde las fuentes de la propia citación."""
+    if not es_recepcion_sbh_snapshot(citacion):
+        return {}
+    from apps.home.services import apertura_lote, apertura_lote_new_jersey
+
+    servicio = apertura_lote_new_jersey if apertura_lote_new_jersey.aplica(citacion) else apertura_lote
+    requerida = servicio.requisito(citacion, detalle, solo_planificacion=True)
+    apertura_visible = 'Sí' if requerida is True else 'No' if requerida is False else 'Sin confirmar'
+    snapshot = datos_snapshot_recepcion_sbh_presentacion(citacion, detalle, datos_operacion) or {}
+    snapshot['Apertura de lote'] = apertura_visible
+    snapshot['Guía'] = valor_snapshot_operacional(resolver_numero_guia_operacion(citacion, datos_operacion))
+    confirmado = servicio.estado_sui(citacion)
+    lotes = servicio.cargar(citacion)
+    reportes = [
+        f"{grupo.get('referencia') or 'Lote ' + str(numero)}, fila {indice}: {fila['sui_reporte']}"
+        for numero, grupo in enumerate(lotes.get('grupos') or [], 1)
+        for indice, fila in enumerate(grupo.get('filas') or [], 1)
+        if str(fila.get('sui_reporte') or '').strip()
+    ]
+    if confirmado['sui_confirmado']:
+        snapshot['SUI'] = confirmado['sui_comun'] + ' (común confirmado)'
+    elif reportes:
+        snapshot['SUI'] = 'Registrado por lote'
+    else:
+        sui = resolver_datos_documentales_recepcion(citacion).get('sui')
+        snapshot['SUI'] = sui or ('Pendiente de confirmar' if requerida is True else 'No registrado')
+        if not sui and es_flujo_recepcion_transferencia_sbh(citacion):
+            snapshot['SUI'] = 'No aplica'
+    if reportes:
+        snapshot['SUI / reportes por lote'] = ' · '.join(reportes)
+    return snapshot
+
 
 def datos_adicionales_calidad_recepcion_sbh(
     citacion,
@@ -11599,6 +11720,13 @@ def obtener_insumo_sap_planificado(citacion, detalle_operacional=None):
 
 
 def PLANIFICACION_CITACION_RESUMEN(request, pk):
+    citacion_manual = CITACION.objects.select_related('SC_NID').filter(
+        pk=pk, EP_NID_id=ID_ACEITES_SBH, SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES
+    ).first()
+    if citacion_manual:
+        if Verificar_empresa(request) != ID_ACEITES_SBH or not sap_manual.puede_ver(request.user, citacion_manual):
+            return JsonResponse({'success': False, 'message': 'Sin acceso a SAP manual.'}, status=403)
+        return redirect('sap_manual_citacion', pk=pk)
     try:
         Empresa = Verificar_empresa(request)
 
@@ -13527,6 +13655,9 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             registro = datos_operacion.get(codigo)
             return registro.DO_CVALOR if registro else ''
 
+        requiere_numero_contenedor_prosesa = es_recepcion_prosesa_contenedor_piso_1(citacion)
+        numero_contenedor_confirmado = str(dato(CAMPO_NUMERO_CONTENEDOR_PROSESA) or '').strip() if requiere_numero_contenedor_prosesa else ''
+
         def valor_detalle(campo):
             valor = detalle_operacional.get(campo, '')
             return '' if valor is None else valor
@@ -13545,6 +13676,9 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             return ''
 
         bl = dato('ING_BL') or obtener_bl_inicial_citacion(citacion) or detalle_operacional.get('bl', '')
+        from apps.home.services import apertura_lote
+        bl_explicito_revision = apertura_lote.usa_bl_explicito_revision(citacion, detalle_operacional)
+
         tipo_citacion_actual = str(
             citacion.CI_CTIPO
             or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '')
@@ -13643,8 +13777,9 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
         validacion_asistente = {}
         if validacion_asistente_guardada:
             validacion_asistente = {
-                'BL validado': dato('AR_BL_VALIDADO') or bl,
-                'Lote / Contenedor validado': dato('AR_LOTE_CONTENEDOR') or dato('ING_LOTE_CONTENEDOR'),
+                'BL validado': (dato('AR_BL_VALIDADO') if bl_explicito_revision else dato('AR_BL_VALIDADO') or bl),
+                'Lote / Contenedor validado': (dato('AR_LOTE_CONTENEDOR') if bl_explicito_revision
+                                             else dato('AR_LOTE_CONTENEDOR') or dato('ING_LOTE_CONTENEDOR')),
             }
             if requiere_ruta_transportista:
                 validacion_asistente.update({
@@ -13653,13 +13788,21 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                     'TAR_NID': dato('AR_TARIFA_ID') or (str(citacion.TAR_NID_id) if citacion.TAR_NID_id else ''),
                     'Tarifa transportista': tarifa_seleccionada_texto,
                 })
+        if requiere_numero_contenedor_prosesa and (numero_contenedor_confirmado or aprobado_asistente):
+            validacion_asistente['Número de contenedor'] = numero_contenedor_confirmado or 'Sin confirmar'
         peso_guia_unidad_revision = unidad_peso_guia_revision_recepcion(citacion)
         peso_informado_guia_revision = dato(CAMPO_PESO_INFORMADO_GUIA)
         if es_recepcion_new_jersey_p1(citacion):
             peso_guia_unidad_revision = 'MT'
             peso_informado_guia_revision = peso_guia_para_presentacion(citacion, peso_informado_guia_revision)
+        peso_revision_en_mt = es_citacion_recepcion_sbh(citacion) and peso_guia_unidad_revision == 'kg'
         if peso_guia_unidad_revision and peso_informado_guia_revision:
-            validacion_asistente['Peso informado en guia'] = f'{peso_informado_guia_revision} {peso_guia_unidad_revision}'
+            peso_resumen = decimal_or_none(peso_informado_guia_revision)
+            if peso_revision_en_mt and peso_resumen is not None:
+                peso_mt = format((peso_resumen / Decimal('1000')).normalize(), 'f').replace('.', ',')
+                validacion_asistente['Peso informado en guia'] = f'{peso_mt} MT'
+            else:
+                validacion_asistente['Peso informado en guia'] = f'{peso_informado_guia_revision} {peso_guia_unidad_revision}'
 
         transportista_actual = None
         conductor_actual = None
@@ -13733,8 +13876,10 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             'es_flujo_recepcion_estanque_sbh': es_recepcion_estanque_sbh,
             'requiere_peso_informado_guia': bool(peso_guia_unidad_revision),
             'es_recepcion_new_jersey_p1': es_recepcion_new_jersey_p1(citacion),
+            'requiere_numero_contenedor_prosesa': requiere_numero_contenedor_prosesa,
             'requiere_contenedor_new_jersey_con_calidad': es_recepcion_new_jersey_p1_con_calidad(citacion),
             'peso_informado_guia_unidad': peso_guia_unidad_revision,
+            'peso_informado_guia_en_mt': peso_revision_en_mt,
             'peso_informado_guia': peso_informado_guia_revision,
             'requiere_confirmacion_datos': es_flujo_terramar or es_flujo_recepcion_transferencia_sbh(citacion),
             'requiere_tipos_documento_despacho': Empresa == ID_ACEITES_SBH and es_despacho,
@@ -13810,7 +13955,7 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                     'sui': contexto_ingreso['camion'].CPA_CSUI or '',
                 } if contexto_ingreso['camion'] and es_citacion_recepcion_sbh(citacion) else {}),
             },
-            'guardia_puede_enviar_porteria': not es_recepcion_prosesa_piso_2(citacion) and usuario_es_guardia(request.user) and not usuario_es_guardia_porteria(request.user) and bool(log_envio_estanque) and not bool(log_guardia_porteria) and (not es_recepcion_new_jersey_p3(citacion) or nj_p3.puede_ingreso_p3(request.user, {'GUARDIA', 'GUA'})),
+            'guardia_puede_enviar_porteria': usuario_es_guardia(request.user) and not usuario_es_guardia_porteria(request.user) and bool(log_envio_estanque) and not bool(log_guardia_porteria) and (not es_recepcion_new_jersey_p3(citacion) or nj_p3.puede_ingreso_p3(request.user, {'GUARDIA', 'GUA'})),
             'guardia_porteria_puede_autorizar': usuario_es_guardia_porteria(request.user) and bool(log_guardia_porteria) and not bool(log_autoriza_planta) and (not es_recepcion_new_jersey_p3(citacion) or nj_p3.puede_ingreso_p3(request.user, {'GUARDIA PORTERIA'})),
             'guardia_porteria_enviado': bool(log_guardia_porteria),
             'guardia_porteria_autorizado': bool(log_autoriza_planta),
@@ -13883,11 +14028,14 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
                 'Fecha/hora autorizacion': log_autoriza_planta.LOG_FFECHAREGISTRO.strftime('%d/%m/%Y %H:%M') if log_autoriza_planta and log_autoriza_planta.LOG_FFECHAREGISTRO else '',
             },
             'campos_validacion': {
-                'bl': bl,
+                'numero_contenedor': numero_contenedor_confirmado,
+                'bl': '' if bl_explicito_revision else bl,
                 'lote_contenedor': (
+                    '' if bl_explicito_revision else
                     _lote_contenedor_revision_new_jersey_p1(citacion)
                     if es_recepcion_new_jersey_p1(citacion)
-                    else dato('ING_LOTE_CONTENEDOR')
+                    else (dato('ING_LOTE_CONTENEDOR') or valor_detalle('contenedor')
+                          if es_citacion_recepcion_sbh(citacion) else dato('ING_LOTE_CONTENEDOR'))
                 ),
             },
             'datos_operacionales': snapshot_recepcion_sbh or {
@@ -14441,6 +14589,15 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                     'success': False,
                     'message': 'Solo Asistente de Despacho puede aprobar esta revisión.',
                 }, status=403)
+            numero_contenedor = ''
+            if es_recepcion_prosesa_contenedor_piso_1(citacion):
+                numero_contenedor = str(request.POST.get('numero_contenedor') or '').strip()
+                if not numero_contenedor or len(numero_contenedor) > 128:
+                    return JsonResponse({
+                        'success': False, 'field': 'numero_contenedor',
+                        'message': ('Ingrese el número de contenedor' if not numero_contenedor
+                                    else 'El número de contenedor no puede superar 128 caracteres.'),
+                    }, status=400)
             es_prosesa_piso_2_aprobacion = es_recepcion_prosesa_piso_2(citacion)
             es_new_jersey_p3_aprobacion = es_recepcion_new_jersey_p3(citacion)
             derivar_calidad = mp.derivacion_aplica(citacion)
@@ -14535,11 +14692,21 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                     )
                 except ValueError as exc:
                     return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+            if not es_flujo_terramar and requiere_ruta_transportista and not ruta_transportista_asistente_guardada(citacion):
+                return JsonResponse({
+                    'success': False,
+                    'message': 'Debe guardar la ruta del transportista antes de aprobar.'
+                }, status=400)
+
             bl_validado = '' if es_despacho_aprobacion else str(request.POST.get('bl') or '').strip()
             lote_contenedor_validado = str(request.POST.get('lote_contenedor') or '').strip()
+            from apps.home.services import apertura_lote
+            bl_explicito_revision = apertura_lote.usa_bl_explicito_revision(citacion)
+
             if es_recepcion_new_jersey_p1(citacion):
                 # Reutilizar el identificador real guardado; solo P1 con Calidad lo exige.
-                lote_contenedor_validado = lote_contenedor_validado or _lote_contenedor_revision_new_jersey_p1(citacion)
+                if not bl_explicito_revision:
+                    lote_contenedor_validado = lote_contenedor_validado or _lote_contenedor_revision_new_jersey_p1(citacion)
                 if es_recepcion_new_jersey_p1_con_calidad(citacion) and not lote_contenedor_validado:
                     return JsonResponse({
                         'success': False, 'field': 'lote_contenedor',
@@ -14550,11 +14717,6 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                         'success': False,
                         'message': 'El Lote / Contenedor no puede superar 128 caracteres.'
                     }, status=400)
-            if not es_flujo_terramar and requiere_ruta_transportista and not ruta_transportista_asistente_guardada(citacion):
-                return JsonResponse({
-                    'success': False,
-                    'message': 'Debe guardar la ruta del transportista antes de aprobar.'
-                }, status=400)
 
             tarifa = citacion.TAR_NID
             if not es_flujo_terramar and requiere_ruta_transportista and not tarifa:
@@ -14590,17 +14752,40 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 else 'No aplica (transporte a cargo del Cliente)'
             )
 
-            if not es_despacho_aprobacion and bl_validado:
+            if numero_contenedor:
+                guardar_dato_operacion_codigo(
+                    citacion, CAMPO_NUMERO_CONTENEDOR_PROSESA, numero_contenedor, request.user,
+                    etiqueta='Número de contenedor confirmado', etapa=citacion.ETAPA_ACTUAL,
+                )
+
+            if bl_explicito_revision:
+                guardar_dato_operacion_codigo(
+                    citacion, apertura_lote.CAMPO_BL_REVISION,
+                    json.dumps({'bl': bl_validado}), request.user,
+                    etiqueta='BL explicito de revision', etapa=citacion.ETAPA_ACTUAL,
+                )
+                guardar_dato_operacion_codigo(
+                    citacion, apertura_lote.CAMPO_CONTENEDOR_REVISION,
+                    json.dumps({'lote_contenedor': lote_contenedor_validado}), request.user,
+                    etiqueta='Lote / Contenedor explicito de revision', etapa=citacion.ETAPA_ACTUAL,
+                )
+
+
+            if not es_despacho_aprobacion and bl_validado and not bl_explicito_revision:
                 guardar_dato_operacion_codigo(
                     citacion, 'ING_BL', bl_validado, request.user,
                     etiqueta='BL', etapa=citacion.ETAPA_ACTUAL
                 )
                 detalle = obtener_detalle_operacional_citacion(citacion)
                 if detalle and not es_recepcion_new_jersey_p1_con_calidad(citacion):
-                    detalle.CDO_CBL_CONTENEDOR = bl_validado
-                    detalle.save(update_fields=['CDO_CBL_CONTENEDOR'])
+                    if es_citacion_recepcion_sbh(citacion):
+                        detalle.CDO_CBL = bl_validado
+                        detalle.save(update_fields=['CDO_CBL'])
+                    else:
+                        detalle.CDO_CBL_CONTENEDOR = bl_validado
+                        detalle.save(update_fields=['CDO_CBL_CONTENEDOR'])
 
-            if lote_contenedor_validado:
+            if lote_contenedor_validado and not bl_explicito_revision:
                 guardar_dato_operacion_codigo(
                     citacion, 'ING_LOTE_CONTENEDOR', lote_contenedor_validado, request.user,
                     etiqueta='Lote / Contenedor', etapa=citacion.ETAPA_ACTUAL
@@ -14668,11 +14853,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 return JsonResponse({'success': True, 'message': 'Muestreo en patio pendiente de toma en Calidad.'})
 
             accion_avance = (
-                'ENVIA_GUARDIA_PORTERIA' if es_prosesa_piso_2_aprobacion
-                else (
-                    'ENVIA_ASISTENTE_BODEGA' if es_flujo_terramar
-                    else ('ENVIA_CD_DESP_SBH' if es_envio_cd_despacho_sbh else 'APRUEBA_ASISTENTE')
-                )
+                'ENVIA_ASISTENTE_BODEGA' if es_flujo_terramar
+                else ('ENVIA_CD_DESP_SBH' if es_envio_cd_despacho_sbh else 'APRUEBA_ASISTENTE')
             )
             etapa_origen, etapa_destino = avanzar_citacion_a_siguiente_etapa(
                 citacion, usuario=request.user, accion=accion_avance
@@ -14682,7 +14864,7 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
             fecha_aprobacion = timezone.localtime(timezone.now()).strftime('%d/%m/%Y %H:%M:%S')
             linea_bl_notificacion = '' if es_despacho_aprobacion else f'BL: {datos_operacion.get("ING_BL").DO_CVALOR if datos_operacion.get("ING_BL") else ""}\n'
             mensaje_destino = (
-                'Guardia_Porteria' if es_prosesa_piso_2_aprobacion
+                'Guardia' if es_prosesa_piso_2_aprobacion
                 else (
                     'Guardia' if es_new_jersey_p3_aprobacion
                     else (
@@ -14717,9 +14899,7 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 f'{etiqueta_usuario_aprobador}: {request.user.username}'
             )
             notificaciones_creadas_por_helper = False
-            if es_prosesa_piso_2_aprobacion:
-                destinatarios = obtener_usuarios_guardia_porteria(citacion.EP_NID_id)
-            elif es_new_jersey_p3_aprobacion:
+            if es_prosesa_piso_2_aprobacion or es_new_jersey_p3_aprobacion:
                 destinatarios = obtener_guardias_relacionados_citacion(citacion)
             elif es_flujo_terramar:
                 notificaciones_bodega = notificar_asistentes_bodega_citacion(
@@ -14753,7 +14933,7 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                         NOT_CCONTENIDO=(
                             contenido_notificacion_ingreso_planta(
                                 citacion, obtener_patente_operacional_vigente(citacion),
-                                autorizar_ingreso=True,
+                                autorizar_ingreso=False,
                             ) if es_prosesa_piso_2_aprobacion else (
                                 f'Patente: {obtener_patente_operacional_vigente(citacion)} debe ingresar a Planta'
                                 if es_new_jersey_p3_aprobacion else mensaje_destinatario
@@ -14775,11 +14955,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 )
 
             operacion_log = (
-                'ENVIA_GUARDIA_PORTERIA' if es_prosesa_piso_2_aprobacion
-                else (
-                    SYSLOGGER_OP_ENVIA_ASIST_BODEGA if es_flujo_terramar
-                    else ('ENVIA_CD_DESP_SBH' if es_envio_cd_despacho_sbh else 'APRUEBA_AR')
-                )
+                SYSLOGGER_OP_ENVIA_ASIST_BODEGA if es_flujo_terramar
+                else ('ENVIA_CD_DESP_SBH' if es_envio_cd_despacho_sbh else 'APRUEBA_AR')
             )
             descripcion_log = (
                 f'Asistente Despacho envia citacion #{citacion.id} desde {etapa_origen.ET_CCODIGO} '
@@ -14805,7 +14982,7 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
             )
 
         mensaje_exito = (
-            'Orden de ingreso enviada a Guardia_Porteria.'
+            'Citacion validada y enviada a Guardia.'
             if es_prosesa_piso_2_aprobacion else (
                 'Citacion enviada a Guardia correctamente.' if es_new_jersey_p3_aprobacion
                 else ('Citacion enviada a Asistente de Bodega correctamente.' if es_despacho_terramar_bodega_externa
@@ -14816,8 +14993,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
         )
         return JsonResponse({
             'success': True, 'message': mensaje_exito,
-            'notificados_guardia_porteria': len(destinatarios) if es_prosesa_piso_2_aprobacion else 0,
-            'notificados_guardia': len(destinatarios) if es_new_jersey_p3_aprobacion else 0,
+            'notificados_guardia_porteria': 0,
+            'notificados_guardia': len(destinatarios) if es_prosesa_piso_2_aprobacion or es_new_jersey_p3_aprobacion else 0,
             'notificados_bodega': len(destinatarios) if es_flujo_terramar else 0,
             'notificados_cd': (
                 0
@@ -14928,8 +15105,6 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
                 return JsonResponse({'success': False, 'message': str(exc)}, status=403)
             except ValueError as exc:
                 return JsonResponse({'success': False, 'message': str(exc)}, status=409)
-        if es_recepcion_prosesa_piso_2(citacion) and not usuario_es_guardia_porteria(request.user):
-            return JsonResponse({'success': False, 'message': 'Solo Guardia Porteria confirma el ingreso Piso 2.'}, status=403)
 
         bloqueo_muestreo = mp.motivo_bloqueo(citacion)
         if bloqueo_muestreo:
@@ -15029,7 +15204,7 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
         operacion_previa = operacion_envio_guardia_para_citacion(citacion)
         if not citacion_fue_enviada_a_guardia(citacion):
             origen = (
-                'Asistente Recepcion' if es_recepcion_new_jersey_p3(citacion)
+                'Asistente Recepcion' if es_recepcion_new_jersey_p3(citacion) or es_recepcion_prosesa_piso_2(citacion)
                 else ('Asistente_bodega' if operacion_previa == SYSLOGGER_OP_ENVIA_BODEGA_GUARDIA else 'Asistente_C_D')
             )
             return JsonResponse({'success': False, 'message': f'La citacion aun no fue enviada por {origen}.'}, status=400)
@@ -15086,6 +15261,7 @@ def ENVIAR_GUARDIA_PORTERIA(request, pk):
             'ENVIA_GUARDIA_PORTERIA',
             (
                 f'Guardia envia citacion #{citacion.id} a Guardia_Porteria.\n'
+                f'Estado patio: Salida hacia planta.\n'
                 f'Patente: {patente}\n'
                 f'Usuario Guardia: {request.user.username}\n'
                 f'Fecha/hora envio: {fecha_envio}\n'
@@ -15147,6 +15323,10 @@ def PLANIFICACION_PROSESA_PISO1_GENERAR_LOTE_SAP(request, pk):
             'message': 'El Ingreso SAP ya fue creado; no se generara otro lote.',
             'status': estado,
         }, status=409)
+
+    from apps.home.services import apertura_lote_prosesa
+    if apertura_lote_prosesa.requisito(citacion, obtener_detalle_operacional_citacion(citacion)) is not False:
+        return JsonResponse({'success': False, 'message': 'Esta citaci?n debe preparar los lotes desde Apertura de lotes al crear el ingreso SAP.'}, status=409)
 
     try:
         item_code = resolver_item_code_lote_prosesa_piso_1(citacion)
@@ -15325,6 +15505,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
         es_recepcion_prosesa_piso_1_sap = (
             es_recepcion_prosesa_contenedor_piso_1(citacion)
         )
+        from apps.home.services import apertura_lote_prosesa
         es_recepcion_new_jersey_p1_sap = es_recepcion_new_jersey_p1(citacion)
         estanque_planificacion = str(
             detalle_planificacion.CDO_CESTANQUE_DESTINO
@@ -16062,6 +16243,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'es_flujo_recepcion_estanque_sbh': es_flujo_recepcion_sbh,
             'es_recepcion_prosesa_descarga_camion': es_recepcion_prosesa_camion,
             'es_recepcion_prosesa_contenedor_piso_1': es_recepcion_prosesa_piso_1_sap,
+            'apertura_prosesa': (apertura_lote_prosesa.resumen(citacion, detalle_planificacion)
+                                 if es_recepcion_prosesa_piso_1_sap else None),
             'es_recepcion_new_jersey_p1': es_recepcion_new_jersey_p1_sap,
             'ingreso_sap_new_jersey_url': (
                 reverse('pla_citacion_new_jersey_p1_ingreso_sap', args=[citacion.pk])
@@ -18727,6 +18910,8 @@ def usuario_puede_autorizar_salida_despacho_terramar(citacion, user):
 
 
 def citacion_habilitada_operacion(citacion):
+    if sap_manual.es_manual(citacion):
+        return citacion.CI_BHABILITADO and not citacion.CI_BARCHIVADO and not citacion.PL_NID.PL_BARCHIVADO
     from apps.home.services.archivo_citacion import citacion_operable
     if not citacion_operable(citacion):
         return False
@@ -18786,6 +18971,8 @@ def citacion_habilitada_operacion(citacion):
 
 
 def obtener_etapa_preoperacional_citacion(citacion):
+    if sap_manual.es_manual(citacion):
+        return ''
     if tsbh.es_nuevo(citacion) and not citacion_habilitada_operacion(citacion):
         return obtener_etapa_actual_operacional_citacion(citacion)
     if es_recepcion_new_jersey_p3(citacion) and citacion_habilitada_operacion(citacion):
@@ -18797,7 +18984,7 @@ def obtener_etapa_preoperacional_citacion(citacion):
         return ''
     if SYSLOGGER.objects.filter(LOG_COPERACION='ENVIA_GUARDIA_PORTERIA', LOG_CADD1=citacion_id).exists():
         return NOMBRE_ETAPA_AUTORIZACION_INGRESO_PLANTA
-    if es_recepcion_new_jersey_p3(citacion) and SYSLOGGER.objects.filter(
+    if (es_recepcion_new_jersey_p3(citacion) or es_recepcion_prosesa_piso_2(citacion)) and SYSLOGGER.objects.filter(
         LOG_COPERACION='APRUEBA_AR', LOG_CADD1=citacion_id
     ).exists():
         return NOMBRE_ETAPA_PENDIENTE_GUARDIA
@@ -18815,6 +19002,8 @@ def obtener_etapa_visible_resumen_citacion(citacion):
 
 
 def obtener_etapa_actual_operacional_citacion(citacion):
+    if sap_manual.es_manual(citacion):
+        return sap_manual.paso_actual(citacion)[0] or citacion.CI_CESTADO
     if not citacion:
         return ''
     if es_recepcion_new_jersey_p3(citacion) and citacion_habilitada_operacion(citacion):
@@ -18849,7 +19038,7 @@ def obtener_etapa_actual_operacional_citacion(citacion):
     if SYSLOGGER.objects.filter(LOG_COPERACION='ENVIA_GUARDIA_PORTERIA', LOG_CADD1=citacion_id).exists():
         return NOMBRE_ETAPA_AUTORIZACION_INGRESO_PLANTA
 
-    if es_recepcion_new_jersey_p3(citacion) and SYSLOGGER.objects.filter(
+    if (es_recepcion_new_jersey_p3(citacion) or es_recepcion_prosesa_piso_2(citacion)) and SYSLOGGER.objects.filter(
         LOG_COPERACION='APRUEBA_AR', LOG_CADD1=citacion_id
     ).exists():
         return NOMBRE_ETAPA_PENDIENTE_GUARDIA
@@ -18907,6 +19096,8 @@ def obtener_boton_operacional_desde_etapa_tecnica(citacion):
 
 
 def obtener_pasos_operacion_citacion(citacion):
+    if sap_manual.es_manual(citacion):
+        return citacion.SC_NID.SE_CNOMBRE, sap_manual.pasos_citacion(citacion)
     tipo_citacion = str(
         citacion.CI_CTIPO
         or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '')
@@ -19043,6 +19234,8 @@ def pasos_completados_visibles_despacho_terramar(citacion, completados):
 
 
 def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completados=None, *, resultado_calidad=_CALIDAD_NO_PRECARGADA):
+    if sap_manual.es_manual(citacion):
+        return sap_manual.paso_actual(citacion)[0] or citacion.CI_CESTADO
     patio_aprobado = sbh_ruta_calidad.estado(citacion)['aprobada']
     if patio_aprobado:
         pasos_config = [(nombre, perfiles) for nombre, perfiles in pasos_config if nombre not in sbh_ruta_calidad.PASOS_CALIDAD_PLANTA]
@@ -19086,6 +19279,10 @@ def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completado
 
 
 def obtener_paso_activo_operacion(citacion, pasos_config=None):
+    if sap_manual.es_manual(citacion):
+        nombre, responsables = sap_manual.paso_actual(citacion)
+        completados = set(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).values_list('OPL_CPASO', flat=True))
+        return nombre, responsables, completados
     logs_precargados = getattr(citacion, '_operacion_logs_completados_precargados', None)
     if es_recepcion_new_jersey_p2(citacion):
         completados = (
@@ -19132,6 +19329,10 @@ def obtener_paso_activo_operacion(citacion, pasos_config=None):
         and es_recepcion_prosesa_piso_1(citacion)
         and _payload_salida_temporal_prosesa_piso_1(citacion)['en_proceso']
     ):
+        responsables_actuales = ['GUARDIA PORTERIA']
+    elif (paso_actual == PASO_CICLO_DESCARGA and citacion.EP_NID_id == 2
+          and es_recepcion_bodega_externa_operacion(citacion)
+          and _payload_ciclo_recepcion_bodega_externa(citacion)['en_proceso']):
         responsables_actuales = ['GUARDIA PORTERIA']
     return paso_actual, responsables_actuales, logs_completados
 
@@ -19862,7 +20063,7 @@ def _extraer_datos_ticket_pesaje(
 ):
     texto_paginas = []
     with open(ruta_pdf, 'rb') as archivo:
-        reader = PdfReader(archivo)
+        reader = PdfReader(BytesIO(archivo.read()))
         for page in reader.pages:
             texto_paginas.append(page.extract_text() or '')
     texto = '\n'.join(texto_paginas)
@@ -21862,6 +22063,10 @@ def _lote_contenedor_revision_new_jersey_p1(citacion):
     """Identificador real opcional de P1, sin usar grupos ni lotes SAP."""
     if not es_recepcion_new_jersey_p1(citacion):
         return ''
+    from apps.home.services import apertura_lote
+    explicito = apertura_lote.lote_contenedor_explicito_revision(citacion)
+    if explicito is not None:
+        return explicito
     detalle = obtener_detalle_operacional_citacion(citacion)
     valor = str(getattr(detalle, 'CDO_CBL_CONTENEDOR', '') or '').strip()
     if valor:
@@ -22613,11 +22818,108 @@ def _metadata_evento_recepcion_bodega_externa(citacion, evento, usuario, fecha, 
         metadata['usuario_id'] = usuario.id
     return metadata
 
+def _salida_temporal_sbh_aplica(citacion):
+    return citacion.EP_NID_id == 2 and (
+        es_recepcion_prosesa_contenedor_piso_1(citacion) or es_recepcion_bodega_externa_operacion(citacion)
+    )
+
+
+def _salida_fisica_temporal_sbh(citacion, metadata):
+    fecha = _parse_iso_operacion(metadata.get('fecha_salida_validada_iso'))
+    if fecha or 'fecha_salida_validada_iso' in metadata:
+        return fecha
+    # Los viajes históricos de P1 ya marcados fuera conservan su estado.
+    camion = _camion_patio_salida_temporal_prosesa_piso_1(citacion, camion_id=metadata.get('camion_patio_id'))
+    if metadata.get('fecha_regreso_iso') or (camion and camion.CPA_CESTADO == CAMION_PATIO.ESTADO_FUERA_TEMPORAL):
+        return _parse_iso_operacion(metadata.get('fecha_salida_iso'))
+    return None
+
+
+def _destino_bodega_externa_sbh(citacion):
+    detalle = getattr(citacion, 'detalle_operacional', None)
+    return str(getattr(detalle, 'CDO_CESTANQUE_DESTINO', '') or getattr(detalle, 'CDO_CALMACEN_DESTINO', '') or 'Bodega Externa')
+
+
+def _datos_salida_temporal_sbh(citacion, metadata):
+    autorizada = bool(metadata.get('fecha_salida_iso'))
+    salida = _salida_fisica_temporal_sbh(citacion, metadata) if autorizada else None
+    retorno = bool(metadata.get('fecha_regreso_iso'))
+    pendiente = autorizada and not retorno and not salida
+    fuera = bool(salida and not retorno)
+    return {
+        'salida_validada': bool(salida), 'pendiente_confirmar_salida': pendiente,
+        'fuera_planta': fuera, 'fecha_salida_fisica_iso': salida.isoformat() if salida else '',
+        'estado': ('RETORNO A PLANTA REGISTRADO' if retorno else 'Fuera de planta' if fuera
+                   else 'Salida autorizada, pendiente de Portería' if pendiente else 'PENDIENTE DE AUTORIZACION'),
+    }
+
+
+def _url_salida_temporal_sbh(citacion, evento):
+    paso = PASO_PROSESA_DEPOSITAR_PISO_1 if es_recepcion_prosesa_contenedor_piso_1(citacion) else PASO_CICLO_DESCARGA
+    return _url_accion_estado_camion(citacion, paso) + f'&evento=salida_temporal_{evento}'
+
+
+def _notificar_salida_temporal_sbh(citacion, usuario, evento, destino):
+    url = _url_salida_temporal_sbh(citacion, evento)
+    accion = 'Confirmar salida física' if evento == 'salida' else 'Registrar retorno a planta'
+    for destinatario in obtener_usuarios_guardia_porteria(citacion.EP_NID_id):
+        if not NOTIFICACION.objects.filter(EP_NID=citacion.EP_NID, USER_RECEIVER_ID=destinatario,
+                                           NOT_CURL=url, NOT_BHABILITADO=True, NOT_BREAD=False).exists():
+            crear_notificacion_interna(USER_SENDER_ID=usuario, USER_RECEIVER_ID=destinatario,
+                EP_NID=citacion.EP_NID, NOT_CURL=url,
+                NOT_CCONTENIDO=f'{accion}. Citación #{citacion.pk}. Destino: {destino}.')
+
+
+def _resolver_notificacion_salida_temporal_sbh(citacion, evento):
+    NOTIFICACION.objects.filter(EP_NID=citacion.EP_NID, NOT_CURL=_url_salida_temporal_sbh(citacion, evento),
+        NOT_BREAD=False, NOT_BHABILITADO=True).update(NOT_BREAD=True, NOT_FFECHALEIDO=timezone.now())
+
+
+def _confirmar_salida_temporal_sbh(citacion, usuario):
+    with transaction.atomic():
+        citacion = CITACION.objects.select_for_update(of=('self',)).select_related('EP_NID', 'PL_NID', 'SC_NID').get(pk=citacion.pk)
+        if not _salida_temporal_sbh_aplica(citacion):
+            raise ValueError('La citación no corresponde a una salida temporal de Recepción SBH.')
+        prosesa = es_recepcion_prosesa_contenedor_piso_1(citacion)
+        obtener_payload = _payload_salida_temporal_prosesa_piso_1 if prosesa else _payload_ciclo_recepcion_bodega_externa
+        metadata = _leer_metadata_ciclo_descarga(citacion) or {}
+        tipo = TIPO_CICLO_PROSESA_PISO_1_SALIDA_TEMPORAL if prosesa else 'RECEPCION_BODEGA_EXTERNA'
+        if metadata.get('tipo_ciclo') != tipo or not metadata.get('fecha_salida_iso'):
+            raise ValueError('Debe autorizar la salida temporal antes de confirmar la salida física.')
+        if _salida_fisica_temporal_sbh(citacion, metadata):
+            return obtener_payload(citacion), False
+        if metadata.get('fecha_regreso_iso'):
+            raise ValueError('El retorno ya fue registrado.')
+        if prosesa:
+            _validar_salida_temporal_prosesa_piso_1(citacion)
+        else:
+            _validar_etapa_ciclo_recepcion_bodega_externa(citacion)
+        camion = _camion_patio_salida_temporal_prosesa_piso_1(citacion, bloquear=True, camion_id=metadata.get('camion_patio_id'))
+        if not camion or camion.CPA_CESTADO != CAMION_PATIO.ESTADO_ASOCIADO_CITACION:
+            raise ValueError('La citación requiere un camión asociado y disponible en planta.')
+        ahora = timezone.now()
+        metadata.update(fecha_salida_validada_iso=ahora.isoformat(), usuario_salida=usuario.username,
+                        usuario_salida_id=usuario.pk, camion_patio_id=camion.pk, estado_camion='FUERA_TEMPORALMENTE')
+        _guardar_metadata_ciclo_descarga(citacion, usuario, metadata)
+        camion.CPA_CESTADO = CAMION_PATIO.ESTADO_FUERA_TEMPORAL
+        camion.save(update_fields=['CPA_CESTADO', 'CPA_FFECHAACTUALIZACION'])
+        OPERACION_PLANTA_LOG.objects.create(CI_NID=citacion, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
+            US_NID=usuario, OPL_CPASO='Salida temporal confirmada', OPL_CPERFIL_RESPONSABLE='GUARDIA PORTERIA',
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO, OPL_COBSERVACION=json.dumps(metadata, ensure_ascii=False))
+        _registrar_syslog_operacion_planta(citacion, usuario, 'REC_SBH_SAL_TEMP_CONF',
+            f'Salida física confirmada para {camion.CPA_CPATENTE}. Destino: {metadata.get("destino")}.')
+        _resolver_notificacion_salida_temporal_sbh(citacion, 'salida')
+        _notificar_salida_temporal_sbh(citacion, usuario, 'retorno', metadata.get('destino'))
+        return obtener_payload(citacion), True
+
+
 def _payload_ciclo_recepcion_bodega_externa(citacion):
     metadata = _leer_metadata_ciclo_descarga(citacion) or {}
     if metadata.get('tipo_ciclo') != 'RECEPCION_BODEGA_EXTERNA':
         metadata = {}
     inicio = _parse_iso_operacion(metadata.get('fecha_salida_iso'))
+    if _salida_temporal_sbh_aplica(citacion) and inicio:
+        inicio = _salida_fisica_temporal_sbh(citacion, metadata) or inicio
     fin = _parse_iso_operacion(metadata.get('fecha_regreso_iso'))
     referencia_fin = fin or timezone.now()
     duracion = (referencia_fin - inicio) if inicio else None
@@ -22637,7 +22939,8 @@ def _payload_ciclo_recepcion_bodega_externa(citacion):
         'citacion': citacion.id,
         'guia': citacion.CI_CNUMERODOCUMENTO or '',
         'insumo': _insumo_operacion_planta(citacion),
-        'destino': 'Bodega Externa',
+        'destino': (metadata.get('destino') if metadata.get('destino') not in (None, '', 'BODEGA EXTERNA')
+                    else _destino_bodega_externa_sbh(citacion)) if _salida_temporal_sbh_aplica(citacion) else 'Bodega Externa',
         'inicio_iso': inicio.isoformat() if inicio else '',
         'inicio_ms': _timestamp_ms_operacion(inicio),
         'inicio_legible': timezone.localtime(inicio).strftime('%d/%m/%Y %H:%M') if inicio else '',
@@ -22650,6 +22953,7 @@ def _payload_ciclo_recepcion_bodega_externa(citacion):
         'observacion_regreso': metadata.get('observacion_regreso') or '',
         'evento_inicio': EVENTO_RECEPCION_BODEGA_EXTERNA_SALIDA if inicio else '',
         'evento_fin': EVENTO_RECEPCION_BODEGA_EXTERNA_REGRESO if fin else '',
+        **(_datos_salida_temporal_sbh(citacion, metadata) if _salida_temporal_sbh_aplica(citacion) else {}),
     }
 
 def _validar_etapa_ciclo_recepcion_bodega_externa(citacion):
@@ -22691,6 +22995,12 @@ def _iniciar_ciclo_recepcion_bodega_externa(citacion, usuario):
             'duracion_legible': '',
             'ciclo_externo_activo': True,
         }
+        if _salida_temporal_sbh_aplica(citacion):
+            camion = _camion_patio_salida_temporal_prosesa_piso_1(citacion, bloquear=True)
+            if not camion or camion.CPA_CESTADO != CAMION_PATIO.ESTADO_ASOCIADO_CITACION:
+                raise ValueError('La citación requiere un camión asociado y disponible en planta.')
+            metadata.update(camion_patio_id=camion.pk, patente=camion.CPA_CPATENTE,
+                            destino=_destino_bodega_externa_sbh(citacion), fecha_salida_validada_iso='')
         _guardar_metadata_ciclo_descarga(citacion, usuario, metadata)
         evento = _metadata_evento_recepcion_bodega_externa(
             citacion, EVENTO_RECEPCION_BODEGA_EXTERNA_SALIDA, usuario, ahora, True,
@@ -22698,6 +23008,7 @@ def _iniciar_ciclo_recepcion_bodega_externa(citacion, usuario):
                 'estado_camion': 'AUTORIZADO PARA SALIR',
                 'usuario_autoriza': usuario.username,
                 'fecha_hora_salida': metadata['fecha_salida'],
+                'destino': metadata['destino'],
             }
         )
         OPERACION_PLANTA_LOG.objects.update_or_create(
@@ -22718,6 +23029,8 @@ def _iniciar_ciclo_recepcion_bodega_externa(citacion, usuario):
             f"Camion autorizado para salir a Bodega Externa. Patente: {evento.get('patente')}.",
             'BODEGA_EXTERNA',
         )
+        if _salida_temporal_sbh_aplica(citacion):
+            _notificar_salida_temporal_sbh(citacion, usuario, 'salida', metadata['destino'])
         return _payload_ciclo_recepcion_bodega_externa(citacion), True
 
 def _finalizar_ciclo_recepcion_bodega_externa(citacion, usuario, observacion_regreso=''):
@@ -22733,6 +23046,15 @@ def _finalizar_ciclo_recepcion_bodega_externa(citacion, usuario, observacion_reg
             return _payload_ciclo_recepcion_bodega_externa(citacion), False
         _validar_etapa_ciclo_recepcion_bodega_externa(citacion)
         inicio = _parse_iso_operacion(metadata.get('fecha_salida_iso'))
+        if _salida_temporal_sbh_aplica(citacion):
+            inicio = _salida_fisica_temporal_sbh(citacion, metadata)
+            if not inicio:
+                raise ValueError('Guardia Portería debe confirmar la salida física antes de registrar el retorno.')
+            camion = _camion_patio_salida_temporal_prosesa_piso_1(citacion, bloquear=True, camion_id=metadata.get('camion_patio_id'))
+            if not camion or camion.CPA_CESTADO != CAMION_PATIO.ESTADO_FUERA_TEMPORAL:
+                raise ValueError('El camión no figura fuera de planta.')
+            camion.CPA_CESTADO = CAMION_PATIO.ESTADO_ASOCIADO_CITACION
+            camion.save(update_fields=['CPA_CESTADO', 'CPA_FFECHAACTUALIZACION'])
         if not inicio:
             raise ValueError('La fecha de salida a Bodega Externa no es valida.')
         ahora = timezone.now()
@@ -22757,6 +23079,7 @@ def _finalizar_ciclo_recepcion_bodega_externa(citacion, usuario, observacion_reg
             {
                 'usuario_cierre': usuario.username,
                 'fecha_hora_regreso': metadata['fecha_regreso'],
+                'destino': metadata.get('destino') or 'Bodega Externa',
                 'duracion_total_segundos': duracion_segundos,
                 'duracion_total': duracion_legible,
                 'siguiente_etapa': 'PESAJE_SALIDA',
@@ -22803,6 +23126,8 @@ def _finalizar_ciclo_recepcion_bodega_externa(citacion, usuario, observacion_reg
             f'Camion regreso desde Bodega Externa. Duracion: {duracion_legible}.',
             'BODEGA_EXTERNA',
         )
+        if _salida_temporal_sbh_aplica(citacion):
+            _resolver_notificacion_salida_temporal_sbh(citacion, 'retorno')
         return _payload_ciclo_recepcion_bodega_externa(citacion), True
 
 def _camion_patio_salida_temporal_prosesa_piso_1(citacion, bloquear=False, camion_id=None):
@@ -22819,6 +23144,8 @@ def _payload_salida_temporal_prosesa_piso_1(citacion):
     if metadata.get('tipo_ciclo') != TIPO_CICLO_PROSESA_PISO_1_SALIDA_TEMPORAL:
         metadata = {}
     inicio = _parse_iso_operacion(metadata.get('fecha_salida_iso'))
+    if inicio:
+        inicio = _salida_fisica_temporal_sbh(citacion, metadata) or inicio
     fin = _parse_iso_operacion(metadata.get('fecha_regreso_iso'))
     duracion = ((fin or timezone.now()) - inicio) if inicio else None
     duracion_segundos = metadata.get('duracion_segundos')
@@ -22864,6 +23191,7 @@ def _payload_salida_temporal_prosesa_piso_1(citacion):
         'observacion_regreso': metadata.get('observacion_regreso') or '',
         'evento_inicio': EVENTO_PROSESA_PISO_1_SALIDA_TEMPORAL if inicio else '',
         'evento_fin': EVENTO_PROSESA_PISO_1_RETORNO_PLANTA if fin else '',
+        **_datos_salida_temporal_sbh(citacion, metadata),
     }
 
 
@@ -22906,7 +23234,8 @@ def _iniciar_salida_temporal_prosesa_piso_1(citacion, usuario):
             'paso_operacion': PASO_PROSESA_DEPOSITAR_PISO_1,
             'flujo': 'RECEPCION_PROSESA_PISO_1',
             'destino': 'PROSESA PISO 1',
-            'estado_camion': 'FUERA_TEMPORALMENTE',
+            'estado_camion': 'AUTORIZADO_SALIDA_TEMPORAL',
+            'fecha_salida_validada_iso': '',
             'patente': camion.CPA_CPATENTE or '',
             'fecha_salida_iso': ahora.isoformat(),
             'fecha_salida': timezone.localtime(ahora).strftime('%d/%m/%Y %H:%M'),
@@ -22921,8 +23250,6 @@ def _iniciar_salida_temporal_prosesa_piso_1(citacion, usuario):
             'ciclo_externo_activo': True,
         }
         _guardar_metadata_ciclo_descarga(citacion, usuario, metadata)
-        camion.CPA_CESTADO = CAMION_PATIO.ESTADO_FUERA_TEMPORAL
-        camion.save(update_fields=['CPA_CESTADO', 'CPA_FFECHAACTUALIZACION'])
         OPERACION_PLANTA_LOG.objects.update_or_create(
             CI_NID=citacion,
             OPL_CPASO=EVENTO_PROSESA_PISO_1_SALIDA_TEMPORAL,
@@ -22944,6 +23271,7 @@ def _iniciar_salida_temporal_prosesa_piso_1(citacion, usuario):
             ),
             'PROSESA_PISO_1',
         )
+        _notificar_salida_temporal_sbh(citacion, usuario, 'salida', metadata['destino'])
         return _payload_salida_temporal_prosesa_piso_1(citacion), True
 
 
@@ -22964,9 +23292,9 @@ def _finalizar_salida_temporal_prosesa_piso_1(citacion, usuario, observacion_reg
         if metadata.get('fecha_regreso_iso'):
             return _payload_salida_temporal_prosesa_piso_1(citacion), False
         _validar_salida_temporal_prosesa_piso_1(citacion)
-        inicio = _parse_iso_operacion(metadata.get('fecha_salida_iso'))
+        inicio = _salida_fisica_temporal_sbh(citacion, metadata)
         if not inicio:
-            raise ValueError('La fecha de salida temporal no es valida.')
+            raise ValueError('Guardia Portería debe confirmar la salida física antes de registrar el retorno.')
         ahora = timezone.now()
         if ahora < inicio:
             raise ValueError('La fecha de retorno no puede ser anterior a la salida temporal.')
@@ -23028,6 +23356,7 @@ def _finalizar_salida_temporal_prosesa_piso_1(citacion, usuario, observacion_reg
             ),
             'PROSESA_PISO_1',
         )
+        _resolver_notificacion_salida_temporal_sbh(citacion, 'retorno')
         return _payload_salida_temporal_prosesa_piso_1(citacion), True
 
 
@@ -24130,6 +24459,7 @@ EXPEDIENTE_CAMPO_TIPO = {
     'ING_DOC_SERNAPESCA': CITACION_DOCUMENTO.TIPO_SERNAPESCA,
 }
 EXPEDIENTE_TIPO_LABELS = {
+    **sap_manual.DOCUMENTOS_ETAPA,
     CITACION_DOCUMENTO.TIPO_GUIA: 'Guia',
     CITACION_DOCUMENTO.TIPO_TICKET_ORIGEN: 'Ticket origen',
     CITACION_DOCUMENTO.TIPO_SERNAPESCA: 'Sernapesca',
@@ -24293,6 +24623,8 @@ def obtener_bl_inicial_citacion(citacion):
 
     detalle = obtener_detalle_operacional_citacion(citacion)
     if detalle:
+        if es_citacion_recepcion_sbh(citacion):
+            return detalle.CDO_CBL or ''
         return detalle.CDO_CBL_CONTENEDOR or ''
 
     if not citacion.CI_CCOMENTARIO:
@@ -24301,6 +24633,9 @@ def obtener_bl_inicial_citacion(citacion):
     comentario = obtener_comentario_json_citacion(citacion)
     if not comentario:
         return ''
+
+    if es_citacion_recepcion_sbh(citacion):
+        return comentario.get('bl') or comentario.get('BL') or ''
 
     return (
         comentario.get('bl')
@@ -25042,7 +25377,7 @@ def PLANIFICACION_ADDONE(request):
                     queryset_despacho = queryset_despacho.filter(
                         SE_CCODIGO__in={flujo[0] for flujo in FLUJOS_DESPACHO_ETAPA_0},
                     )
-                secuencias_despacho = list(queryset_despacho.order_by('SE_CNOMBRE', 'id'))
+                secuencias_despacho = list(queryset_despacho.exclude(SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES).order_by('SE_CNOMBRE', 'id'))
                 secuencias_despacho_terramar = []
             if Empresa == ID_ACEITES_SBH and tipo_planificacion == CIT_RECEPCION:
                 secuencias_recepcion = list(
@@ -29461,9 +29796,11 @@ def PLANIFICACION_LISTALL(request):
                 ).distinct()
         planificaciones = planificaciones.prefetch_related(Prefetch(
             'citacion_set',
-            queryset=CITACION.objects.select_related('SC_NID'),
+            queryset=CITACION.objects.filter(
+                EP_NID_id=Empresa, CI_BHABILITADO=True, CI_BARCHIVADO=False,
+            ).select_related('SC_NID').order_by('CI_NCUPO', 'pk'),
             to_attr='_citaciones_tipo_planificacion',
-        ))
+        )).order_by('-PL_FFECHAINICIO', 'pk')
 
         solicitud_patio_id = _int_parametro_patio(request.GET.get('solicitud_no_planificado_id'))
         solicitud_camion_patio_no_planificado = None
@@ -29764,7 +30101,12 @@ def _fila_resumen_asistente_cd_sbh(
     aprobado_usuario,
     aprobado_fecha,
 ):
+    from apps.home.services import apertura_lote, apertura_lote_new_jersey
+
     detalle_operacional = detalle_operacional or {}
+    requerida = apertura_lote_new_jersey.requisito(citacion)
+    if requerida is None:
+        requerida = apertura_lote.requisito(citacion, detalle_operacional, solo_planificacion=True)
     cliente = obtener_cliente_planificacion_citacion(citacion).get('nombre', '')
     proveedor = (
         str(detalle_operacional.get('proveedor_sap') or '').strip()
@@ -29778,6 +30120,7 @@ def _fila_resumen_asistente_cd_sbh(
         'secuencia': texto_sin_informacion(
             getattr(getattr(citacion, 'SC_NID', None), 'SE_CNOMBRE', '')
         ),
+        'apertura_lote': 'Sí' if requerida is True else 'No' if requerida is False else '—',
         'producto': texto_sin_informacion(datos_fila_planificacion.get('producto')),
         'cliente': texto_sin_informacion(cliente),
         'estanque_destino': str(estanque_valor or '').strip() or 'Pendiente',
@@ -29805,6 +30148,9 @@ def PLANIFICACION_LISTONE(request, pk):
         empresa_activa = EMPRESA.objects.filter(pk=Empresa).first()
 
         planificacion = PLANIFICACION.objects.get(id=pk, EP_NID_id=Empresa)
+        citacion_manual = CITACION.objects.filter(PL_NID=planificacion, EP_NID_id=Empresa, SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES).first()
+        if citacion_manual:
+            return redirect('sap_manual_citacion', pk=citacion_manual.pk)
         layout_resumen_asistente_cd_sbh = es_layout_resumen_asistente_cd_sbh(
             request,
             Empresa,
@@ -29914,6 +30260,7 @@ def PLANIFICACION_LISTONE(request, pk):
 
         citaciones = CITACION.objects.filter(
             PL_NID=planificacion,
+            EP_NID_id=Empresa,
             CI_BHABILITADO=True,
             CI_BARCHIVADO=False,
         ).annotate(
@@ -29923,7 +30270,7 @@ def PLANIFICACION_LISTONE(request, pk):
                     CAMP_NID_id=38
                 ).values('DO_CVALOR')[:1]
             )
-        )
+        ).order_by('CI_NCUPO', 'pk')
 
         user_id = request.user.id
 
@@ -30141,13 +30488,8 @@ def PLANIFICACION_LISTONE(request, pk):
                 datos_fila_planificacion.get('pedido')
             )
             responsable_preoperacional_display = (
-                (
-                    'Guardia_Porteria' if SYSLOGGER.objects.filter(
-                        LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
-                        LOG_CADD1=str(row.id),
-                    ).exists() else 'Guardia'
-                ) if es_recepcion_new_jersey_p3(row) else 'Guardia_Porteria'
-                if es_recepcion_prosesa_piso_2(row) else 'Asistente_Bodega'
+                ('Guardia_Porteria' if guardia_porteria_enviado else 'Guardia')
+                if es_recepcion_new_jersey_p3(row) or es_recepcion_prosesa_piso_2(row) else 'Asistente_Bodega'
                 if es_fila_preoperacional_terramar else 'Asistente_C_D'
             )
             if presentacion_envio_revision['envio_revision_a_calidad']:
@@ -30174,6 +30516,7 @@ def PLANIFICACION_LISTONE(request, pk):
                     )
                 ),
                 'es_new_jersey_p3': es_recepcion_new_jersey_p3(row),
+                'es_prosesa_piso_2': es_recepcion_prosesa_piso_2(row),
                 'responsable_preoperacional_display': responsable_preoperacional_display,
                 **presentacion_envio_revision,
                 **presentacion_destino_revision_preoperacional(row),
@@ -30339,6 +30682,11 @@ def PLANIFICACION_LISTONE(request, pk):
         citaciones_recepcion_plan = [fila for fila in citaciones if str(fila.CI_CTIPO or '').upper() == CIT_RECEPCION]
         es_recepcion_terramar = bool(citaciones_recepcion_plan) and all(es_citacion_recepcion_terramar(fila) for fila in citaciones_recepcion_plan)
         formulario_etapa0 = resolver_formulario_etapa0(planificacion)
+        flujo_listado = ''
+        if Empresa == ID_ACEITES_SBH and planificacion.PL_CTIPOCUPO == CIT_RECEPCION:
+            flujo_listado = ('TRANSFERENCIA' if formulario_etapa0 == 'transferencia_sbh'
+                             else 'INGRESO_MERCADERIA')
+
         puede_agregar_citaciones = bool(
             formulario_etapa0
             and (request.user.is_superuser or usuario_es_planificador(request.user)
@@ -30405,6 +30753,7 @@ def PLANIFICACION_LISTONE(request, pk):
             'planificacion': planificacion,
             'flujos_en_planificacion': flujos_en_planificacion,
             'planificacion_id': planificacion.id,
+            'flujo_listado': flujo_listado,
             'puede_agregar_citaciones': puede_agregar_citaciones,
             'formulario_etapa0': formulario_etapa0,
             'flujo_etapa0': flujo_etapa0,
@@ -32079,6 +32428,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
                     )
                     | Q(id__in=procesos_p2)
                     | Q(operacion_p3_habilitada=True)
+                    | Q(SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES, EP_NID_id=2)
                 )
                 queryset = queryset.filter(operacion_terminada=contexto_operacion_terminadas)
             if not request.user.is_superuser and not _usuario_tiene_acceso_empresa(request.user, Empresa):
@@ -32498,6 +32848,13 @@ def requiere_accion_operacion_planta(
     if int(getattr(citacion, 'EP_NID_id', 0) or 0) != int(empresa_id or 0):
         citacion.operacion_estado_visible = ''
         return False
+    if sap_manual.es_manual(citacion):
+        nombre, responsables = sap_manual.paso_actual(citacion)
+        citacion.operacion_estado_visible = nombre or citacion.CI_CESTADO
+        citacion.nombre_paso_activo = nombre
+        citacion.paso_activo_usuario = sap_manual.puede_operar_etapa(usuario, nombre, responsables)
+        citacion.requiere_accion_usuario = citacion.paso_activo_usuario
+        return citacion.requiere_accion_usuario
     calidad_pendiente_usuario = usuario_tiene_accion_calidad_pendiente(
         citacion, usuario, empresa_id, permisos_contexto,
     )
@@ -34018,6 +34375,13 @@ def ajax_operacion_planta_relleno_retorno_planta(request, pk):
 
 
 def OPERACION_PLANTA_CITACION(request, pk):
+    citacion_manual = CITACION.objects.select_related('SC_NID').filter(
+        pk=pk, EP_NID_id=ID_ACEITES_SBH, SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES
+    ).first()
+    if citacion_manual:
+        if Verificar_empresa(request) != ID_ACEITES_SBH or not sap_manual.puede_ver(request.user, citacion_manual):
+            return JsonResponse({'success': False, 'message': 'Sin acceso a SAP manual.'}, status=403)
+        return redirect('sap_manual_citacion', pk=pk)
     Empresa = Verificar_empresa(request)
     if Empresa is None:
         messages.error(request, 'Debe seleccionar una empresa.')
@@ -34105,14 +34469,10 @@ def OPERACION_PLANTA_CITACION(request, pk):
     documentos_operacion = documentos_revision_camion(citacion, documentos_operacion)
     lote_sap_recepcion = ''
     detalle_operacional_snapshot = detalle_operacional_dict(citacion)
-    snapshot_recepcion_sbh = (
-        {}
-        if rs.es_recepcion_servicio(citacion)
-        else datos_snapshot_recepcion_sbh_presentacion(
-            citacion,
-            detalle_operacional_snapshot,
-            datos_operacion,
-        )
+    snapshot_recepcion_sbh = datos_recepcion_sbh_operacion(
+        citacion,
+        detalle_operacional_snapshot,
+        datos_operacion,
     )
     datos_adicionales_calidad_sbh = (
         datos_adicionales_calidad_recepcion_sbh(
@@ -34622,7 +34982,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
                     PERFILES_TERRAMAR_ASISTENTE_BODEGA if es_terramar_bodega_externa else ['ASISTENTE C D']
                 ),
             )),
-            'puede_finalizar_ciclo_bodega_externa': not operacion_solo_lectura and not modo_consulta_operacion and (usuario_es_guardia_porteria(request.user) if es_prosesa_piso_2_retiro_temporal else usuario_puede_paso_operacion(request.user, ['GUARDIA PORTERIA'])),
+            'puede_finalizar_ciclo_bodega_externa': not operacion_solo_lectura and not modo_consulta_operacion and (usuario_es_guardia_porteria(request.user) if es_prosesa_piso_2_retiro_temporal or _salida_temporal_sbh_aplica(citacion) else usuario_puede_paso_operacion(request.user, ['GUARDIA PORTERIA'])),
             'ciclo_carga_despacho': ciclo_carga_despacho,
             'resumen_carga_operacional': (
                 (ciclo_carga_despacho or {}).get('resumen_operacional')
@@ -34785,6 +35145,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'modo_consulta_operacion': modo_consulta_operacion,
         'qa_habilitado': _qa_pesaje_habilitado(citacion.EP_NID_id),
         'snapshot_recepcion_sbh': snapshot_recepcion_sbh or {},
+        'apertura_lote_operacion': (snapshot_recepcion_sbh or {}).get('Apertura de lote'),
         'sap_recepcion_preview_enabled': bool(
             not modo_consulta_operacion
             and preview_recepcion_estanque_sbh_habilitado()
@@ -34951,30 +35312,34 @@ def _resolver_ticket_bruto_prosesa(citacion, paso, etiqueta):
     }
 
 
-def _override_qa_pesaje_prosesa(citacion, configuracion, ticket):
-    if not qa_feature_enabled(2, 'QA_PESAJE'):
-        return None
-    dato = DATO_OPERACION.objects.filter(
-        CI_NID=citacion,
+def _pesos_qa_prosesa_habilitados(citacion):
+    return (es_recepcion_prosesa_piso_2(citacion)
+            and qa_feature_enabled(2, 'QA_PESAJE')
+            and _qa_sbh_tickets_sin_ventana(citacion))
+
+
+def _ultimo_override_qa_prosesa(relacion, configuracion, ticket):
+    datos = DATO_OPERACION.objects.filter(
+        CI_NID=relacion.CI_NID_RETIRO,
         CAMP_NID__CA_CCODIGO=configuracion['codigo_qa'],
-    ).select_related('CAMP_NID', 'US_NID').order_by(
-        '-DO_FFECHAREGISTRO', '-id'
-    ).first()
-    if not dato or not dato.DO_NPESO or dato.DO_NPESO <= 0:
-        return None
+    ).select_related('US_NID').order_by('-DO_FFECHAREGISTRO', '-id')
+    dato = datos.first()
+    # Compatibilidad con ajustes anteriores guardados en la citacion de origen.
+    # Solo se leen cuando pertenecen a esta misma relacion, sin modificarlos.
+    if not dato and ticket['citacion_id'] == relacion.CI_NID_ORIGEN_id:
+        dato = DATO_OPERACION.objects.filter(
+            CI_NID=relacion.CI_NID_ORIGEN,
+            CAMP_NID__CA_CCODIGO=configuracion['codigo_qa'],
+        ).select_related('US_NID').order_by('-DO_FFECHAREGISTRO', '-id').first()
     metadata = _leer_metadata_ticket_dato(dato) or {}
-    if metadata.get('ticket_dato_id') != ticket['dato_id']:
-        return None
-    return {
-        'dato_id': dato.id,
-        'peso': dato.DO_NPESO,
-        'metadata': metadata,
-        'usuario': dato.US_NID.username if dato.US_NID_id else '',
-        'fecha': dato.DO_FFECHAREGISTRO,
-    }
+    if (metadata.get('relacion_prosesa_id') != relacion.id
+            or metadata.get('ticket_dato_id') != ticket['dato_id']):
+        return None, {}
+    return dato, metadata
 
 
 def _aplicar_overrides_qa_pesajes_prosesa(pesajes):
+    habilitado = _pesos_qa_prosesa_habilitados(pesajes['retiro'])
     for clave, configuracion in CONFIGURACION_PESAJES_PROSESA.items():
         ticket = pesajes[clave]
         ticket['peso_original'] = ticket['peso_bruto']
@@ -34982,13 +35347,13 @@ def _aplicar_overrides_qa_pesajes_prosesa(pesajes):
         ticket['origen_peso'] = 'TICKET'
         ticket['override_dato_id'] = None
         ticket['override_metadata'] = {}
-        citacion = pesajes['origen'] if clave.startswith('p1_') else pesajes['retiro']
-        override = _override_qa_pesaje_prosesa(citacion, configuracion, ticket)
-        if override:
-            ticket['peso_efectivo'] = override['peso']
-            ticket['origen_peso'] = 'QA_OVERRIDE'
-            ticket['override_dato_id'] = override['dato_id']
-            ticket['override_metadata'] = override['metadata']
+        if habilitado:
+            dato, metadata = _ultimo_override_qa_prosesa(pesajes['relacion'], configuracion, ticket)
+            if dato and metadata.get('activo', True) and dato.DO_NPESO and dato.DO_NPESO > 0:
+                ticket['peso_efectivo'] = dato.DO_NPESO
+                ticket['origen_peso'] = 'QA_OVERRIDE'
+                ticket['override_dato_id'] = dato.id
+                ticket['override_metadata'] = metadata
     return pesajes
 
 
@@ -35046,7 +35411,7 @@ def _firma_fuentes_peso_real_prosesa(pesajes):
     return firma
 
 
-def _calcular_peso_real_desde_pesajes_prosesa(pesajes):
+def _calcular_peso_real_desde_pesajes_prosesa(pesajes, *, validar=True):
     valores = {
         clave: int(pesajes[clave]['peso_efectivo'])
         for clave in CONFIGURACION_PESAJES_PROSESA
@@ -35059,11 +35424,11 @@ def _calcular_peso_real_desde_pesajes_prosesa(pesajes):
     peso_contenedor_cargado = valores['p1_ent'] - valores['p1_sal']
     peso_contenedor_vacio = valores['p2_sal'] - valores['p2_ent']
     peso_real_insumo = peso_contenedor_cargado - peso_contenedor_vacio
-    if peso_contenedor_cargado <= 0:
+    if validar and peso_contenedor_cargado <= 0:
         raise ValueError('El peso del contenedor cargado debe ser mayor que cero.')
-    if peso_contenedor_vacio <= 0:
+    if validar and peso_contenedor_vacio <= 0:
         raise ValueError('El peso del contenedor vacio debe ser mayor que cero.')
-    if peso_real_insumo <= 0:
+    if validar and peso_real_insumo <= 0:
         raise ValueError('El peso real del insumo debe ser mayor que cero.')
     return {
         **valores,
@@ -35092,74 +35457,66 @@ def _obtener_campo_override_qa_prosesa(relacion, usuario, codigo, etiqueta):
 
 @transaction.atomic
 def guardar_overrides_qa_pesaje_prosesa(relacion, overrides, usuario):
-    if not qa_feature_enabled(2, 'QA_PESAJE'):
-        raise PermissionError('QA_PESAJE esta deshabilitado; no se permiten overrides manuales.')
-    valores_recibidos = {
-        clave: valor for clave, valor in (overrides or {}).items()
-        if clave in CONFIGURACION_PESAJES_PROSESA and valor not in (None, '')
-    }
-    if not valores_recibidos:
-        return []
+    relacion = CITACION_PROSESA_RELACION.objects.select_for_update().select_related(
+        'CI_NID_ORIGEN__SC_NID', 'CI_NID_RETIRO__SC_NID',
+    ).get(pk=relacion.pk)
+    retiro = relacion.CI_NID_RETIRO
+    if not _pesos_qa_prosesa_habilitados(retiro):
+        raise PermissionError('QA_PESAJE esta deshabilitado para SBH o el destino SAP no es QA; no se permiten ajustes manuales.')
+    if estado_local_transferencia_prosesa_piso_2(retiro)['bloqueada']:
+        raise ValueError('Los pesos QA no pueden modificarse despues de iniciar o crear la transferencia SAP.')
     pesajes = resolver_pesajes_prosesa(relacion)
     guardados = []
-    for clave, valor in valores_recibidos.items():
-        try:
-            peso = int(valor)
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"{CONFIGURACION_PESAJES_PROSESA[clave]['etiqueta']} debe ser un numero entero en kg."
-            )
-        if peso <= 0:
-            raise ValueError(
-                f"{CONFIGURACION_PESAJES_PROSESA[clave]['etiqueta']} debe ser mayor que cero."
-            )
-        configuracion = CONFIGURACION_PESAJES_PROSESA[clave]
+    for clave, configuracion in CONFIGURACION_PESAJES_PROSESA.items():
+        if clave not in (overrides or {}):
+            continue
+        valor = overrides[clave]
         ticket = pesajes[clave]
-        citacion = pesajes['origen'] if clave.startswith('p1_') else pesajes['retiro']
+        peso = None
+        if valor not in (None, ''):
+            try:
+                peso = int(valor)
+            except (TypeError, ValueError):
+                raise ValueError(f"{configuracion['etiqueta']} debe ser un numero entero en kg.")
+            if peso <= 0:
+                raise ValueError(f"{configuracion['etiqueta']} debe ser mayor que cero.")
+        activo = peso is not None and peso != ticket['peso_original']
+        existente, metadata_existente = _ultimo_override_qa_prosesa(relacion, configuracion, ticket)
+        activo_existente = bool(existente and metadata_existente.get('activo', True)
+                                and existente.DO_NPESO and existente.DO_NPESO > 0)
+        if activo and activo_existente and existente.DO_NPESO == peso:
+            guardados.append(existente)
+            continue
+        if not activo and not activo_existente:
+            continue
         campo = _obtener_campo_override_qa_prosesa(
             relacion, usuario, configuracion['codigo_qa'], configuracion['etiqueta']
         )
-        existente = DATO_OPERACION.objects.filter(
-            CI_NID=citacion,
-            CAMP_NID=campo,
-        ).order_by('-DO_FFECHAREGISTRO', '-id').first()
-        metadata_existente = _leer_metadata_ticket_dato(existente) or {}
-        if (
-            existente
-            and existente.DO_NPESO == peso
-            and metadata_existente.get('ticket_dato_id') == ticket['dato_id']
-        ):
-            guardados.append(existente)
-            continue
-        if not existente and peso == ticket['peso_original']:
-            continue
         ahora = timezone.now()
         metadata = {
             'tipo': 'QA_OVERRIDE_PESAJE_PROSESA',
+            'accion': 'APLICAR' if activo else 'LIMPIAR', 'activo': activo,
             'clave_pesaje': clave,
             'codigo_qa': configuracion['codigo_qa'],
-            'citacion_id': citacion.id,
+            'citacion_id': retiro.id,
+            'citacion_origen_id': ticket['citacion_id'],
             'relacion_prosesa_id': relacion.id,
             'ticket_dato_id': ticket['dato_id'],
             'ticket_folio': ticket['folio'],
             'ticket_peso_original_kg': ticket['peso_original'],
-            'peso_override_kg': peso,
+            'peso_override_kg': peso if activo else None,
             'usuario': usuario.username,
             'usuario_id': usuario.id,
             'fecha_override': ahora.isoformat(),
         }
         guardados.append(DATO_OPERACION.objects.create(
-            US_NID=usuario,
-            EP_NID=relacion.EP_NID,
-            SC_NID=citacion.SC_NID,
-            ET_NID=citacion.ETAPA_ACTUAL,
-            CAMP_NID=campo,
-            CI_NID=citacion,
+            US_NID=usuario, EP_NID=relacion.EP_NID, SC_NID=retiro.SC_NID,
+            ET_NID=retiro.ETAPA_ACTUAL, CAMP_NID=campo, CI_NID=retiro,
             DO_CVALOR=json.dumps(metadata, ensure_ascii=False),
-            DO_NPESO=peso,
-            DO_FFECHAREGISTRO=ahora,
+            DO_NPESO=peso if activo else None, DO_FFECHAREGISTRO=ahora,
         ))
     return guardados
+
 
 def _obtener_campo_peso_real_prosesa(relacion, usuario):
     campo, _ = CAMPO.objects.get_or_create(
@@ -35322,9 +35679,9 @@ def obtener_peso_real_prosesa_para_sap(citacion_piso_2):
         raise ValueError(
             'Debe calcular y validar el peso real del insumo antes de autorizar la salida.'
         )
-    firma_actual = _firma_fuentes_peso_real_prosesa(
-        resolver_pesajes_prosesa(relacion)
-    )
+    pesajes = resolver_pesajes_prosesa(relacion)
+    _calcular_peso_real_desde_pesajes_prosesa(pesajes)
+    firma_actual = _firma_fuentes_peso_real_prosesa(pesajes)
     if any(metadata.get(clave) != valor for clave, valor in firma_actual.items()):
         raise ValueError(
             'Debe recalcular y validar el peso real con los pesajes vigentes antes de autorizar la salida.'
@@ -35335,7 +35692,7 @@ def obtener_peso_real_prosesa_para_sap(citacion_piso_2):
 def contexto_peso_real_prosesa(citacion_piso_2):
     contexto = {
         'aplicable': es_recepcion_prosesa_piso_2(citacion_piso_2),
-        'qa_habilitado': bool(qa_feature_enabled(2, 'QA_PESAJE')),
+        'qa_habilitado': _pesos_qa_prosesa_habilitados(citacion_piso_2),
         'disponible': False,
         'resultado_valido': False,
         'formula': FORMULA_PESO_REAL_PROSESA,
@@ -35354,7 +35711,7 @@ def contexto_peso_real_prosesa(citacion_piso_2):
             EP_NID_id=citacion_piso_2.EP_NID_id,
         )
         pesajes = resolver_pesajes_prosesa(relacion)
-        calculo = _calcular_peso_real_desde_pesajes_prosesa(pesajes)
+        calculo = _calcular_peso_real_desde_pesajes_prosesa(pesajes, validar=False)
         detalle = getattr(citacion_piso_2, 'detalle_operacional', None)
         contexto.update({
             'disponible': True,
@@ -35383,9 +35740,16 @@ def contexto_peso_real_prosesa(citacion_piso_2):
                 'peso_efectivo': pesaje['peso_efectivo'],
                 'origen': pesaje['origen_peso'],
                 'override_dato_id': pesaje['override_dato_id'],
+                'peso_qa': pesaje['peso_efectivo'] if pesaje['origen_peso'] == 'QA_OVERRIDE' else '',
+                'usuario_qa': pesaje['override_metadata'].get('usuario', ''),
+                'fecha_qa': pesaje['override_metadata'].get('fecha_override', ''),
             }
             contexto['pesajes'].append(pesaje_contexto)
             contexto['pesajes_por_clave'][clave] = pesaje_contexto
+        try:
+            _calcular_peso_real_desde_pesajes_prosesa(pesajes)
+        except ValueError as exc:
+            contexto['error_calculo'] = str(exc)
         try:
             contexto['peso_real_persistido'] = obtener_peso_real_prosesa_para_sap(
                 citacion_piso_2
@@ -35684,9 +36048,22 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     except CITACION.DoesNotExist:
         return respuesta_error('Citacion no encontrada.', status=404)
 
+    if sap_manual.es_manual(citacion):
+        return respuesta_error('Use la operacion SAP manual.', status=409, citacion_obj=citacion)
     if not citacion_habilitada_operacion(citacion):
         return respuesta_error('La citacion aun no esta habilitada para Operacion Planta.', status=400, citacion_obj=citacion)
     if operacion_planta_esta_terminada(citacion):
+        if (
+            origen_post == 'confirmar_salida'
+            and request.POST.get('paso') == PASO_CONFIRMAR_SALIDA
+            and str(request.POST.get('citacion_id') or '') == str(citacion.pk)
+            and usuario_es_guardia_porteria(request.user)
+            and OPERACION_PLANTA_LOG.objects.filter(
+                CI_NID=citacion, OPL_CPASO=PASO_CONFIRMAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            ).exists()
+        ):
+            return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
         return respuesta_error('Operacion terminada: el historial esta disponible en modo solo lectura.', status=409, citacion_obj=citacion)
     if es_recepcion_new_jersey_p2(citacion):
         try:
@@ -36102,6 +36479,8 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
     ).order_by('-OPL_FFECHAREGISTRO').first()
     if log_existente:
+        if paso == PASO_CONFIRMAR_SALIDA and origen_post == 'confirmar_salida' and usuario_es_guardia_porteria(request.user):
+            return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
         if es_citacion_recepcion_terramar(citacion):
             return respuesta_error('El paso operacional ya estaba registrado.', status=409, citacion_obj=citacion)
         if paso == 'Pesaje Salida':
@@ -36160,6 +36539,13 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 f'responsable: {ruta_patio["responsable"]}; fecha de aprobación: {ruta_patio["fecha"].isoformat()}.')
         if paso == PASO_CONFIRMAR_SALIDA:
             citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
+            if OPERACION_PLANTA_LOG.objects.filter(
+                CI_NID=citacion, OPL_CPASO=PASO_CONFIRMAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            ).exists():
+                if origen_post == 'confirmar_salida' and usuario_es_guardia_porteria(request.user):
+                    return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
+                return respuesta_error('La salida ya fue confirmada.', status=409, citacion_obj=citacion)
             try:
                 exigir_citacion_camiones_validos(citacion, bloquear=True)
             except ModalidadTransporteInvalida as exc:
@@ -36940,6 +37326,8 @@ def _obtener_citacion_operacion_planta_ajax(request, pk):
         )
     except CITACION.DoesNotExist:
         return None, JsonResponse({'success': False, 'message': 'Citacion no encontrada.'}, status=404)
+    if sap_manual.es_manual(citacion):
+        return None, JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
     if citacion.CI_BARCHIVADO:
         return None, JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
     if not citacion_habilitada_operacion(citacion):
@@ -37736,10 +38124,13 @@ def ajax_operacion_planta_validar_salida_temporal_prosesa_piso_2(request, pk):
     citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
     if error_response:
         return error_response
-    if not es_recepcion_prosesa_piso_2(citacion):
-        return JsonResponse({'success': False, 'message': 'Esta accion solo aplica a PROSESA Piso 2.'}, status=400)
+    if not es_recepcion_prosesa_piso_2(citacion) and not _salida_temporal_sbh_aplica(citacion):
+        return JsonResponse({'success': False, 'message': 'Esta acción solo aplica a la salida temporal de Recepción SBH.'}, status=400)
     try:
-        payload, creado = _validar_salida_temporal_prosesa_piso_2(citacion, request.user)
+        if es_recepcion_prosesa_piso_2(citacion):
+            payload, creado = _validar_salida_temporal_prosesa_piso_2(citacion, request.user)
+        else:
+            payload, creado = _confirmar_salida_temporal_sbh(citacion, request.user)
     except ValueError as exc:
         return JsonResponse({'success': False, 'message': str(exc)}, status=409)
     return JsonResponse({
@@ -37758,7 +38149,7 @@ def ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa(request, pk):
     citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
     if error_response:
         return error_response
-    if (not usuario_es_guardia_porteria(request.user) if es_recepcion_prosesa_piso_2(citacion) else not usuario_puede_paso_operacion(request.user, ['GUARDIA PORTERIA'])):
+    if (not usuario_es_guardia_porteria(request.user) if es_recepcion_prosesa_piso_2(citacion) or _salida_temporal_sbh_aplica(citacion) else not usuario_puede_paso_operacion(request.user, ['GUARDIA PORTERIA'])):
         return JsonResponse({'success': False, 'message': 'Solo Guardia Porteria puede registrar el regreso a planta.'}, status=403)
 
     es_prosesa_piso_1 = es_recepcion_prosesa_contenedor_piso_1(citacion)
@@ -38115,10 +38506,10 @@ def ajax_operacion_planta_calcular_peso_real_prosesa(request, pk):
         for clave in claves_override
         if clave in request.POST
     }
-    if overrides_enviados and not qa_feature_enabled(2, 'QA_PESAJE'):
+    if overrides_enviados and not _pesos_qa_prosesa_habilitados(citacion):
         return JsonResponse({
             'success': False,
-            'message': 'QA_PESAJE esta deshabilitado; no se permiten overrides manuales.',
+            'message': 'QA_PESAJE esta deshabilitado para SBH o el destino SAP no es QA; no se permiten ajustes manuales.',
         }, status=403)
     try:
         with transaction.atomic():
@@ -38138,6 +38529,16 @@ def ajax_operacion_planta_calcular_peso_real_prosesa(request, pk):
                     overrides_enviados,
                     request.user,
                 )
+            # Un ajuste con pesos brutos positivos se guarda aunque su diferencia
+            # sea inconsistente. No se persiste ni se valida un peso real invalido.
+            try:
+                _calcular_peso_real_desde_pesajes_prosesa(resolver_pesajes_prosesa(relacion))
+            except ValueError as exc:
+                return JsonResponse({
+                    'success': False, 'message': str(exc),
+                    'ajustes_guardados': bool(overrides_enviados),
+                    'resultado_valido': False,
+                }, status=409)
             dato, actualizado = calcular_y_persistir_peso_real_prosesa(
                 relacion,
                 request.user,
@@ -38196,10 +38597,8 @@ def ajax_operacion_planta_crear_transferencia_sap_prosesa(request, pk):
         return JsonResponse({'success': False, 'message': 'Solo aplica a PROSESA Piso 2.'}, status=404)
     if not (request.user.is_superuser or usuario_es_asistente_recepcion(request.user)):
         return JsonResponse({'success': False, 'message': 'Solo Asistente Recepcion puede crear la transferencia.'}, status=403)
-    if obtener_paso_activo_operacion(citacion)[0] != PASO_AUTORIZAR_SALIDA:
-        return JsonResponse({'success': False, 'message': 'Autorizar Salida no es la etapa activa.'}, status=409)
-    result = send_stock_transfer_prosesa_piso_2_to_sap(citacion, request.user)
-    return JsonResponse(result, status=200 if result.get('success') else 409)
+    return JsonResponse({'success': False,
+        'message': 'La transferencia PROSESA se crea o concilia unicamente al confirmar Autorizar salida.'}, status=409)
 
 @require_POST
 def ajax_operacion_planta_aplicar_pesos_qa_new_jersey_p3(request, pk):
@@ -38454,6 +38853,94 @@ def _autorizar_salida_new_jersey_p3(request, citacion):
             'message': 'No fue posible guardar la autorizacion local. Reintente Autorizar salida; se conciliara SAP sin duplicar la transferencia.'}, status=500)
 
 
+def _validar_cierre_prosesa_piso_2(request, citacion):
+    if (not es_recepcion_prosesa_piso_2(citacion) or not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO
+            or not request.user.is_active or not usuario_es_asistente_recepcion(request.user)
+            or not _usuario_tiene_acceso_empresa(request.user, citacion.EP_NID_id)):
+        raise PermissionError('Solo Asistente Recepcion con acceso a Empresa 2 puede autorizar la salida Piso 2.')
+    if OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists():
+        return
+    if not citacion_habilitada_operacion(citacion) or obtener_paso_activo_operacion(citacion)[0] != PASO_AUTORIZAR_SALIDA:
+        raise ValueError('Autorizar Salida no es la etapa activa.')
+    if not _payload_salida_temporal_prosesa_piso_2(citacion)['finalizada']:
+        raise ValueError('Debe registrar el retorno del contenedor antes de autorizar la salida.')
+    for paso_previo in ('Pesaje Entrada', PASO_PROSESA_INICIO_RETIRO, 'Pesaje Salida'):
+        if not OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=paso_previo,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists():
+            raise ValueError(f'Debe completar {paso_previo} antes de autorizar la salida.')
+    obtener_peso_real_prosesa_para_sap(citacion)
+    if not _ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida', validar_en_cierre=True):
+        raise ValueError('Debe existir un Ticket de Pesaje de Salida valido antes de autorizar.')
+    if aplica_timbraje_recepcion(citacion):
+        timbrado = _estado_timbrado_documentos_terramar(citacion)
+        if not timbrado['completo']:
+            pendientes = ', '.join(item.get('nombre') or 'Documento' for item in timbrado['obligatorios_pendientes'])
+            raise ValueError(f'Debe timbrar todos los documentos obligatorios antes de autorizar la salida. Pendientes: {pendientes or "sin documentos timbrados"}.')
+
+
+def _autorizar_salida_prosesa_piso_2(request, citacion):
+    envio = {}
+    try:
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            _validar_cierre_prosesa_piso_2(request, citacion)
+            if request.POST.get('accion') or any(k in request.POST for k in ('tk_destino', 'destino', 'warehouse', 'cantidad', 'lotes')):
+                raise ValueError('El cierre usa el peso validado, el estanque seleccionado y el lote del ingreso Piso 1.')
+            log = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).first()
+            if log:
+                transferencia = estado_local_transferencia_prosesa_piso_2(citacion)
+                if not transferencia.get('verificada') or not transferencia.get('docentry'):
+                    raise ValueError('La autorizacion anterior no tiene una transferencia SAP verificada; solicite conciliacion.')
+                return JsonResponse({'success': True, 'creado': False, 'sap_confirmado': True,
+                    'docentry': transferencia['docentry'], 'paso': PASO_AUTORIZAR_SALIDA,
+                    'usuario': log.US_NID.username if log.US_NID_id else '',
+                    'fecha': timezone.localtime(log.OPL_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M'),
+                    'message': 'Salida ya autorizada. Guardia Porteria puede confirmar la salida fisica.'})
+        envio = send_stock_transfer_prosesa_piso_2_to_sap(citacion, request.user,
+            validar_cierre=lambda actual: _validar_cierre_prosesa_piso_2(request, actual))
+        if not envio.get('success'):
+            return JsonResponse(envio, status=409)
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            _validar_cierre_prosesa_piso_2(request, citacion)
+            transferencia = estado_local_transferencia_prosesa_piso_2(citacion)
+            if (not transferencia.get('creada') or not transferencia.get('verificada')
+                    or not transferencia.get('docentry') or str(transferencia['docentry']) != str(envio.get('docentry'))):
+                raise ValueError('Falta el DocEntry SAP verificado y guardado; no se autorizara la salida.')
+            log = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).first()
+            creado = not log
+            if creado:
+                observacion = str(request.POST.get('observacion') or '').strip()
+                metadata = _registrar_autorizar_salida(citacion, request.user, 'SI', observacion)
+                metadata['transferencia_sap'] = {'docentry': envio['docentry'], 'verificada': True}
+                DATO_OPERACION.objects.filter(pk=metadata['dato_id'], CI_NID=citacion).update(
+                    DO_CVALOR=json.dumps(metadata, ensure_ascii=False))
+                log = OPERACION_PLANTA_LOG.objects.create(
+                    US_NID=request.user, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
+                    CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                    OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
+                    OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+                    OPL_COBSERVACION=f"Transferencia SAP verificada DocEntry {envio['docentry']}. {observacion}".strip(),
+                )
+                _registrar_syslog_operacion_planta(citacion, request.user, 'PROSESA_P2_AUT_SAL',
+                    f'Asistente Recepcion autoriza salida final de citacion #{citacion.id}.', 'PROSESA_PISO_2')
+        return JsonResponse({**envio, 'success': True, 'creado': creado, 'sap_confirmado': True,
+            'message': 'Transferencia SAP verificada y salida autorizada. Guardia Porteria puede confirmar la salida fisica.',
+            'paso': PASO_AUTORIZAR_SALIDA, 'usuario': log.US_NID.username if log.US_NID_id else '',
+            'fecha': timezone.localtime(log.OPL_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M')})
+    except PermissionError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=403)
+    except ValueError as exc:
+        return JsonResponse({'success': False, 'message': str(exc), 'docentry': envio.get('docentry')}, status=409)
+    except Exception:
+        logger.exception('Error autorizando salida Prosesa Piso 2 #%s', citacion.pk)
+        return JsonResponse({'success': False, 'docentry': envio.get('docentry'),
+            'message': 'No fue posible completar la autorizacion. Revise el estado SAP antes de continuar; no se duplicara la transferencia.'}, status=500)
+
+
 @transaction.non_atomic_requests(using='default')
 def ajax_operacion_planta_autorizar_salida(request, pk):
     if request.method != 'POST':
@@ -38513,6 +39000,8 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
                     observacion = str(revision.get('observacion') or '').strip()
                     if revision['recepcion_conforme'] == 'NO' and not observacion:
                         raise ValueError('Debe ingresar una observacion cuando la recepcion no es conforme.')
+                    if aplica_timbraje_recepcion(citacion) and not _estado_timbrado_documentos_terramar(citacion)['completo']:
+                        raise ValueError('Debe timbrar todos los documentos obligatorios antes de autorizar la salida.')
                     dato_ticket = _dato_ticket_pesaje(citacion, 'Pesaje Salida')
                     ticket = _leer_metadata_ticket_dato(dato_ticket)
                     ahora = timezone.now()
@@ -38549,51 +39038,7 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
             'fecha': timezone.localtime(log.OPL_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M'),
         })
     if es_recepcion_prosesa_piso_2(citacion):
-        if not usuario_es_asistente_recepcion(request.user):
-            return JsonResponse({'success': False, 'message': 'Solo Asistente Recepcion autoriza la salida Piso 2.'}, status=403)
-        try:
-            with transaction.atomic():
-                citacion = _recargar_citacion_bloqueada_operacion(citacion)
-                log = OPERACION_PLANTA_LOG.objects.filter(
-                    CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
-                    OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
-                ).order_by('-OPL_FFECHAREGISTRO').first()
-                if log:
-                    creado = False
-                else:
-                    if obtener_paso_activo_operacion(citacion)[0] != PASO_AUTORIZAR_SALIDA:
-                        raise ValueError('Autorizar Salida no es la etapa activa.')
-                    if not _payload_salida_temporal_prosesa_piso_2(citacion)['finalizada']:
-                        raise ValueError('Debe registrar el retorno del contenedor antes de autorizar la salida.')
-                    for paso_previo in ('Pesaje Entrada', PASO_PROSESA_INICIO_RETIRO, 'Pesaje Salida'):
-                        if not OPERACION_PLANTA_LOG.objects.filter(
-                            CI_NID=citacion, OPL_CPASO=paso_previo,
-                            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
-                        ).exists():
-                            raise ValueError(f'Debe completar {paso_previo} antes de autorizar la salida.')
-                    obtener_peso_real_prosesa_para_sap(citacion)
-                    log = OPERACION_PLANTA_LOG.objects.create(
-                        US_NID=request.user, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
-                        CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
-                        OPL_CPERFIL_RESPONSABLE='ASISTENTE RECEPCION',
-                        OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
-                        OPL_COBSERVACION='Salida final autorizada tras retorno y Pesaje Salida.',
-                    )
-                    _registrar_syslog_operacion_planta(
-                        citacion, request.user, 'PROSESA_P2_AUT_SAL',
-                        f'Asistente Recepcion autoriza salida final de citacion #{citacion.id}.',
-                        'PROSESA_PISO_2',
-                    )
-                    creado = True
-        except ValueError as exc:
-            return JsonResponse({'success': False, 'message': str(exc)}, status=409)
-        return JsonResponse({
-            'success': True,
-            'message': 'Salida autorizada. Guardia Porteria puede confirmar la salida final.',
-            'paso': PASO_AUTORIZAR_SALIDA, 'creado': creado,
-            'usuario': log.US_NID.username if log.US_NID_id else '',
-            'fecha': timezone.localtime(log.OPL_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M'),
-        })
+        return _autorizar_salida_prosesa_piso_2(request, citacion)
     if es_citacion_recepcion_terramar(citacion):
         return _autorizar_salida_terramar(request, citacion)
     if (_empresa_timbre_recepcion(citacion) == 'SBH' and str(citacion.CI_CTIPO or '').upper() == CIT_RECEPCION
@@ -39611,6 +40056,9 @@ def _validar_operacion_planta_ticket_request(request, citacion_id, paso_nombre):
     except CITACION.DoesNotExist:
         return None, None, JsonResponse({'valid': False, 'msg': 'Citacion no encontrada.'}, status=404)
 
+    if sap_manual.es_manual(citacion):
+        return None, None, JsonResponse({'valid': False, 'msg': 'Use el pesaje SAP manual.'}, status=409)
+
     tipo_ticket = _tipo_ticket_pesaje(paso_nombre)
     if not tipo_ticket:
         return None, None, JsonResponse({'valid': False, 'msg': 'El paso indicado no requiere ticket de pesaje.'}, status=400)
@@ -39774,6 +40222,7 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
         tipo_ticket,
         excluir_nombres=excluir_nombres,
         diagnostico=diagnostico,
+        **({'nombres_incluidos': [nombre_seleccionado]} if qa_sbh and nombre_seleccionado else {}),
     )
     logger.info(
         'TICKET_BUSQUEDA citacion=%s patente=%s tipo=%s candidatos=%s',
@@ -39807,7 +40256,7 @@ def _seleccionar_ticket_operacional(citacion, tipo_ticket, patente, excluir_nomb
         timestamp_entrada=(
             _timestamp_metadata_ticket(entrada) if tipo_ticket == 'SAL' else None
         ),
-        buscar_uso=lambda candidato: _citacion_que_ya_usa_ticket(citacion, candidato),
+        buscar_uso=None if qa_sbh else lambda candidato: _citacion_que_ya_usa_ticket(citacion, candidato),
         permitir_historicos=permitir_historicos,
         validar_pdf=validar_pdf if permitir_historicos else None,
         ahora=ahora, patente=patente,
@@ -40799,7 +41248,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
             to_attr='camiones_guia_seguimiento',
         ),
     ).filter(
-        id__in=citacion_ids,
+        Q(id__in=citacion_ids) | Q(SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES, EP_NID_id=2),
         EP_NID_id=Empresa,
         CI_BHABILITADO=True,
         CI_BARCHIVADO=False,
@@ -40820,7 +41269,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
         ).order_by('OPL_FFECHAREGISTRO'))
         completados = {log.OPL_CPASO for log in logs_pasos if log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO}
 
-        if 'Confirmar Salida' in completados:
+        if 'Confirmar Salida' in completados or (sap_manual.es_manual(citacion) and not sap_manual.puede_ver(request.user, citacion)):
             continue
 
         nombre_flujo, pasos_config = obtener_pasos_operacion_citacion(citacion)
@@ -40831,8 +41280,9 @@ def SEGUIMIENTO_OPERACIONAL(request):
             for nombre_paso, responsables in pasos_config
             if nombre_paso == etapa_actual
         ), '')
-        accion_toma_muestra = _payload_toma_muestra_accion(citacion, nombre_flujo) if etapa_actual == PASO_TOMA_MUESTRA else None
-        ciclo_descarga_actual = _payload_ciclo_descarga(citacion) if etapa_actual == PASO_CICLO_DESCARGA else None
+        accion_toma_muestra = _payload_toma_muestra_accion(citacion, nombre_flujo) if etapa_actual == PASO_TOMA_MUESTRA and not sap_manual.es_manual(citacion) else None
+        ciclo_descarga_actual = _payload_ciclo_descarga(citacion) if etapa_actual == PASO_CICLO_DESCARGA and not sap_manual.es_manual(citacion) else None
+        salida_temporal = _estado_salida_temporal_sbh(citacion, request.user, paso_actual=etapa_actual)
         ultimo_log = logs_pasos[-1] if logs_pasos else None
         log_autorizacion = autorizacion_por_citacion.get(str(citacion.id))
         logs_operacionales_completados = [
@@ -40844,7 +41294,14 @@ def SEGUIMIENTO_OPERACIONAL(request):
             if logs_operacionales_completados
             else (log_autorizacion.LOG_FFECHAREGISTRO if log_autorizacion else None)
         )
-        valores_ingreso = obtener_valores_ingreso_camion(citacion)
+        if sap_manual.es_manual(citacion):
+            if inicio_etapa_actual is None:
+                inicio_etapa_actual = citacion.CI_FFECHAREGISTRO
+            camion = citacion.camiones_patio.order_by('-pk').first()
+            valores_ingreso = {'patente': camion.CPA_CPATENTE if camion else '',
+                               'conductor': camion.CPA_CNOMBRE_CONDUCTOR if camion else ''}
+        else:
+            valores_ingreso = obtener_valores_ingreso_camion(citacion)
         if detalle_traslado:
             valores_ingreso.update({
                 'patente': detalle_traslado.TBD_CPATENTE,
@@ -40858,6 +41315,8 @@ def SEGUIMIENTO_OPERACIONAL(request):
         item = citacion_items.get(citacion.id)
         tipo_citacion = str(citacion.CI_CTIPO or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '') or '').upper()
         tipo_citacion_label = 'DESPACHO' if tipo_citacion == CIT_DESPACHO else 'RECEPCION'
+        if sap_manual.es_manual(citacion):
+            tipo_citacion_label = citacion.SC_NID.SE_CNOMBRE
         producto_generico = item.IT_NID.IT_CNOMBRE if item and item.IT_NID else 'Sin producto'
         detalle_operacional = detalle_operacional_dict(citacion)
         insumo_sap_planificado = obtener_insumo_sap_planificado(citacion, detalle_operacional).get('insumo')
@@ -40911,6 +41370,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
         rows.append({
             'citacion': citacion,
             'citacion_id': citacion.id,
+            'es_sap_manual': sap_manual.es_manual(citacion),
             'patente': texto_sin_informacion(valores_ingreso.get('patente')),
             'conductor': conductor_seguimiento,
             'producto': nombre_producto_sap,
@@ -40919,10 +41379,11 @@ def SEGUIMIENTO_OPERACIONAL(request):
             'numero_guia': numero_guia,
             'tipo_citacion': tipo_citacion or 'RECEPCION',
             'tipo_citacion_label': tipo_citacion_label,
-            'estado_actual': etapa_actual,
-            'responsable_actual': responsable_actual,
+            'estado_actual': salida_temporal.get('estado_actual', etapa_actual),
+            'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
+            'salida_temporal': salida_temporal,
             'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,
-            'estado_ciclo_descarga': ciclo_descarga_actual if ciclo_descarga_actual and ciclo_descarga_actual.get('en_proceso') else None,
+            'estado_ciclo_descarga': ciclo_descarga_actual if not salida_temporal and ciclo_descarga_actual and ciclo_descarga_actual.get('en_proceso') else None,
             'pasos': pasos,
             'tiempo_planta': formatear_duracion_planta(log_autorizacion.LOG_FFECHAREGISTRO if log_autorizacion else None),
             'ingreso_autorizado_iso': log_autorizacion.LOG_FFECHAREGISTRO.isoformat() if log_autorizacion and log_autorizacion.LOG_FFECHAREGISTRO else '',
@@ -40945,10 +41406,11 @@ def SEGUIMIENTO_OPERACIONAL(request):
                 'hora_llegada_destino': detalle_despacho.get('hora_llegada_destino', ''),
                 'ingreso_autorizado': timezone.localtime(log_autorizacion.LOG_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M') if log_autorizacion and log_autorizacion.LOG_FFECHAREGISTRO else '',
                 'tiempo_planta': formatear_duracion_planta(log_autorizacion.LOG_FFECHAREGISTRO if log_autorizacion else None),
-                'etapa_actual': etapa_actual,
-                'responsable_actual': responsable_actual,
+                'etapa_actual': salida_temporal.get('estado_actual', etapa_actual),
+                'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
+                'salida_temporal': salida_temporal,
                 'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,
-                'estado_ciclo_descarga': ciclo_descarga_actual if ciclo_descarga_actual and ciclo_descarga_actual.get('en_proceso') else None,
+                'estado_ciclo_descarga': ciclo_descarga_actual if not salida_temporal and ciclo_descarga_actual and ciclo_descarga_actual.get('en_proceso') else None,
                 'historial': historial,
             })
         })
@@ -41253,6 +41715,10 @@ def export_citaciones_recepciones_excel(request):
 def CITACION_LISTONE(request, pk):
     try:
         citacion = CITACION.objects.get(id=pk)
+        if sap_manual.es_manual(citacion):
+            if Verificar_empresa(request) != ID_ACEITES_SBH or not sap_manual.puede_ver(request.user, citacion):
+                return JsonResponse({'success': False, 'message': 'Sin acceso a SAP manual.'}, status=403)
+            return redirect('sap_manual_citacion', pk=pk)
         if request.user.is_superuser == False:
             usuario = request.user.id
             acceso_pro_cit = (
@@ -41650,7 +42116,7 @@ def CITACION_ADDVARIOSPRE(request):
             ltsTarifas = []
 
 
-        ltsSecuencias = SECUENCIA.objects.filter(SE_BHABILITADO = True, SE_CTIPO = tipo_secuencia)
+        ltsSecuencias = SECUENCIA.objects.filter(SE_BHABILITADO = True, SE_CTIPO = tipo_secuencia).exclude(SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES)
         ltsItems = ITEM.objects.filter()
 
         row_citaciones = [i for i in range(1, int(num_citaciones)+1)]
@@ -41695,6 +42161,10 @@ def CITACION_ADDVARIOS(request):
             id_planificacion = request.POST.get('id_planificacion')
 
             planificacion = PLANIFICACION.objects.get(id = id_planificacion)
+            if CITACION.objects.filter(PL_NID=planificacion, SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES).exists() or SECUENCIA.objects.filter(
+                pk__in=[row.get('id_secuencia') for row in tableData], SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES
+            ).exists():
+                return JsonResponse({'success': False, 'message': 'Use la planificacion SAP manual.'}, status=403)
             empresa = planificacion.EP_NID
 
             num_citaciones_planificacion = CITACION.objects.filter(PL_NID = planificacion).count()
@@ -42827,6 +43297,8 @@ def CITACION_DELETE(request, pk):
 def CITACION_INICIAR_SECUENCIA(request, pk):
     try:
         citacion = CITACION.objects.get(id = pk)
+        if sap_manual.es_manual(citacion):
+            return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
         citacion.CI_CESTADO = CIT_EN_PROCESO
         citacion.CI_FFECHAINICIO = datetime.now()
         citacion.save()
@@ -42847,6 +43319,8 @@ def CITACION_INICIAR_SECUENCIA(request, pk):
 def CITACION_ADDSTEP(request, pk):
     try:
         citacion = CITACION.objects.get(id = pk)
+        if sap_manual.es_manual(citacion):
+            return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
         empresa = citacion.EP_NID
         secuencia = citacion.SC_NID
         etapa_actual = citacion.ETAPA_ACTUAL
@@ -44732,6 +45206,8 @@ def ajax_edit_secuencia(request, pk):
 
         id_secuencia = request.POST.get('new_secuencia')
         secuencia = SECUENCIA.objects.get(id = id_secuencia)
+        if sap_manual.es_manual(citacion) or secuencia.SE_CCODIGO in sap_manual.CODIGOS_MANUALES:
+            return JsonResponse({'valid': False, 'msg': 'La modalidad SAP manual se elige al planificar.'}, status=403)
         if secuencia.SE_BHABILITADO == False:
             return JsonResponse({'valid': False, 'msg': 'La secuencia no está habilitada'})
 
@@ -44755,6 +45231,8 @@ def CITACION_CAMPO_VALIDAR_SAP(request):
         campos = json.loads(request.POST.get('campos'))
 
         citacion = CITACION.objects.get(id = id_citacion)
+        if sap_manual.es_manual(citacion):
+            return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
         empresa = citacion.EP_NID
         credenciales = {
             "usuario": empresa.EP_CUSUARIOSBD,
@@ -44797,6 +45275,8 @@ def CITACION_ENVIAR_SAP(request):
         lineas_sap = json.loads(request.POST.get("lineas"))
 
         citacion = CITACION.objects.get(id = id_citacion)
+        if sap_manual.es_manual(citacion):
+            return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
         empresa = citacion.EP_NID
         etapa_actual = citacion.ETAPA_ACTUAL
         detalle_secuencia = DETALLE_SECUENCIA.objects.get(SC_NID = citacion.SC_NID, ET_NID = etapa_actual)
@@ -52251,6 +52731,8 @@ def _camion_patio_es_ciclo_activo(camion):
         return bool(_payload_salida_temporal_prosesa_piso_1(camion.CI_NID)['en_proceso'])
     if estado == CAMION_PATIO.ESTADO_FUERA_TEMPORAL and camion.CI_NID_id and es_recepcion_prosesa_piso_2(camion.CI_NID):
         return bool(_payload_salida_temporal_prosesa_piso_2(camion.CI_NID)['en_proceso'])
+    if estado == CAMION_PATIO.ESTADO_FUERA_TEMPORAL and camion.CI_NID_id and _salida_temporal_sbh_aplica(camion.CI_NID):
+        return bool(_payload_ciclo_recepcion_bodega_externa(camion.CI_NID)['en_proceso'])
     if estado != CAMION_PATIO.ESTADO_ASOCIADO_CITACION:
         return False
 
@@ -52530,7 +53012,94 @@ def _estado_preoperacional_camion_terramar(citacion):
     }
 
 
-def _estado_camion_payload(citacion):
+def _estado_retiro_prosesa_piso_2(citacion, ciclo, paso_actual):
+    if not ciclo['iniciada']:
+        return {}
+    if ciclo['finalizada'] and paso_actual != 'Pesaje Salida':
+        return {}
+
+    retorno = ciclo['finalizada']
+    fuera = ciclo['salida_validada'] and not retorno
+    if retorno:
+        estado = 'Retorno registrado'
+        estado_camion = estado
+        pendiente = 'Siguiente etapa: Pesaje Salida'
+        accion = 'Registrar Pesaje Salida'
+        responsable = 'OPERADOR ROMANA'
+    elif fuera:
+        estado = 'Fuera de planta · Retirando contenedor vacío'
+        estado_camion = estado
+        pendiente = 'Pendiente de retorno'
+        accion = 'Registrar retorno a planta'
+        responsable = 'GUARDIA PORTERIA'
+    else:
+        estado = 'Retiro de contenedor vacío autorizado'
+        estado_camion = 'Camión autorizado para salir de planta a retirar el contenedor vacío'
+        pendiente = 'Pendiente de confirmar salida por Guardia Portería'
+        accion = 'Confirmar salida temporal'
+        responsable = 'GUARDIA PORTERIA'
+
+    url = _url_accion_estado_camion(citacion, 'Pesaje Salida' if retorno else PASO_PROSESA_INICIO_RETIRO)
+    return {
+        'estado_actual': estado, 'estado_camion': estado_camion,
+        'estado_ciclo_externo': pendiente, 'responsable_actual': responsable,
+        'destino': 'PROSESA', 'motivo': 'Retiro de contenedor vacío',
+        'ubicacion_camion': 'Fuera de planta' if fuera else 'En planta',
+        'mensaje': f'{estado_camion}. {pendiente}.',
+        'proxima_accion': accion, 'accion_url': url, 'url_operacion': url,
+        'accion_etapa_nombre': accion, 'accion_label': accion,
+        'fuera_planta': fuera, 'pendiente_confirmar_salida': not fuera and not retorno,
+        'retorno_registrado': retorno, 'paso_progreso': PASO_PROSESA_INICIO_RETIRO,
+        'progreso_label': estado if retorno else pendiente,
+        'salida_vigente': fuera, 'salida_vigente_texto': 'Si' if fuera else 'No',
+        'ingreso_reingreso_texto': 'Si' if retorno else 'No',
+        'fecha_salida_bodega_externa': _fecha_operacion_legible(
+            _parse_iso_operacion(ciclo['salida_validada_iso'])
+        ),
+    }
+
+
+def _estado_salida_temporal_sbh(citacion, usuario=None, ciclo=None, paso_actual=None):
+    if es_recepcion_prosesa_piso_2(citacion):
+        if ciclo is None:
+            ciclo = _payload_salida_temporal_prosesa_piso_2(citacion)
+        if paso_actual is None:
+            paso_actual = obtener_paso_activo_operacion(citacion)[0]
+        return _estado_retiro_prosesa_piso_2(citacion, ciclo, paso_actual)
+    if not _salida_temporal_sbh_aplica(citacion):
+        return {}
+    prosesa = es_recepcion_prosesa_contenedor_piso_1(citacion)
+    if ciclo is None:
+        ciclo = _payload_salida_temporal_prosesa_piso_1(citacion) if prosesa else _payload_ciclo_recepcion_bodega_externa(citacion)
+    if not ciclo['en_proceso']:
+        return {}
+    fuera = ciclo['fuera_planta']
+    destino = ciclo['destino']
+    estado = 'Fuera de planta' if fuera else 'Camión autorizado para descargar en bodega externa'
+    motivo = 'Depositar el contenedor en PROSESA Piso 1' if prosesa else 'Descarga en bodega externa'
+    pendiente = 'Pendiente de retorno' if fuera else 'Pendiente de confirmar salida por Guardia Portería'
+    accion = 'Registrar retorno a planta' if fuera else 'Confirmar salida física'
+    puede_operar = bool(usuario and usuario_es_guardia_porteria(usuario)
+                        and _usuario_tiene_acceso_empresa(usuario, citacion.EP_NID_id))
+    url = _url_salida_temporal_sbh(citacion, 'retorno' if fuera else 'salida')
+    return {
+        'estado_actual': estado, 'estado_ciclo_externo': pendiente, 'responsable_actual': 'GUARDIA PORTERIA',
+        'destino': destino, 'motivo': motivo, 'ubicacion_camion': 'Fuera de planta' if fuera else 'En planta',
+        'proceso_activo_planta': True,
+        'mensaje': f'{estado}. {motivo}. Destino: {destino}. {pendiente}.',
+        'proxima_accion': accion, 'accion_url': url, 'url_operacion': url, 'accion_etapa_nombre': accion,
+        'salida_vigente': fuera, 'salida_vigente_texto': 'Si' if fuera else 'No',
+        'fuera_planta': fuera, 'pendiente_confirmar_salida': not fuera,
+        'timer_activo': fuera, 'timer_inicio_iso': ciclo['fecha_salida_fisica_iso'],
+        'fecha_salida_bodega_externa': ciclo['inicio_legible'] if fuera else '',
+        'puede_validar_salida_temporal': puede_operar and not fuera,
+        'validar_salida_temporal_url': reverse('ajax_operacion_planta_confirmar_salida_temporal_sbh', args=[citacion.pk]),
+        'puede_registrar_retorno': puede_operar and fuera,
+        'registrar_retorno_url': reverse('ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa', args=[citacion.pk]),
+    }
+
+
+def _estado_camion_payload(citacion, usuario=None):
     if es_recepcion_new_jersey_p3(citacion) and not citacion_habilitada_operacion(citacion):
         porteria = SYSLOGGER.objects.filter(
             EP_NID_id=2, LOG_CADD1=str(citacion.pk), LOG_COPERACION='ENVIA_GUARDIA_PORTERIA',
@@ -52677,6 +53246,7 @@ def _estado_camion_payload(citacion):
     preoperacional = _estado_preoperacional_camion_terramar(citacion) if citacion_activa else None
     if preoperacional:
         payload.update(preoperacional)
+    payload.update(_estado_salida_temporal_sbh(citacion, usuario))
     return payload
 
 
@@ -52684,7 +53254,7 @@ def _estado_camion_payload_prosesa_piso_1(citacion, camion, usuario):
     """Expone el viaje temporal P1 como parte del mismo proceso operacional."""
     data = _estado_camion_payload(citacion)
     ciclo = _payload_salida_temporal_prosesa_piso_1(citacion)
-    fuera_temporalmente = bool(ciclo['en_proceso'])
+    fuera_temporalmente = bool(ciclo['fuera_planta'])
     data.update({
         'patente': camion.CPA_CPATENTE,
         'proceso_activo_planta': True,
@@ -52714,13 +53284,8 @@ def _estado_camion_payload_prosesa_piso_1(citacion, camion, usuario):
             'ajax_operacion_planta_finalizar_ciclo_recepcion_bodega_externa', args=[citacion.id],
         ),
     })
-    if fuera_temporalmente:
-        data.update({
-            'estado_actual': 'Salida temporal a PROSESA Piso 1',
-            'responsable_actual': 'GUARDIA PORTERIA',
-            'proxima_accion': 'Registrar retorno a planta',
-            'mensaje': 'Camion fuera de planta temporalmente. Pendiente retorno desde PROSESA Piso 1. Responsable: Guardia Porteria.',
-        })
+    if ciclo['en_proceso']:
+        data.update(_estado_salida_temporal_sbh(citacion, usuario, ciclo))
     elif ciclo['finalizada']:
         data['mensaje'] = 'Retorno a planta registrado. Proxima etapa: Pesaje Salida.'
     return data
@@ -52767,25 +53332,27 @@ def _estado_camion_payload_prosesa_piso_2(data, citacion, usuario):
     ingreso_ordenado = SYSLOGGER.objects.filter(
         LOG_COPERACION='ENVIA_GUARDIA_PORTERIA', LOG_CADD1=str(citacion.id),
     ).exists()
+    pendiente_guardia = citacion_fue_enviada_a_guardia(citacion) and not ingreso_ordenado
     ingreso_validado = SYSLOGGER.objects.filter(
         LOG_COPERACION='AUTORIZA_INGRESO_PLANTA', LOG_CADD1=str(citacion.id),
     ).exists()
     paso, _, completados = obtener_paso_activo_operacion(citacion)
     finalizada = str(citacion.CI_CESTADO or '').upper() == CIT_TERMINADO
+    retiro = _estado_salida_temporal_sbh(citacion, usuario, ciclo, paso) if not finalizada and paso != PASO_CONFIRMAR_SALIDA else {}
     if finalizada:
         estado = 'Salida confirmada'
     elif paso == PASO_CONFIRMAR_SALIDA and PASO_AUTORIZAR_SALIDA in completados:
         estado = 'Autorizado salida final'
+    elif retiro:
+        estado = retiro['estado_camion']
     elif ciclo['finalizada']:
-        estado = 'Retornado'
-    elif ciclo['salida_validada']:
-        estado = 'Fuera temporalmente'
-    elif ciclo['iniciada']:
-        estado = 'Autorizado salida temporal por retiro'
+        estado = 'Retorno registrado'
     elif ingreso_validado:
         estado = 'Dentro de planta'
     elif ingreso_ordenado:
-        estado = 'Autorizado ingreso planta'
+        estado = 'Pendiente autorizacion de Guardia Porteria'
+    elif pendiente_guardia:
+        estado = 'Pendiente autorizacion de Guardia'
     else:
         estado = 'Patio de camiones / pendiente Asistente Recepcion'
     if not ingreso_validado and not finalizada and citacion.PL_NID_id:
@@ -52797,7 +53364,8 @@ def _estado_camion_payload_prosesa_piso_2(data, citacion, usuario):
     data['proxima_accion'] = (
         'Registrar Pesaje Salida' if ciclo['finalizada'] and paso == 'Pesaje Salida'
         else 'Guardia Porteria valida ingreso a planta' if ingreso_ordenado and not ingreso_validado
-        else 'Asistente Recepcion genera orden de ingreso' if not ingreso_ordenado and not ingreso_validado
+        else 'Guardia deriva a Guardia Porteria' if pendiente_guardia and not ingreso_validado
+        else 'Asistente Recepcion valida y envia a Guardia' if not ingreso_ordenado and not ingreso_validado
         else data.get('proxima_accion', '')
     )
     data.update({
@@ -52840,6 +53408,9 @@ def _estado_camion_payload_prosesa_piso_2(data, citacion, usuario):
         ),
         'mensaje': estado,
     })
+    if retiro:
+        data.update(retiro)
+        data['estado_actual'] = estado
     return data
 
 
@@ -54068,7 +54639,7 @@ def estado_camion_ajax(request):
                     'accion_url': reverse('traslado_bodegas_operacion', args=[citacion_patio.id]) + '?_empresa_id=1',
                 }
             else:
-                data = _estado_camion_payload(camion_patio.CI_NID)
+                data = _estado_camion_payload(camion_patio.CI_NID, request.user)
             data.update({
                 'camion_patio_id': camion_patio.id,
                 'camion_patio_estado': camion_patio.CPA_CESTADO,
@@ -54681,6 +55252,9 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
         'TK destino': nj_p2.destino_vigente_p2(citacion),
         'TK heredado P1': snapshot.get('tk_destino') or operacion.ONJ_CTK_DESTINO,
     }
+    presentacion = datos_recepcion_sbh_operacion(citacion, detalle_operacional_dict(citacion))
+    datos.update({clave: valor for clave, valor in presentacion.items()
+                  if clave in {'Apertura de lote', 'SUI', 'SUI / reportes por lote'}})
     paso_actual = nj_p2.paso_actual_p2(citacion)
     logs = list(OPERACION_PLANTA_LOG.objects.select_related('US_NID').filter(
         CI_NID=citacion,
@@ -54772,6 +55346,7 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
         'citacion': citacion, 'nombre_flujo': 'New Jersey - Proceso 2',
         'pasos': pasos, 'numero_guia_operacion': guia,
         'snapshot_recepcion_sbh': datos, 'documentos_operacion': documentos_p1,
+        'apertura_lote_operacion': datos.get('Apertura de lote'),
         'datos_para_calidad': datos_para_calidad,
         'patente': texto_sin_informacion(datos_para_calidad['patente']),
         'insumo_operacion': datos['Producto'], 'codigo_sap_operacion': datos['ItemCode'],

@@ -8,12 +8,16 @@ from django.utils import timezone
 
 from apps.home.models import (
     CALENDARIO,
+    CAMION_PATIO,
     CITACION,
     DATO_OPERACION,
     DETALLE_SECUENCIA,
     EMPRESA,
     ETAPA,
     OPERACION_PLANTA_LOG,
+    NOTIFICACION,
+    PERFIL,
+    PERFIL_USUARIO,
     PLANIFICACION,
     RESULTADO_CALIDAD_HISTORIAL,
     RESULTADO_CALIDAD_OPERACION,
@@ -23,6 +27,7 @@ from apps.home.models import (
 )
 from apps.home.services.calidad_service import asegurar_calidad_iniciada, procesar_resultado_calidad
 from apps.home.views import (
+    _confirmar_salida_temporal_sbh,
     EVENTO_RECEPCION_BODEGA_EXTERNA_REGRESO,
     EVENTO_RECEPCION_BODEGA_EXTERNA_SALIDA,
     PASO_CICLO_DESCARGA,
@@ -56,6 +61,9 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
         USERS_EMPRESA.objects.create(US_NID=cls.sala_control, EP_NID=cls.empresa)
         USERS_EMPRESA.objects.create(US_NID=cls.asistente_cd, EP_NID=cls.empresa)
         USERS_EMPRESA.objects.create(US_NID=cls.guardia, EP_NID=cls.empresa)
+        perfil = PERFIL.objects.create(US_NID=cls.guardia, PR_CCODIGO='GUARDIA_PORTERIA',
+                                      PR_CNOMBRE='GUARDIA PORTERIA', PR_BHABILITADO=True)
+        PERFIL_USUARIO.objects.create(US_NID=cls.guardia, PR_NID=perfil, PE_BHABILITADO=True)
         cls.calendario = CALENDARIO.objects.create(
             US_NID=cls.sala_control,
             EP_NID=cls.empresa,
@@ -115,6 +123,9 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
         )
 
     def setUp(self):
+        self.camion = CAMION_PATIO.objects.create(EP_NID=self.empresa, CI_NID=self.citacion,
+            CPA_CPATENTE='QABEX1', CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            US_GUARDIA_ID=self.guardia, US_ASOCIA_ID=self.asistente_cd, CPA_FFECHAASOCIACION=timezone.now())
         for paso in [
             'Habilitar Operacion Planta',
             'Pesaje Entrada',
@@ -189,6 +200,10 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
         self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion, OPL_CPASO=PASO_CICLO_DESCARGA).exists())
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], PASO_CICLO_DESCARGA)
 
+        with self.assertRaisesMessage(ValueError, 'confirmar la salida física'):
+            _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
+        with patch('apps.home.views.timezone.now', return_value=inicio):
+            _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         with patch('apps.home.views.timezone.now', return_value=regreso):
             payload_fin, creado_fin = _finalizar_ciclo_recepcion_bodega_externa(
                 self.citacion,
@@ -279,7 +294,40 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
     def test_guardia_porteria_conserva_cierre_exclusivo(self):
         self.habilitar_operacion_planta()
         _iniciar_ciclo_recepcion_bodega_externa(self.citacion, self.asistente_cd)
+        self.camion.refresh_from_db()
+        self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        self.assertTrue(NOTIFICACION.objects.filter(USER_RECEIVER_ID=self.guardia, NOT_BREAD=False,
+            NOT_CURL__contains='evento=salida_temporal_salida').exists())
+        self.client.force_login(self.asistente_cd)
+        url = reverse('ajax_operacion_planta_confirmar_salida_temporal_sbh', args=[self.citacion.pk])
+        self.assertEqual(self.client.post(url, {'_empresa_id': 2}).status_code, 403)
         self.client.force_login(self.guardia)
+        self.assertEqual(self.client.post(self.url_retorno_viaje()).status_code, 400)
+
+        for _ in range(2):
+            seguimiento = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+            self.assertContains(seguimiento, 'Pendiente de confirmar salida por Guardia Portería')
+
+        aviso = NOTIFICACION.objects.get(USER_RECEIVER_ID=self.guardia, NOT_BREAD=False,
+            NOT_CURL__contains='evento=salida_temporal_salida')
+        panel = self.client.get(aviso.NOT_CURL)
+        self.assertContains(panel, 'CONFIRMAR SALIDA FÍSICA')
+        self.assertNotContains(panel, 'REGISTRAR RETORNO A PLANTA')
+        confirmacion = self.client.post(reverse('ajax_operacion_planta_confirmar_salida_temporal_sbh', args=[self.citacion.pk]), {'_empresa_id': 2})
+        self.assertEqual(confirmacion.status_code, 200, confirmacion.content)
+        self.camion.refresh_from_db()
+        self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_FUERA_TEMPORAL)
+        self.assertEqual(self.client.post(url, {'_empresa_id': 2}).json()['creado'], False)
+        self.assertFalse(NOTIFICACION.objects.filter(USER_RECEIVER_ID=self.guardia, NOT_BREAD=False,
+            NOT_CURL__contains='evento=salida_temporal_salida').exists())
+        self.assertTrue(NOTIFICACION.objects.filter(USER_RECEIVER_ID=self.guardia, NOT_BREAD=False,
+            NOT_CURL__contains='evento=salida_temporal_retorno').exists())
+        for _ in range(2):
+            seguimiento = self.client.get(reverse('seguimiento_operacional'), {'_empresa_id': 2})
+            self.assertContains(seguimiento, 'Fuera de planta')
+            self.assertContains(seguimiento, 'Pendiente de retorno')
+            estado = self.client.get(reverse('estado_camion_ajax'), {'_empresa_id': 2, 'patente': self.camion.CPA_CPATENTE})
+            self.assertEqual(estado.json()['data']['estado_actual'], 'Fuera de planta')
 
         response = self.client.post(
             self.url_retorno_viaje(),
@@ -302,6 +350,10 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
         )
         self.assertEqual(log_retorno.US_NID, self.guardia)
         self.assertEqual(log_retorno.OPL_CPERFIL_RESPONSABLE, 'GUARDIA PORTERIA')
+        self.camion.refresh_from_db()
+        self.assertEqual(self.camion.CPA_CESTADO, CAMION_PATIO.ESTADO_ASOCIADO_CITACION)
+        self.assertFalse(NOTIFICACION.objects.filter(USER_RECEIVER_ID=self.guardia, NOT_BREAD=False,
+            NOT_CURL__contains='evento=salida_temporal_retorno').exists())
 
     def test_payload_vacio_no_muestra_contador(self):
         payload = _payload_ciclo_recepcion_bodega_externa(self.citacion)
@@ -500,12 +552,14 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
             OPERACION_PLANTA_LOG.ESTADO_PENDIENTE,
         )
 
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], 'Pesaje Salida')
 
     def test_b_calidad_aprobada_despues_del_retorno_no_retrocede(self):
         asegurar_calidad_iniciada(self.citacion, self.sala_control)
         _iniciar_ciclo_recepcion_bodega_externa(self.citacion, self.asistente_cd)
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], 'Pesaje Salida')
 
@@ -520,6 +574,7 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
     def test_c_calidad_aprobada_despues_pesaje_salida_no_retrocede(self):
         asegurar_calidad_iniciada(self.citacion, self.sala_control)
         _iniciar_ciclo_recepcion_bodega_externa(self.citacion, self.asistente_cd)
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         self.registrar_paso('Pesaje Salida')
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], 'Autorizar Salida')
@@ -536,6 +591,7 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
     def test_d_calidad_aprobada_despues_confirmar_salida_conserva_cierre(self):
         asegurar_calidad_iniciada(self.citacion, self.sala_control)
         _iniciar_ciclo_recepcion_bodega_externa(self.citacion, self.asistente_cd)
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         fecha_termino = self.completar_salida_definitiva()
 
@@ -563,12 +619,14 @@ class CicloRecepcionBodegaExternaTestCase(TestCase):
         self.assertEqual(calidad.RCO_CESTADO, 'RECHAZADO')
         self.assertEqual(self.citacion.CI_CESTADO, 'EN PROCESO')
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], PASO_CICLO_DESCARGA)
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         self.assertEqual(obtener_paso_activo_operacion(self.citacion)[0], 'Pesaje Salida')
 
     def test_f_calidad_rechazada_despues_cierre_conserva_operacion(self):
         asegurar_calidad_iniciada(self.citacion, self.sala_control)
         _iniciar_ciclo_recepcion_bodega_externa(self.citacion, self.asistente_cd)
+        _confirmar_salida_temporal_sbh(self.citacion, self.guardia)
         _finalizar_ciclo_recepcion_bodega_externa(self.citacion, self.guardia)
         fecha_termino = self.completar_salida_definitiva()
 

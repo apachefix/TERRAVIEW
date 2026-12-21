@@ -102,7 +102,7 @@ def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
         return JsonResponse({'message': 'Planificación debe confirmar apertura de lote requerida.'}, status=409)
     if request.GET.get('accion') == 'preview':
         return JsonResponse({'message': 'La apertura de lotes solo guarda datos en TerraView.'}, status=410)
-    if request.method == 'POST' and apertura.captura_en_mt(citacion):
+    if request.method == 'POST' and apertura.sui_comun_aplica(citacion):
         try:
             datos = json.loads(request.body)
             if not isinstance(datos, dict):
@@ -163,7 +163,7 @@ def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
         detalle = apertura.detalle_para_captura(citacion, detalle)
     else:
         detalle['unidad'] = apertura.unidad_captura(detalle.get('unidad') if detalle['version'] else unidad)
-    if unidad_fija_mt:
+    if apertura.sui_comun_aplica(citacion):
         detalle = apertura.detalle_con_sui_comun(citacion, detalle)
     item_code = views.detalle_operacional_dict(citacion).get('codigo')
     volver_url = (reverse('pla_listone', args=[citacion.PL_NID_id])
@@ -180,8 +180,9 @@ def _ventana(request, plan_id, pk, *, apertura, new_jersey=False):
         'unidad_sap': unidad,
         'unidad_sin_confirmar': unidad_sin_confirmar,
         'unidad_fija_mt': unidad_fija_mt,
-        'sui_comun_aplica': unidad_fija_mt,
-        'sui_desde_ingreso': bool(apertura.sui_ingreso(citacion)) and detalle.get('sui_comun') == apertura.sui_ingreso(citacion) if unidad_fija_mt else False,
+        'sui_comun_aplica': apertura.sui_comun_aplica(citacion),
+        'conservar_sui_fila': views.es_recepcion_prosesa_piso_1(citacion),
+        'sui_desde_ingreso': bool(apertura.sui_ingreso(citacion)) and detalle.get('sui_comun') == apertura.sui_ingreso(citacion) if apertura.sui_comun_aplica(citacion) else False,
         'sui_comun_max_sap': apertura.SUI_COMUN_MAX_SAP,
         'new_jersey': new_jersey,
         'solo_lectura': new_jersey and not editable,

@@ -73,6 +73,10 @@ def captura_en_mt(citacion):
     return aplica(citacion)
 
 
+def sui_comun_aplica(citacion):
+    return comun.sui_comun_aplica(citacion, servicio=sys.modules[__name__])
+
+
 def sui_ingreso(citacion):
     return comun.sui_ingreso(citacion, servicio=sys.modules[__name__])
 

@@ -1,0 +1,278 @@
+{% extends "layouts/base.html" %}
+{% block title %}SAP manual · Citación {{ citacion.id }}{% endblock %}
+{% block stylesheets %}
+<style>
+    .sap-manual-detalle {
+        max-width: 1180px;
+        margin: 0 auto;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .sap-manual-detalle .resumen-dato {
+        margin-bottom: 16px;
+    }
+
+    .sap-manual-detalle .resumen-dato dt {
+        color: #6c757d;
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .sap-manual-detalle .resumen-dato dd {
+        margin-bottom: 0;
+    }
+
+    .sap-manual-detalle .texto-registrado {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+
+    .sap-manual-detalle .form-group label {
+        font-weight: 500;
+    }
+
+    .sap-manual-detalle .required-label::after {
+        content: " *";
+        color: #dc3545;
+    }
+
+    .sap-manual-detalle .form-control,
+    .sap-manual-detalle .form-control-file {
+        width: 100%;
+        min-width: 0;
+        min-height: 44px;
+    }
+
+    .sap-manual-detalle .form-control-file {
+        padding: 8px 0;
+    }
+
+    .sap-manual-detalle .form-help-text {
+        display: block;
+        margin-top: 5px;
+        color: #6c757d;
+    }
+
+    .sap-manual-detalle .has-error .form-control {
+        border-color: #dc3545 !important;
+    }
+
+    .sap-manual-detalle .table-responsive {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    .sap-manual-detalle .table {
+        min-width: 640px;
+        table-layout: fixed;
+    }
+
+    .sap-manual-detalle .tabla-bitacora {
+        min-width: 780px;
+    }
+
+    .sap-manual-detalle .table td {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        vertical-align: top;
+    }
+
+    .sap-manual-detalle .table td.texto-registrado {
+        white-space: pre-wrap;
+    }
+
+    @media (max-width: 575.98px) {
+        .sap-manual-detalle .card-header,
+        .sap-manual-detalle .card-body,
+        .sap-manual-detalle .card-footer {
+            padding: 16px;
+        }
+
+        .sap-manual-detalle .card-footer .btn {
+            width: 100%;
+            white-space: normal;
+        }
+    }
+</style>
+{% endblock %}
+{% block content %}
+<section class="pcoded-main-container">
+    <div class="pcoded-content">
+        <div class="page-header">
+            <div class="page-block">
+                <div class="row align-items-center">
+                    <div class="col-md-12">
+                        <div class="page-header-title">
+                            <h5 class="m-b-10">{{ citacion.SC_NID.SE_CNOMBRE }} · Citación #{{ citacion.id }}</h5>
+                        </div>
+                        <ul class="breadcrumb">
+                            <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
+                            <li class="breadcrumb-item"><a href="/">TERRAVIEW</a></li>
+                            <li class="breadcrumb-item"><a href="{% url 'pla_listall' %}?_empresa_id=2">Planificaciones</a></li>
+                            <li class="breadcrumb-item">SAP manual</li>
+                            <li class="breadcrumb-item">Citación #{{ citacion.id }}</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="sap-manual-detalle" id="detalle-sap-manual">
+            <div class="row">
+                <div class="col-12">
+                    <div class="card" id="resumen-citacion">
+                        <div class="card-header">
+                            <h5>Resumen de citación</h5>
+                            <div class="mt-2">
+                                <span class="badge badge-info">SAP manual</span>
+                                <span class="badge badge-secondary">{{ citacion.CI_CESTADO }}</span>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <dl class="row mb-0">
+                                <div class="col-12 col-md-6 resumen-dato">
+                                    <dt>Planificación</dt>
+                                    <dd>#{{ citacion.PL_NID_id }}</dd>
+                                </div>
+                                <div class="col-12 col-md-6 resumen-dato">
+                                    <dt>Fecha y hora de citación</dt>
+                                    <dd>{{ citacion.CI_FFECHACITACION|date:"d/m/Y H:i" }}</dd>
+                                </div>
+                                <div class="col-12 col-md-6 resumen-dato">
+                                    <dt>Producto</dt>
+                                    <dd>{{ citacion.detalle_operacional.CDO_CCODIGO_SAP }} · {{ citacion.detalle_operacional.CDO_CINSUMO }}</dd>
+                                </div>
+                                <div class="col-12 col-md-6 resumen-dato">
+                                    <dt>Cantidad estimada</dt>
+                                    <dd>{{ citacion.detalle_operacional.CDO_NCANTIDAD_CAMION }} kg</dd>
+                                </div>
+                                <div class="col-12 col-md-6 resumen-dato">
+                                    <dt>Almacén / ubicación</dt>
+                                    <dd>{{ citacion.detalle_operacional.CDO_CALMACEN_DESTINO }} / {{ citacion.detalle_operacional.CDO_CESTANQUE_DESTINO }}</dd>
+                                </div>
+                                <div class="col-12 resumen-dato">
+                                    <dt>Motivo de operación manual</dt>
+                                    <dd class="texto-registrado">{{ citacion.CI_CCOMENTARIO }}</dd>
+                                </div>
+                            </dl>
+                        </div>
+                    </div>
+                </div>
+
+                {% if paso %}
+                <div class="col-12">
+                    <div class="card" id="etapa-citacion">
+                        <div class="card-header">
+                            <h5>Etapa actual</h5>
+                        </div>
+                        <div class="card-body">
+                            <h6>{{ paso }}</h6>
+                            <p class="mb-0"><strong>Responsable:</strong> {{ responsables|join:", " }}</p>
+                        </div>
+                        {% if form %}
+                        <form method="post" enctype="multipart/form-data" id="form-etapa-manual">
+                            {% csrf_token %}
+                            <div class="card-body pt-0">
+                                {% if form.non_field_errors %}
+                                    <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>
+                                {% endif %}
+                                {% for campo in form.hidden_fields %}
+                                    {{ campo }}
+                                    {% if campo.errors %}
+                                        <div class="alert alert-danger" role="alert">{{ campo.errors }}</div>
+                                    {% endif %}
+                                {% endfor %}
+                                <div class="row">
+                                    {% for campo in form.visible_fields %}
+                                        {% if campo.field.widget.input_type == 'checkbox' %}
+                                            <div class="col-12">
+                                                <div class="form-group">
+                                                    <div class="form-check">
+                                                        {{ campo }}
+                                                        <label class="form-check-label{% if campo.field.required %} required-label{% endif %}" for="{{ campo.id_for_label }}">{{ campo.label }}</label>
+                                                    </div>
+                                                    {% if campo.help_text %}<small class="form-help-text">{{ campo.help_text }}</small>{% endif %}
+                                                    {% if campo.errors %}
+                                                        <div class="invalid-feedback d-block" id="{{ campo.auto_id }}_error" role="alert">
+                                                            {% for error in campo.errors %}<div>{{ error }}</div>{% endfor %}
+                                                        </div>
+                                                    {% endif %}
+                                                </div>
+                                            </div>
+                                        {% elif campo.name == 'observacion' or campo.name == 'lotes_finales' %}
+                                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with ancho="col-12" %}
+                                        {% else %}
+                                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with ancho="col-12 col-md-6" %}
+                                        {% endif %}
+                                    {% endfor %}
+                                </div>
+                            </div>
+                            <div class="card-footer">
+                                <button class="btn btn-primary" type="submit">Registrar y continuar</button>
+                            </div>
+                        </form>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+
+                <div class="col-12">
+                    <div class="card" id="documentos-citacion">
+                        <div class="card-header"><h5>Documentos</h5></div>
+                        <div class="card-body">
+                            <ul class="mb-0 pl-3">
+                                {% for doc in documentos %}
+                                    <li class="mb-2"><a href="{% url 'sap_manual_documento' citacion.pk doc.pk %}">{{ doc.CD_CTIPO }} · {{ doc.CD_CNOMBRE_ARCHIVO }}</a></li>
+                                {% empty %}
+                                    <li class="text-muted">Sin documentos.</li>
+                                {% endfor %}
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-12">
+                    <div class="card" id="datos-citacion">
+                        <div class="card-header"><h5>Datos registrados</h5></div>
+                        <div class="table-responsive" tabindex="0" role="region" aria-label="Datos registrados">
+                            <table class="table table-hover mb-0">
+                                <thead>
+                                    <tr><th scope="col" style="width: 24%">Dato</th><th scope="col" style="width: 40%">Valor</th><th scope="col">Usuario</th><th scope="col">Fecha</th></tr>
+                                </thead>
+                                <tbody>
+                                    {% for dato in datos %}
+                                        <tr><td>{{ dato.CAMP_NID.CA_CETIQUETA }}</td><td class="texto-registrado">{{ dato.DO_CVALOR }}</td><td>{{ dato.US_NID }}</td><td>{{ dato.DO_FFECHAREGISTRO|date:"d/m/Y H:i" }}</td></tr>
+                                    {% empty %}
+                                        <tr><td colspan="4" class="text-muted">Sin datos registrados.</td></tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-12">
+                    <div class="card" id="bitacora-citacion">
+                        <div class="card-header"><h5>Bitácora</h5></div>
+                        <div class="table-responsive" tabindex="0" role="region" aria-label="Bitácora">
+                            <table class="table table-hover mb-0 tabla-bitacora">
+                                <thead>
+                                    <tr><th scope="col">Etapa</th><th scope="col">Usuario</th><th scope="col">Fecha</th><th scope="col">Acción</th><th scope="col" style="width: 32%">Observación</th></tr>
+                                </thead>
+                                <tbody>
+                                    {% for log in historial %}
+                                        <tr><td>{{ log.ET_NID.ET_CNOMBRE }}</td><td>{{ log.US_FIN_ID }}</td><td>{{ log.EL_FFECHAFIN|date:"d/m/Y H:i" }}</td><td>{{ log.EL_CACCION }}</td><td class="texto-registrado">{{ log.EL_COBSERVACION }}</td></tr>
+                                    {% empty %}
+                                        <tr><td colspan="5" class="text-muted">Sin etapas finalizadas.</td></tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

@@ -25,13 +25,23 @@ ROOT = Path(__file__).resolve().parents[3]
 def modal_en_chrome(casos):
     source = Path(os.environ.get('SBH_PESO_TEMPLATE', ROOT / 'apps/templates/home/PLANIFICACION/pla_listone.html')).read_text(encoding='utf-8')
     funciones = '\n'.join(re.search(r'    function ' + nombre + r'\([^\n]*\) \{.*?\n    \}', source, re.S).group()
-                          for nombre in ('renderRevisionValidacion', 'aprobarRevisionAsistente', 'actualizarEstadoAprobacionRevision'))
+                          for nombre in ('renderRevisionValidacion', 'renderRevisionRutaTransportistaCampo', 'aprobarRevisionAsistente', 'actualizarEstadoAprobacionRevision',
+                                         'validarNumeroContenedorRevision', 'capturarBorradorRevision', 'restaurarBorradorRevision',
+                                         'claveBorradorRevision', 'recuperarBorradorRevisionGuardado'))
+    funciones += '\n' + re.search(
+        r"    \$\(document\)\.on\('input change', '\.revision-transferencia-peso', function \(\) \{.*?\n    \}\);",
+        source, re.S,
+    ).group()
+    funciones += '\n' + re.search(
+        r"    \$\(document\)\.on\('click', '#ModalRevisionAsistente a\[href\*=\"/apertura-lote/\"\]', function \(\) \{.*?\n    \}\);",
+        source, re.S,
+    ).group()
     script = r"""
 function escapeHtml(value) {const d=document.createElement('div');d.textContent=String(value ?? '');return d.innerHTML;}
 function normalizarTexto(value) {return String(value ?? '').trim();}
 var revisionAsistenteCitacionId=1, revisionRequiereConfirmacionDatos=false,
     revisionEsNewJerseyP1=false,
-    revisionRequiereRutaTransportista=false, revisionRequiereTiposDocumentoDespacho=false,
+    revisionRequiereRutaTransportista=false, revisionRutaGuardada=false, revisionRequiereTiposDocumentoDespacho=false,
     revisionRequierePesoInformadoGuia=true, revisionRequiereContenedorNewJerseyConCalidad=false,
     revisionDerivarCalidadMuestreo=false, revisionPuedeEditar=true, revisionAprobadoAsistente=false;
 var enviado=null, aviso=null, Swal={fire: data => {aviso=data;}};
@@ -39,23 +49,45 @@ $.ajax = data => {enviado=data.data;};
 const results=[];
 for (const caso of CASOS) {
     enviado=null; aviso=null;
+    revisionRequierePesoInformadoGuia=!!caso.data.requiere_peso_informado_guia;
     $('#modal').html(renderRevisionValidacion(caso.data, false));
     const input=document.getElementById('revision_peso_informado_guia');
     const visible=input ? input.value : null;
     if (input && caso.entrada !== undefined) input.value=caso.entrada;
+    if (caso.pesosMovimientos) {
+        $('.revision-transferencia-peso').each(function(index) {
+            $(this).val(caso.pesosMovimientos[index]).trigger('input');
+        });
+    }
+
+    if (caso.numeroContenedor !== undefined) $('#revision_numero_contenedor').val(caso.numeroContenedor);
+    if (caso.bl !== undefined) $('#revision_bl').val(caso.bl);
+    if (caso.lote !== undefined) $('#revision_lote_contenedor').val(caso.lote);
+    if (caso.regresoData) {
+        const enlace = $('#modal a[href*="/apertura-lote/"]').first();
+        if (!enlace.length) throw new Error('Falta enlace de apertura');
+        enlace.on('click', function (e) { e.preventDefault(); });
+        enlace.trigger('click');
+        // Simula volver desde la ventana con una nueva lectura de la citacion.
+        $('#modal').html(renderRevisionValidacion(caso.regresoData, false));
+        recuperarBorradorRevisionGuardado(revisionAsistenteCitacionId, true);
+    }
     actualizarEstadoAprobacionRevision();
     const bloqueado=$('#btn_revision_aprobar').prop('disabled');
     aprobarRevisionAsistente();
-    results.push({visible, etiqueta: $('#modal label[for="revision_peso_informado_guia"]').text().trim(),
+    results.push({visible, numeroContenedor:$('#revision_numero_contenedor').val(), contenedorRequired:!!document.getElementById('revision_numero_contenedor')?.required, total:input?.value, etiqueta: $('#modal label[for="revision_peso_informado_guia"]').text().trim(),
         required: input ? input.required : false, inputmode: input ? input.inputMode : '',
-        enviado, aviso, bloqueado});
+        enviado, aviso, bloqueado, contenedorError: $('#revision_numero_contenedor_error').text(),
+        contenedorErrorVisible: $('#revision_numero_contenedor_error').is(':visible'),
+        contenedorInvalido: $('#revision_numero_contenedor').attr('aria-invalid'),
+        resumenApertura: $('#modal').text(), borradorConsumido: sessionStorage.getItem(claveBorradorRevision(revisionAsistenteCitacionId)) === null});
 }
 document.getElementById('result').textContent=JSON.stringify(results);
 """.replace('CASOS', json.dumps(casos))
     with tempfile.TemporaryDirectory(prefix='sbh_peso_mt_') as directory:
         page = Path(directory) / 'test.html'
         vendor = (ROOT / 'apps/static/assets/js/vendor-all.min.js').as_uri()
-        page.write_text('<meta charset="utf-8"><div id="modal"></div><button id="btn_revision_aprobar">Aprobar</button><pre id="result">PENDING</pre>'
+        page.write_text('<meta charset="utf-8"><div id="ModalRevisionAsistente"><div id="modal"></div></div><button id="btn_revision_aprobar">Aprobar</button><pre id="result">PENDING</pre>'
                         + '<script src="' + vendor + '"></script><script>' + funciones + '\ntry {' + script
                         + '} catch(e){document.getElementById("result").textContent="FAIL "+e.stack;}</script>', encoding='utf-8')
         chrome = Path(os.environ.get('PROGRAMFILES', 'C:/Program Files')) / 'Google/Chrome/Application/chrome.exe'
@@ -138,7 +170,7 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
         data = self.revision()
         casos = []
         for unidad in ('kg', 'MT'):
-            otro = dict(data, es_flujo_recepcion_estanque_sbh=False,
+            otro = dict(data, es_flujo_recepcion_estanque_sbh=False, peso_informado_guia_en_mt=False,
                         peso_informado_guia='20500', peso_informado_guia_unidad=unidad)
             casos.append({'data': otro, 'entrada': '20,5'})
         for unidad, resultado in zip(('kg', 'MT'), modal_en_chrome(casos)):

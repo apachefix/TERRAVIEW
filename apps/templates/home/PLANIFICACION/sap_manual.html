@@ -1,0 +1,203 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ titulo }}{% endblock %}
+{% block stylesheets %}
+<style>
+    .sap-manual-planificacion {
+        max-width: 1180px;
+        margin: 0 auto;
+        min-width: 0;
+    }
+
+    .sap-manual-planificacion .form-section-title {
+        font-size: 16px;
+        font-weight: 700;
+        border-bottom: 1px solid #e9ecef;
+        padding-bottom: 8px;
+        margin: 8px 0 18px 0;
+    }
+
+    .sap-manual-planificacion .form-group label {
+        display: block;
+        font-weight: 500;
+        margin-bottom: 6px;
+    }
+
+    .sap-manual-planificacion .required-label::after {
+        content: " *";
+        color: #dc3545;
+    }
+
+    .sap-manual-planificacion .form-control {
+        width: 100%;
+        min-width: 0;
+        min-height: 44px;
+        font-size: 14px;
+    }
+
+    .sap-manual-planificacion textarea.form-control {
+        min-height: 76px;
+        resize: vertical;
+    }
+
+    .sap-manual-planificacion .form-help-text {
+        display: block;
+        margin-top: 5px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #6c757d;
+    }
+
+    .sap-manual-planificacion .has-error .form-control {
+        border-color: #dc3545 !important;
+    }
+
+    .sap-manual-planificacion .form-group {
+        margin-bottom: 18px;
+    }
+
+    .sap-manual-planificacion .sap-manual-form-card {
+        overflow: visible !important;
+    }
+
+    .sap-manual-planificacion .form-actions {
+        position: sticky;
+        bottom: 0;
+        z-index: 20;
+        background: #fff !important;
+        border-radius: 0 0 var(--radius-md) var(--radius-md);
+        border-top: 1px solid #e9ecef;
+        box-shadow: 0 -4px 12px rgba(11, 37, 69, .06);
+    }
+
+    .sap-manual-planificacion .form-actions .btn {
+        white-space: normal;
+    }
+
+    @media (max-width: 575.98px) {
+        .sap-manual-planificacion .card-header,
+        .sap-manual-planificacion .card-body,
+        .sap-manual-planificacion .card-footer {
+            padding: 16px;
+        }
+
+        .sap-manual-planificacion .form-actions .btn {
+            width: 100%;
+        }
+    }
+</style>
+{% endblock %}
+{% block content %}
+<section class="pcoded-main-container">
+    <div class="pcoded-content">
+        <div class="page-header">
+            <div class="page-block">
+                <div class="row align-items-center">
+                    <div class="col-md-12">
+                        <div class="page-header-title">
+                            <h5 class="m-b-10">{{ titulo }}</h5>
+                        </div>
+                        <ul class="breadcrumb">
+                            <li class="breadcrumb-item"><a href="/"><i class="feather icon-home"></i></a></li>
+                            <li class="breadcrumb-item"><a href="{% url 'pla_listall' %}?_empresa_id=2">Planificaciones</a></li>
+                            <li class="breadcrumb-item">SAP manual</li>
+                            <li class="breadcrumb-item">{% if form.apertura_lote %}Recepción SBH{% else %}Despacho SBH{% endif %}</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="sap-manual-planificacion">
+            <div class="card sap-manual-form-card">
+                <div class="card-header">
+                    <h5>Nueva planificación y citación</h5>
+                    <p class="text-muted mb-0">Seleccione el flujo operativo y registre los datos base de la operación manual.</p>
+                </div>
+                <form method="post" id="form-sap-manual">
+                    {% csrf_token %}
+                    {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
+                    <div class="card-body">
+                        {% if form.non_field_errors or form.clave.errors %}
+                            <div class="alert alert-danger" role="alert">
+                                {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+                                {% for error in form.clave.errors %}<div>{{ error }}</div>{% endfor %}
+                            </div>
+                        {% endif %}
+
+                        <h6 class="form-section-title">Datos generales</h6>
+                        <div class="row">
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.fecha ancho="col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.variante ancho="col-md-6" only %}
+                        </div>
+
+                        <h6 class="form-section-title">Proveedor / cliente y documento de referencia</h6>
+                        <div class="row">
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.socio ancho="col-lg-4 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.socio_codigo ancho="col-lg-4 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.documento_base ancho="col-lg-4 col-md-6" only %}
+                        </div>
+
+                        <h6 class="form-section-title">Producto y cantidad</h6>
+                        <div class="row">
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.codigo ancho="col-lg-4 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.producto ancho="col-lg-5 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.cantidad ancho="col-lg-3 col-md-6" only %}
+                        </div>
+
+                        <h6 class="form-section-title">Ubicación de la operación</h6>
+                        <div class="row">
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.almacen ancho="col-lg-4 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.ubicacion ancho="col-lg-4 col-md-6" only %}
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.bodega_externa ancho="col-lg-4 col-md-6" only %}
+                            {% if form.apertura_lote %}
+                                {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.apertura_lote ancho="col-md-6" only %}
+                            {% endif %}
+                            {% if form.destino %}
+                                {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.destino ancho="col-md-6" only %}
+                            {% endif %}
+                        </div>
+
+                        <h6 class="form-section-title">Motivo de la modalidad manual</h6>
+                        <div class="row">
+                            {% include "home/PLANIFICACION/_sap_manual_campo.html" with campo=form.observacion ancho="col-12" only %}
+                        </div>
+                    </div>
+                    <div class="card-footer form-actions d-flex justify-content-end">
+                        <button class="btn btn-primary mb-0" type="submit">Crear planificación</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h5>Citaciones SAP manual</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover mb-0">
+                            <thead>
+                                <tr><th>Planificación</th><th>Citación</th><th>Fecha</th><th>Variante</th><th>Producto</th><th>Estado</th><th>Etapa</th></tr>
+                            </thead>
+                            <tbody>
+                                {% for citacion in citaciones %}
+                                    <tr>
+                                        <td>{{ citacion.PL_NID_id }}</td>
+                                        <td><a href="{% url 'sap_manual_citacion' citacion.id %}">#{{ citacion.id }}</a></td>
+                                        <td>{{ citacion.CI_FFECHACITACION|date:"d/m/Y H:i" }}</td>
+                                        <td>{{ citacion.SC_NID.SE_CNOMBRE }}</td>
+                                        <td>{{ citacion.detalle_operacional.CDO_CINSUMO }}</td>
+                                        <td>{{ citacion.CI_CESTADO }}</td>
+                                        <td>{{ citacion.ETAPA_ACTUAL.ET_CNOMBRE }}</td>
+                                    </tr>
+                                {% empty %}
+                                    <tr><td colspan="7" class="text-center text-muted">Sin citaciones.</td></tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

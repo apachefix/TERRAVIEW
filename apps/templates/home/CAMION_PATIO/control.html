@@ -94,7 +94,8 @@
         return node;
     }
     function state(r) {
-        if (r.estado_operacional === 'llamado_planta') return ['LLAMADO A PLANTA',sbh ? 'Llamado a planta' : 'Llamado','#f59e0b'];
+        if (r.estado_operacional === 'llamado_planta') return ['LLAMADO A PLANTA','Llamado a planta','#f59e0b'];
+        if (r.estado_operacional === 'salida_hacia_planta') return ['Salida hacia planta','Salida hacia planta','#f59e0b'];
         if (r.estado_muestreo) {
             const short = {'En espera de muestreo':'Esperando muestra','En muestreo':'En muestreo','Toma finalizada':'Toma finalizada','En espera de aprobación':'En espera de aprobación','Calidad aprobada':'Calidad aprobada','Calidad rechazada':'Calidad rechazada'};
             return [r.estado_muestreo,short[r.estado_muestreo],'#6d28d9'];
@@ -106,13 +107,14 @@
         if (r.estado === 'ASOCIADO_CITACION') return [r.estado_visible,'Asociado','#2563eb'];
         return [r.estado_visible,r.estado_visible,'#64748b'];
     }
-    function truck(r,x,y,w) {
+    function truck(r,x,y,w,parent=map) {
         const [title,short,color] = state(r);
-        const b = add(map,'g',{class:'truck',tabindex:0,role:'button','data-id':r.id,
+        const b = add(parent,'g',{class:'truck',tabindex:0,role:'button','data-id':r.id,
             transform:'translate('+x+' '+y+')','aria-label':r.patente+' · '+title});
         const scale=w/86;const shape=add(b,'g',{transform:'scale('+scale+' 1)'});const outline='M-41 -9 Q-41 -13 -36 -13 H-26 Q-23 -13 -23 -10 V-5 H-20 V-13 Q-20 -15 -17 -15 H38 Q41 -15 41 -12 V6 Q41 9 38 9 H-17 Q-20 9 -20 6 V2 H-23 V5 Q-23 8 -26 8 H-36 Q-41 8 -41 3 Z';
         const called = r.estado_operacional === 'llamado_planta';
-        const sampling = !called && !!r.estado_muestreo;
+        const towardPlant = r.estado_operacional === 'salida_hacia_planta';
+        const sampling = !called && !towardPlant && !!r.estado_muestreo;
         const waiting = sampling && r.estado_muestreo === 'En espera de muestreo';
         const active = sampling && r.estado_muestreo === 'En muestreo';
         const pending = sampling && r.estado_muestreo === 'En espera de aprobación';
@@ -144,12 +146,13 @@
                 add(icon,'path',{d:'M-4 .2 L-1.3 3 L4 -3.2'});
             }
         }
-        const label = txt(b,left+(sampling?13:2),19,short,9.5,'white');
+        const label = txt(b,towardPlant?0:left+(sampling?13:2),19,short,9.5,'white');
+        if (towardPlant) label.setAttribute('text-anchor','middle');
         if ((waiting || pending || r.decision_calidad || called) && w < 115) {
             label.setAttribute('textLength',w-17);
             label.setAttribute('lengthAdjust','spacingAndGlyphs');
         }
-        if (r.tiempo_segundos >= 21600) txt(b,w/2-10,sampling?-15:19,'◇',12,'#ef4444',700);
+        if (r.tiempo_segundos >= 21600) txt(b,w/2-10,sampling||towardPlant?-15:19,'◇',12,'#ef4444',700);
         b.onclick = () => openTruck(r);
         b.onkeydown = e => {if (['Enter',' '].includes(e.key)) {e.preventDefault(); openTruck(r);}};
     }
@@ -198,7 +201,10 @@
         add(gate,'path',{d:'M2 -24 V-16 M2 15 V23',stroke:'#94a3b8','stroke-width':4});
         add(gate,'path',{d:'M2 -7 H61 m-8 -5 8 5 -8 5 M61 8 H2 m8 -5 -8 5 8 5',stroke:'#e2e8f0','stroke-width':2.5,fill:'none'});
         txt(gate,73,5,'Entrada / Salida',14,'#e2e8f0',650);
-        const y=gateY+30;
+        const haciaPlanta=camiones.filter(r=>r.zona==='entrada_salida');
+        const gateCols=6, gateStep=964/gateCols, gateRowHeight=50;
+        haciaPlanta.forEach((r,i)=>truck(r,18+gateStep*(i%gateCols+.5),37+Math.floor(i/gateCols)*gateRowHeight,130,gate));
+        const y=gateY+30+Math.ceil(haciaPlanta.length/gateCols)*gateRowHeight;
         const h1=drawZone('no_planificados','No Planificados',18,y,4,156);
         const h2=drawZone('terrestres','Terrestres',511,y,4,156);
         map.setAttribute('viewBox','0 0 1000 '+(y+Math.max(h1,h2)+18));
