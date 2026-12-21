@@ -494,6 +494,9 @@ class CargaOperacionalTests(TestCase):
         ) as sap, patch(
             'apps.home.sap_despacho_payload._datos_operacion',
             return_value={'REV_TIPO_DESPACHO': '1', 'REV_TIPO_TRASLADO': '2'},
+        ), patch(
+            'apps.home.sap_despacho_payload.consultar_serie_documento',
+            return_value=[{'tipo_objeto': '15', 'bloqueada': 'N', 'subtipo': '--', 'indicador': '52'}],
         ), patch.object(
             envio, 'construir_payload_despacho', wraps=envio.construir_payload_despacho
         ) as builder:

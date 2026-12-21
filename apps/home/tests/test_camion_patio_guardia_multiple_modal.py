@@ -233,6 +233,20 @@ class CamionPatioGuardiaMultipleModalTests(TestCase):
             'EP_NID', 'trazabilidad_planificacion',
         ).get(pk=self.camiones[empresa_id].id)
         citacion, otra_compatible = self.citaciones[empresa_id]['compatibles']
+        if empresa_id == views.ID_ACEITES_SBH:
+            transportista = citacion.PRO_NID
+            transportista.SN_CRUT = '76123456-7'
+            transportista.save(update_fields=['SN_CRUT'])
+            camion.CPA_CCODIGO_PAIS_TELEFONO = '+56'
+            camion.CPA_CTELEFONO_CONDUCTOR = '912345678'
+            camion.CON_NID = CONDUCTOR.objects.create(
+                EP_NID=camion.EP_NID, US_NID=self.usuario,
+                CON_CNOMBRE='CONDUCTOR', CON_CAPELLIDO='MULTIPLE',
+                CON_CRUT='12345678-5', CON_BHABILITADO=True,
+            )
+            camion.save(update_fields=[
+                'CPA_CCODIGO_PAIS_TELEFONO', 'CPA_CTELEFONO_CONDUCTOR', 'CON_NID',
+            ])
         logs = MagicMock()
         logs.exists.return_value = True
         siguiente = SimpleNamespace(ET_CCODIGO='ASISTENTE_RECEPCION')

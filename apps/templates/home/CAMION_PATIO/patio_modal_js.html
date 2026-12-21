@@ -95,10 +95,40 @@
         const input = $('#patioEditForm [name="rut_conductor"]');
         if (!input.length) return true;
         const valor = String(input.val() || '').trim();
-        const valido = patioDocumentoValidoBasico(valor);
+        const exigeRut = input.attr('data-rut-chileno') === '1';
+        const valido = patioDocumentoValidoBasico(valor) && (!exigeRut || patioRutChilenoValido(valor));
         input.toggleClass('is-invalid', !valido);
-        input.siblings('.invalid-feedback').text(valor ? 'Documento del conductor inválido.' : 'Debe ingresar el documento del conductor.');
+        input.siblings('.invalid-feedback').text(exigeRut
+            ? (valor ? 'RUT del conductor inválido. Revise el número y dígito verificador.' : 'Debe ingresar el RUT del conductor.')
+            : (valor ? 'Documento del conductor inválido.' : 'Debe ingresar el documento del conductor.'));
         return valido;
+    }
+
+    function patioRutChilenoValido(valor) {
+        const rut = String(valor || '').replace(/[.\s-]/g, '').toUpperCase();
+        if (!/^\d{7,8}[0-9K]$/.test(rut)) return false;
+        let suma = 0, factor = 2;
+        for (let i = rut.length - 2; i >= 0; i--) {
+            suma += Number(rut[i]) * factor;
+            factor = factor === 7 ? 2 : factor + 1;
+        }
+        const resultado = 11 - suma % 11;
+        const digito = resultado === 11 ? '0' : resultado === 10 ? 'K' : String(resultado);
+        return rut.slice(-1) === digito;
+    }
+
+    function patioActualizarModalidadEdicion() {
+        const form = $('#patioEditForm');
+        const clienteDeclarado = !!(patioCamionActual && patioCamionActual.es_despacho_sbh
+            && form.find('[name="transporte_a_cargo"]').val() === 'CLIENTE');
+        form.find('[name="rut_conductor"]').attr('data-rut-chileno', clienteDeclarado ? '1' : '0')
+            .siblings('label').text(clienteDeclarado ? 'RUT conductor *' : 'Documento conductor *');
+        form.find('[name="conductor"]').siblings('label')
+            .text(clienteDeclarado ? 'Nombre completo conductor *' : 'Nombre conductor *');
+        form.find('[name="transportista"]').siblings('label')
+            .text(clienteDeclarado ? 'Razón social transportista *' : 'Empresa transporte *');
+        form.find('.patio-datos-declarados').toggle(clienteDeclarado);
+        if (clienteDeclarado) form.find('[name="conductor_id"]').val('');
     }
 
     function patioTipoRecepcionField(camion) {
@@ -160,6 +190,7 @@
                 patioField('lote_contenedor', 'Lote/contenedor', camion.lote_contenedor, false);
         }
 return '<form id="patioEditForm">' +
+            '<p class="patio-datos-declarados text-muted" style="display:none;">Ingrese la razón social real del transportista, el nombre completo y el RUT del conductor de este viaje.</p>' +
             '<input type="hidden" name="conductor_id" value="' + patioEscape(camion.conductor_id || '') + '">' +
             '<div class="patio-edit-form-grid">' +
             patioTransporteCargoField(camion) +
@@ -288,10 +319,10 @@ return '<form id="patioEditForm">' +
             $('#patioModalAlert').hide().text('');
         }
         const validacionHtml = datosBloqueanAsociacion
-            ? '<div class="alert alert-warning mb-3"><strong>Datos obligatorios incompletos.</strong>' +
+            ? '<div class="alert alert-warning mb-3"><strong>Datos guardados incompletos.</strong>' +
               '<ul class="mb-1 mt-2">' + (validacionAsociacion.errores || []).map(function (error) {
                   return '<li>' + patioEscape(error) + '</li>';
-              }).join('') + '</ul>Use <strong>Editar datos</strong> para completar conductor y transportista antes de asociar.</div>'
+              }).join('') + '</ul>Use <strong>Editar datos</strong> para completar los campos indicados y luego <strong>Guardar datos</strong> antes de asociar.</div>'
             : '';
         const planificacionHtml = Object.keys(sugeridos).length
             ? '<div class="alert alert-info mb-3">Datos disponibles en la citacion #' +
@@ -343,6 +374,7 @@ return '<form id="patioEditForm">' +
             '<div id="patioEditView" style="display:none;">' + patioRenderFormEdicion(camion) + '</div>' +
             '<h6 class="mt-3">Documentos</h6>' + patioRenderDocumentos(data)
         );
+        patioActualizarModalidadEdicion();
         camposInvalidos.forEach(function (campo) {
             $('#patioEditForm [name="' + campo + '"]').addClass('is-invalid');
         });
@@ -644,6 +676,7 @@ return '<form id="patioEditForm">' +
         $('#patioDataView').hide();
         $('#patioEditView').show();
         patioActualizarCamposRecepcionEdicion(false);
+        patioActualizarModalidadEdicion();
         $(this).hide();
     });
 
@@ -658,6 +691,12 @@ return '<form id="patioEditForm">' +
 
 $(document).on('input blur change', '#patioEditForm [name="rut_conductor"]', function () {
         patioValidarDocumentoEdicion();
+    });
+
+    $(document).on('change', '#patioEditForm [name="transporte_a_cargo"]', patioActualizarModalidadEdicion);
+
+    $(document).on('input change', '#patioEditForm :input', function () {
+        if (this.name !== 'rut_conductor') $(this).removeClass('is-invalid');
     });
 
     $(document).on('input change', '#patioEditForm [name="transportista"], #patioEditForm [name="transporte_a_cargo"]', function () {

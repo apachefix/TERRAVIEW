@@ -29,26 +29,21 @@ class DatosObligatoriosDespachoSbhTests(SimpleTestCase):
         )
         self.camion = SimpleNamespace(
             EP_NID_id=views.ID_ACEITES_SBH,
+            CPA_CPATENTE='QAAB12',
             CPA_CNOMBRE_CONDUCTOR='JUAN PEREZ',
             CPA_CRUT_CONDUCTOR='12.345.678-5',
             CPA_CCODIGO_PAIS_TELEFONO='+56',
             CPA_CTELEFONO_CONDUCTOR='912345678',
             CPA_CTRANSPORTISTA_DECLARADO='TRANSPORTES PRUEBA LTDA',
-            transporte_a_cargo='CLIENTE',
+            transporte_a_cargo='TERRAMAR',
         )
 
     def validar(self, camion=None, candidatos=None):
-        consulta = MagicMock()
-        consulta.filter.return_value.order_by.return_value.__getitem__.return_value = (
-            [self.conductor] if candidatos is None else candidatos
-        )
-        transportistas = MagicMock()
-        transportistas.filter.return_value.order_by.return_value.__iter__.return_value = iter(
-            [self.transportista]
-        )
         with (
-            patch.object(views.CONDUCTOR.objects, 'select_related', return_value=consulta),
-            patch.object(views.SOCIONEGOCIO.objects, 'filter', transportistas.filter),
+            patch.object(views, '_resolver_conductor_snapshot_camion_patio',
+                         return_value=self.conductor if candidatos is None else None),
+            patch.object(views, '_resolver_transportista_snapshot_camion_patio',
+                         return_value=self.transportista),
         ):
             return views._validar_datos_asociacion_camion_despacho_sbh(
                 camion or self.camion, aplicar=True,
@@ -217,6 +212,7 @@ class EndpointDatosObligatoriosDespachoSbhTests(SimpleTestCase):
             EP_NID_id=views.ID_ACEITES_SBH,
             CI_NID_id=None,
             CPA_CESTADO=views.CAMION_PATIO.ESTADO_PENDIENTE_ASOCIACION,
+            CPA_CRUT_CONDUCTOR='12345678-5',
             solicitudes_no_planificado=solicitudes,
         )
         self.citacion = SimpleNamespace(

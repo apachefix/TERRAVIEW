@@ -308,6 +308,8 @@ from .services.control_flota_documental import (
 )
 from .conductor_utils import (
     DocumentoConductorInvalido,
+    RutChilenoInvalido,
+    normalizar_rut_chileno,
     normalizar_documento_conductor,
     normalizar_documento_para_validacion,
     validar_documento_conductor,
@@ -4594,6 +4596,8 @@ def _resolver_conductor_maestro_por_identidad(nombre, rut, conductor_id=None):
 
 
 def _resolver_transportista_snapshot_camion_patio(camion):
+    if _es_camion_despacho_sbh_cliente(camion):
+        return None
     nombre = str(
         getattr(camion, 'CPA_CTRANSPORTISTA_DECLARADO', '') or ''
     ).strip()
@@ -4624,7 +4628,7 @@ def _datos_precarga_camion_patio(camion):
         'telefono_conductor': str(getattr(camion, 'CPA_CTELEFONO_CONDUCTOR', '') or '').strip(),
         'transportista': str(getattr(camion, 'CPA_CTRANSPORTISTA_DECLARADO', '') or '').strip(),
     }
-    if all(datos.values()):
+    if all(datos.values()) or _es_camion_despacho_sbh_cliente(camion):
         return datos
     conductor = _resolver_conductor_snapshot_camion_patio(camion)
     if conductor:
@@ -5588,7 +5592,8 @@ def _serializar_camion_patio(camion):
 
     datos_precarga = _datos_precarga_camion_patio(camion)
     conductor_precarga = None
-    if not getattr(camion, 'CON_NID_id', None):
+    cliente_declarado = _es_camion_despacho_sbh_cliente(camion)
+    if not cliente_declarado and not getattr(camion, 'CON_NID_id', None):
         try:
             traza_precarga = camion.trazabilidad_planificacion
         except (CAMION_PATIO_TRAZABILIDAD_PLANIFICACION.DoesNotExist, AttributeError):
@@ -5608,7 +5613,7 @@ def _serializar_camion_patio(camion):
         'transporte_a_cargo': camion.transporte_a_cargo,
         'transporte_a_cargo_label': camion.get_transporte_a_cargo_display(),
         'conductor': datos_precarga['conductor'],
-        'conductor_id': (
+        'conductor_id': '' if cliente_declarado else (
             getattr(camion, 'CON_NID_id', None)
             or getattr(conductor_precarga, 'id', None)
             or ''
@@ -5730,6 +5735,24 @@ def _es_camion_despacho_sbh_patio(camion):
         getattr(camion, 'EP_NID_id', None) == ID_ACEITES_SBH
         and _es_camion_despacho_patio(camion)
     )
+
+
+def _es_camion_despacho_sbh_cliente(camion, modalidad=None):
+    return bool(
+        normalizar_modalidad(
+            modalidad if modalidad is not None else getattr(camion, 'transporte_a_cargo', '')
+        ) == 'CLIENTE'
+        and _es_camion_despacho_sbh_patio(camion)
+    )
+
+
+def _normalizar_rut_declarado_despacho_sbh(valor):
+    if not str(valor or '').strip():
+        raise ValueError('Debe ingresar el RUT del conductor.')
+    try:
+        return normalizar_rut_chileno(validar_documento_conductor(valor))
+    except (DocumentoConductorInvalido, RutChilenoInvalido) as exc:
+        raise ValueError('RUT del conductor inválido. Revise el número y dígito verificador.') from exc
 
 
 def usuario_puede_asociar_camion_patio(user, camion):
@@ -8122,50 +8145,65 @@ def _normalizar_datos_edicion_camion_patio(post, camion):
     faltantes = [label for campo, label in obligatorios if not datos[campo]]
     if faltantes:
         raise ValueError('Debe completar los campos obligatorios: ' + ', '.join(faltantes) + '.')
+    cliente_declarado = es_despacho_sbh and transporte_a_cargo == 'CLIENTE'
     if not datos['CPA_CRUT_CONDUCTOR']:
-        raise ValueError('Debe ingresar el documento del conductor.')
-    datos['CPA_CRUT_CONDUCTOR'] = _normalizar_documento_conductor_camion_patio(
-        datos['CPA_CRUT_CONDUCTOR'],
-        datos['CPA_CCODIGO_PAIS_TELEFONO'],
-    )
-
-    nombre_anterior = str(getattr(camion, 'CPA_CNOMBRE_CONDUCTOR', '') or '').strip()
-    rut_anterior = str(getattr(camion, 'CPA_CRUT_CONDUCTOR', '') or '').strip()
-    nombre_sin_cambios = (
-        _normalizar_match_texto(datos['CPA_CNOMBRE_CONDUCTOR'])
-        == _normalizar_match_texto(nombre_anterior)
-    )
-    identidad_sin_cambios = (
-        nombre_sin_cambios
-        and normalizar_documento_para_validacion(datos['CPA_CRUT_CONDUCTOR'])
-        == normalizar_documento_para_validacion(rut_anterior)
-    )
-    conductor_vinculado = _resolver_conductor_snapshot_camion_patio(camion)
-    conductor_id_informado = str(post.get('conductor_id') or '').strip()
-    conserva_conductor_vinculado = bool(
-        conductor_vinculado
-        and nombre_sin_cambios
-        and (
-            not conductor_id_informado
-            or conductor_id_informado == str(conductor_vinculado.id)
-        )
-    )
-    if identidad_sin_cambios or conserva_conductor_vinculado:
-        conductor = conductor_vinculado
-    else:
-        conductor = _resolver_conductor_maestro_por_identidad(
-            datos['CPA_CNOMBRE_CONDUCTOR'],
+        raise ValueError('Debe ingresar el RUT del conductor.' if cliente_declarado
+                         else 'Debe ingresar el documento del conductor.')
+    if cliente_declarado:
+        if len(datos['CPA_CNOMBRE_CONDUCTOR'].split()) < 2:
+            raise ValueError('Debe ingresar el nombre completo del conductor.')
+        if _normalizar_match_texto(datos['CPA_CTRANSPORTISTA_DECLARADO']) == 'CLIENTE':
+            raise ValueError('Debe ingresar la razón social real del transportista.')
+        datos['CPA_CRUT_CONDUCTOR'] = _normalizar_rut_declarado_despacho_sbh(
             datos['CPA_CRUT_CONDUCTOR'],
-            conductor_id_informado,
         )
-    exige_maestro = bool(
-        _es_camion_despacho_sbh_patio(camion)
-        or transporte_a_cargo == 'TERRAMAR'
-        or getattr(camion, 'CON_NID_id', None)
-    )
-    if exige_maestro and conductor is None:
-        raise ValueError('Debe seleccionar un conductor válido del maestro.')
-    datos['CON_NID'] = conductor
+    else:
+        datos['CPA_CRUT_CONDUCTOR'] = _normalizar_documento_conductor_camion_patio(
+            datos['CPA_CRUT_CONDUCTOR'],
+            datos['CPA_CCODIGO_PAIS_TELEFONO'],
+        )
+
+    if cliente_declarado:
+        # Los declarados del viaje no crean ni vinculan maestros, incluso con FK histórica.
+        datos['CON_NID'] = None
+    else:
+        nombre_anterior = str(getattr(camion, 'CPA_CNOMBRE_CONDUCTOR', '') or '').strip()
+        rut_anterior = str(getattr(camion, 'CPA_CRUT_CONDUCTOR', '') or '').strip()
+        nombre_sin_cambios = (
+            _normalizar_match_texto(datos['CPA_CNOMBRE_CONDUCTOR'])
+            == _normalizar_match_texto(nombre_anterior)
+        )
+        identidad_sin_cambios = (
+            nombre_sin_cambios
+            and normalizar_documento_para_validacion(datos['CPA_CRUT_CONDUCTOR'])
+            == normalizar_documento_para_validacion(rut_anterior)
+        )
+        conductor_vinculado = _resolver_conductor_snapshot_camion_patio(camion)
+        conductor_id_informado = str(post.get('conductor_id') or '').strip()
+        conserva_conductor_vinculado = bool(
+            conductor_vinculado
+            and nombre_sin_cambios
+            and (
+                not conductor_id_informado
+                or conductor_id_informado == str(conductor_vinculado.id)
+            )
+        )
+        if conductor_vinculado and (identidad_sin_cambios or conserva_conductor_vinculado):
+            conductor = conductor_vinculado
+        else:
+            conductor = _resolver_conductor_maestro_por_identidad(
+                datos['CPA_CNOMBRE_CONDUCTOR'],
+                datos['CPA_CRUT_CONDUCTOR'],
+                conductor_id_informado,
+            )
+        exige_maestro = bool(
+            _es_camion_despacho_sbh_patio(camion)
+            or transporte_a_cargo == 'TERRAMAR'
+            or getattr(camion, 'CON_NID_id', None)
+        )
+        if exige_maestro and conductor is None:
+            raise ValueError('Debe seleccionar un conductor válido del maestro.')
+        datos['CON_NID'] = conductor
     exigir_modalidad_transporte(
         modalidad=datos['transporte_a_cargo'],
         transportista_declarado=datos['CPA_CTRANSPORTISTA_DECLARADO'],
@@ -8617,6 +8655,23 @@ def CAMIONES_PATIO_PENDIENTES_CITACION(request, pk):
 
 def _copiar_datos_camion_patio_a_citacion(camion, citacion, usuario):
     datos_guardados = []
+    if (
+        citacion.EP_NID_id == ID_ACEITES_SBH
+        and _tipo_citacion_patio(citacion) == CIT_DESPACHO
+        and normalizar_modalidad(camion.transporte_a_cargo) == 'CLIENTE'
+    ):
+        # Los consumidores del detalle y de DATO_OPERACION deben ver el mismo viaje.
+        CITACION_DESPACHO_DETALLE.objects.filter(
+            CI_NID=citacion, EP_NID_id=ID_ACEITES_SBH,
+        ).update(
+            CDD_CCONDUCTOR=camion.CPA_CNOMBRE_CONDUCTOR,
+            CDD_CEMPRESA_TRANSPORTE=camion.CPA_CTRANSPORTISTA_DECLARADO,
+            CDD_CPATENTE=camion.CPA_CPATENTE,
+            CDD_CTELEFONO_CONDUCTOR=camion.CPA_CTELEFONO_CONDUCTOR,
+            CDD_CCODIGO_PAIS_TELEFONO=camion.CPA_CCODIGO_PAIS_TELEFONO,
+            CDD_CTRANSPORTE_A_CARGO='CLIENTE',
+            CDD_CCONDICION_ENTREGA='Cliente',
+        )
     if camion.CPA_CRUT_TRANSPORTISTA:
         datos_guardados.append(guardar_dato_operacion_codigo(citacion, 'ING_RUT_TRANSPORTISTA', camion.CPA_CRUT_TRANSPORTISTA, usuario, etiqueta='RUT transportista del viaje'))
     _sincronizar_bodega_recepcion_terramar(
@@ -8628,6 +8683,7 @@ def _copiar_datos_camion_patio_a_citacion(camion, citacion, usuario):
         ('ING_PATENTE', camion.CPA_CPATENTE, 'Patente'),
         ('ING_NOMBRE_CONDUCTOR', camion.CPA_CNOMBRE_CONDUCTOR, 'Nombre conductor'),
         ('ING_RUT_CONDUCTOR', camion.CPA_CRUT_CONDUCTOR, 'RUT conductor'),
+        ('ING_CODIGO_PAIS_TELEFONO', camion.CPA_CCODIGO_PAIS_TELEFONO, 'Codigo pais telefono'),
         ('ING_EMPRESA_TRANSPORTE', camion.CPA_CTRANSPORTISTA_DECLARADO, 'Empresa transporte'),
         ('ING_PROVEEDOR_DECLARADO', camion.CPA_CPROVEEDOR_DECLARADO, 'Proveedor declarado patio'),
         ('ING_INSUMO_DECLARADO_GUIA', camion.CPA_CINSUMO_DECLARADO_GUIA, 'Insumo declarado en guia'),
@@ -8775,11 +8831,15 @@ def _preparar_citacion_patio_para_revision_ar(
 RUT_CONDUCTOR_INVALIDO = 'RUT_CONDUCTOR_INVALIDO'
 
 
-def _validar_rut_operacional_camion_patio(camion):
+def _validar_rut_operacional_camion_patio(camion, *, exigir_rut_chileno=False):
     rut_snapshot = str(getattr(camion, 'CPA_CRUT_CONDUCTOR', '') or '').strip()
     try:
-        documento = validar_documento_conductor(rut_snapshot)
-    except DocumentoConductorInvalido as exc:
+        documento = (
+            _normalizar_rut_declarado_despacho_sbh(rut_snapshot)
+            if exigir_rut_chileno or _es_camion_despacho_sbh_cliente(camion)
+            else validar_documento_conductor(rut_snapshot)
+        )
+    except ValueError as exc:
         mensaje = str(exc)
     else:
         return {
@@ -8820,17 +8880,28 @@ def _validar_datos_asociacion_camion_despacho_sbh(camion, aplicar=None):
     telefono_snapshot = str(camion.CPA_CTELEFONO_CONDUCTOR or '').strip()
     transportista_snapshot = str(camion.CPA_CTRANSPORTISTA_DECLARADO or '').strip()
 
-    if not nombre_snapshot:
-        agregar('conductor', 'Debe ingresar el conductor.')
-    validacion_rut = _validar_rut_operacional_camion_patio(camion)
+    cliente_declarado = (
+        camion.EP_NID_id == ID_ACEITES_SBH
+        and normalizar_modalidad(getattr(camion, 'transporte_a_cargo', '')) == 'CLIENTE'
+    )
+    if cliente_declarado and not str(getattr(camion, 'CPA_CPATENTE', '') or '').strip():
+        agregar('patente', 'Debe ingresar la patente del camión.')
+    if not nombre_snapshot or (cliente_declarado and len(nombre_snapshot.split()) < 2):
+        agregar('conductor', 'Debe ingresar el nombre completo del conductor.')
+    validacion_rut = _validar_rut_operacional_camion_patio(
+        camion, exigir_rut_chileno=cliente_declarado,
+    )
     if not validacion_rut['valido']:
         agregar('rut_conductor', validacion_rut['mensaje'])
     if not codigo_pais_snapshot:
         agregar('telefono_codigo_pais', 'Debe ingresar el código país del teléfono.')
     if not telefono_snapshot:
         agregar('telefono_conductor', 'Debe ingresar el teléfono del conductor.')
-    if not transportista_snapshot:
-        agregar('transportista', 'Debe seleccionar un transportista válido.')
+    if not transportista_snapshot or (
+        cliente_declarado and _normalizar_match_texto(transportista_snapshot) == 'CLIENTE'
+    ):
+        agregar('transportista', 'Debe ingresar la razón social real del transportista.'
+                if cliente_declarado else 'Debe seleccionar un transportista válido.')
 
     if codigo_pais_snapshot and telefono_snapshot:
         try:
@@ -8847,8 +8918,11 @@ def _validar_datos_asociacion_camion_despacho_sbh(camion, aplicar=None):
 
     rut_valido = validacion_rut['valido']
 
-    conductor = _resolver_conductor_snapshot_camion_patio(camion) if rut_valido else None
-    if rut_valido and conductor is None:
+    conductor = (
+        _resolver_conductor_snapshot_camion_patio(camion)
+        if rut_valido and not cliente_declarado else None
+    )
+    if rut_valido and not cliente_declarado and conductor is None:
         agregar('conductor', 'Debe seleccionar un conductor válido del maestro.')
     if conductor:
         if not str(conductor.CON_CNOMBRE or '').strip():
@@ -8856,7 +8930,7 @@ def _validar_datos_asociacion_camion_despacho_sbh(camion, aplicar=None):
 
     transportista = (
         _resolver_transportista_snapshot_camion_patio(camion)
-        if transportista_snapshot else None
+        if transportista_snapshot and not cliente_declarado else None
     )
     transportista_valido = bool(
         transportista
@@ -8866,7 +8940,7 @@ def _validar_datos_asociacion_camion_despacho_sbh(camion, aplicar=None):
         and str(transportista.SN_CRAZONSOCIAL or '').strip()
         and str(transportista.SN_CRUT or '').strip() != '55555555-5'
     )
-    if transportista_snapshot and not transportista_valido:
+    if transportista_snapshot and not cliente_declarado and not transportista_valido:
         agregar('transportista', 'Debe seleccionar un transportista válido.')
         transportista = None
     elif transportista:
@@ -8923,9 +8997,14 @@ def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, orig
     if origen_asistente_despacho_sbh:
         if citacion.EP_NID_id != ID_ACEITES_SBH or _tipo_citacion_patio(citacion) != CIT_DESPACHO:
             raise ValueError('Asistente Despacho solo puede asociar una citacion de Despacho SBH en este flujo.')
-        faltantes = _faltantes_camion_patio_despacho_sbh(camion)
-        if faltantes:
-            raise ValueError(faltantes[0])
+    es_despacho_sbh = (
+        citacion.EP_NID_id == ID_ACEITES_SBH and _tipo_citacion_patio(citacion) == CIT_DESPACHO
+    )
+    validacion_sbh = None
+    if es_despacho_sbh:
+        validacion_sbh = _validar_datos_asociacion_camion_despacho_sbh(camion, aplicar=True)
+        if not validacion_sbh['valido']:
+            raise ValueError(validacion_sbh['errores'][0])
     if CAMION_PATIO.objects.filter(CI_NID=citacion, CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION).exclude(pk=camion.pk).exists():
         raise ValueError('La citación ya tiene un camión de patio asociado.')
     relacion_tecnica_automatica = (
@@ -8936,6 +9015,12 @@ def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, orig
     )
     if camion.CI_NID_id and not relacion_tecnica_automatica:
         raise ValueError('Este camión ya tiene una citación asociada.')
+    if validacion_sbh is not None:
+        conductor = validacion_sbh['conductor']
+        camion.CON_NID = conductor
+        if citacion.CON_NID_id != getattr(conductor, 'id', None):
+            citacion.CON_NID = conductor
+            citacion.save(update_fields=['CON_NID'])
     tsbh.asociar_snapshot(camion, citacion, usuario)
     datos_guardados = _copiar_datos_camion_patio_a_citacion(camion, citacion, usuario)
     adjuntos_guardados = _copiar_adjuntos_camion_patio_a_citacion(camion, citacion, usuario)
@@ -8944,7 +9029,7 @@ def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, orig
     camion.US_ASOCIA_ID = usuario
     camion.CPA_FFECHAASOCIACION = timezone.now()
     camion.save(update_fields=[
-        'transporte_a_cargo', 'CI_NID', 'CPA_CESTADO', 'US_ASOCIA_ID',
+        'transporte_a_cargo', 'CON_NID', 'CI_NID', 'CPA_CESTADO', 'US_ASOCIA_ID',
         'CPA_FFECHAASOCIACION', 'CPA_FFECHAACTUALIZACION',
     ])
     if traza_guardia_multiple or origen_asistente_despacho_sbh:
@@ -9112,10 +9197,6 @@ def CAMION_PATIO_ASOCIAR(request, pk):
                         'errores': validacion_asociacion['errores'],
                         'campos': validacion_asociacion['campos'],
                     }, status=400)
-                conductor = validacion_asociacion['conductor']
-                if citacion.CON_NID_id != conductor.id:
-                    citacion.CON_NID = conductor
-                    citacion.save(update_fields=['CON_NID'])
             resultado_asociacion = _asociar_camion_patio_a_citacion(
                 camion=camion,
                 citacion=citacion,
@@ -12638,7 +12719,12 @@ def obtener_valores_ingreso_camion(citacion):
     if not conductor and citacion.CON_NID:
         conductor = f'{citacion.CON_NID.CON_CNOMBRE} {citacion.CON_NID.CON_CAPELLIDO}'.strip()
 
-    celular = normalizar_celular_conductor_visible(valor('ING_TELEFONO_CONDUCTOR'))
+    telefono_operacional = valor('ING_TELEFONO_CONDUCTOR') or valor('ING_TELEFONO_CONDUCTOR_RAW')
+    codigo_pais = valor('ING_CODIGO_PAIS_TELEFONO')
+    celular = (
+        split_legacy_phone(codigo_pais, telefono_operacional)['full_number']
+        if codigo_pais else normalizar_celular_conductor_visible(telefono_operacional)
+    )
     if not celular and citacion.CON_NID:
         celular = normalizar_celular_conductor_visible(citacion.CON_NID.CON_CTELEFONO)
 
@@ -12653,6 +12739,7 @@ def obtener_valores_ingreso_camion(citacion):
         'conductor': conductor,
         'rut_conductor': valor('ING_RUT_CONDUCTOR'),
         'celular_conductor': celular,
+        'telefono_codigo_pais': codigo_pais,
         'patente': patente,
         'bl': '' if es_citacion_despacho(citacion) else (valor('ING_BL') or obtener_bl_inicial_citacion(citacion)),
     }
@@ -52780,9 +52867,9 @@ def _datos_planificacion_despacho_sbh(citacion):
     return {
         'patente': _normalizar_patente_busqueda(_patente_planificada_despacho_patio(citacion, valores)),
         'conductor': str(getattr(detalle, 'CDD_CCONDUCTOR', '') or valores.get('conductor') or '').strip(),
-        'rut_conductor': str(getattr(conductor_fk, 'CON_CRUT', '') or '').strip(),
+        'rut_conductor': str(valores.get('rut_conductor') or getattr(conductor_fk, 'CON_CRUT', '') or '').strip(),
         'telefono': str(getattr(detalle, 'CDD_CTELEFONO_CONDUCTOR', '') or valores.get('celular_conductor') or '').strip(),
-        'codigo_pais': str(getattr(detalle, 'CDD_CCODIGO_PAIS_TELEFONO', '') or '').strip(),
+        'codigo_pais': str(getattr(detalle, 'CDD_CCODIGO_PAIS_TELEFONO', '') or valores.get('telefono_codigo_pais') or '').strip(),
         'empresa_transporte': str(getattr(detalle, 'CDD_CEMPRESA_TRANSPORTE', '') or valores.get('transportista') or '').strip(),
         'tipo_camion': str(getattr(detalle, 'CDD_CTIPO_CAMION', '') or '').strip(),
         'transporte_a_cargo': transporte_a_cargo,
