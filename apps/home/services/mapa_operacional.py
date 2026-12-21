@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from time import perf_counter
 from urllib.parse import urlencode
 
-from django.db.models import CharField, Exists, F, OuterRef
+from django.db.models import CharField, Exists, F, OuterRef, Q, Subquery
 from django.db.models.functions import Cast
 from django.urls import reverse
 from django.utils import timezone
@@ -139,10 +139,13 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
     consulta = CITACION.objects.filter(
         EP_NID_id=empresa_id, SC_NID__EP_NID_id=empresa_id,
         PL_NID__EP_NID_id=empresa_id, CI_BHABILITADO=True, CI_BARCHIVADO=False,
-        PL_NID__PL_BARCHIVADO=False, CI_FFECHATERMINO__isnull=True,
+        PL_NID__PL_BARCHIVADO=False,
         CI_CTIPO__in=('RECEPCION', 'DESPACHO'),
-    ).exclude(CI_CESTADO__in=CERRADOS).filter(
-        Exists(habilitado), Exists(ingreso), ~Exists(salida))
+    ).filter(
+        (Q(CI_FFECHATERMINO__isnull=True) & ~Q(CI_CESTADO__in=CERRADOS))
+        | views.rechazo_calidad_en_planta_q(),
+        Exists(habilitado), Exists(ingreso), ~Exists(salida),
+    ).annotate(ingreso_planta=Subquery(ingreso.order_by('-LOG_FFECHAREGISTRO', '-id').values('LOG_FFECHAREGISTRO')[:1]))
     if secuencias_permitidas is not None:
         consulta = consulta.filter(SC_NID_id__in=secuencias_permitidas)
     citas = list(consulta.select_related(
@@ -219,10 +222,9 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
         calidad = _relacion(c, 'resultado_calidad_operacion')
         if calidad and calidad.PL_NID_id != c.PL_NID_id:
             calidad = None
-        if calidad and calidad.RCO_CESTADO == 'RECHAZADO' and calidad.RCO_FCIERRE:
-            continue
         paso = views.resolver_estado_operacional_visible(
             adaptada, pasos_config, completados, resultado_calidad=calidad)
+        paso = views.paso_visible_mapa_seguimiento(paso, pasos_config, completados, calidad)
         if not pasos or all(p in completados for p in pasos):
             continue
         cod = c.SC_NID.SE_CCODIGO
@@ -261,13 +263,17 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
             'empresa': c.EP_NID.EP_CRAZONSOCIAL, 'tipo': c.CI_CTIPO,
             'color': 'verde' if c.CI_CTIPO == 'RECEPCION' else 'azul',
             'secuencia_id': c.SC_NID_id, 'secuencia': cod, 'secuencia_nombre': c.SC_NID.SE_CNOMBRE,
-            'etapa': (views.etiqueta_espera_resultados_calidad(paso, completados, calidad)
-                      or views.nombre_visible_paso_operacion(adaptada, paso)),
+            'etapa': views.etiqueta_estado_mapa_seguimiento(
+                adaptada, paso, completados, calidad,
+                _fecha(_json(valores.get('OP_CICLO_DESCARGA')).get('inicio_descarga')),
+            ),
             'paso_operacional': paso,
             'responsable': ', '.join(next((responsables for nombre, responsables in pasos_config if nombre == paso), [])),
             'etapa_id': etapa.id if etapa else None, 'etapa_codigo': etapa.ET_CCODIGO if etapa else None,
             'detalle_secuencia_id': detalle.id if detalle else None, 'paso_tecnico': detalle.SE_NPASO if detalle else None,
             'zona': zona, 'zona_operacional': zona_operacional, 'estado': c.CI_CESTADO,
+            'ingreso_planta': c.ingreso_planta.isoformat() if c.ingreso_planta else None,
+            'segundos_planta': max(0, int((ahora - c.ingreso_planta).total_seconds())) if c.ingreso_planta else None,
             'inicio_etapa': inicio.isoformat() if inicio else None,
             'fin_temporizador': fin.isoformat() if fin else None,
             'segundos_etapa': max(0, int(((fin or ahora) - inicio).total_seconds())) if inicio else None,

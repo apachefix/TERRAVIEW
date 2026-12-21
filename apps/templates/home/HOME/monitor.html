@@ -1,7 +1,7 @@
 {% extends "layouts/base.html" %}
 {% load static %}
 {% block title %} Mapa operacional de planta {% endblock %}
-{% block stylesheets %}<link rel="stylesheet" href="{% static 'assets/css/mapa-operacional.css' %}?v=20261221-vertical">{% endblock %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'assets/css/mapa-operacional.css' %}?v=20261221-apaisado">{% endblock %}
 {% block content %}
 <section class="pcoded-main-container"><div class="pcoded-content" id="mapa-operacional" data-empresa="{{ mapa_empresa_id }}" data-endpoint="{% url 'dashboard_grafico_estado' %}?_empresa_id={{ mapa_empresa_id }}">
   <header class="mapa-cabecera">
@@ -18,7 +18,7 @@
   <div class="mapa-distribucion">
     <div class="mapa-principal">
       <div class="mapa-visor" id="mapa-visor" tabindex="0" aria-label="Plano de planta. Usa los controles para ampliar y desplazar."><div class="mapa-lienzo" id="mapa-lienzo"><img src="{% static 'assets/plano/plantilla_planta.png' %}" width="1786" height="2526" alt="Plano técnico completo de planta" id="mapa-imagen"><div id="mapa-capa" class="mapa-capa"></div></div></div>
-      <p class="mapa-nota">Plano ajustado al ancho disponible. Amplía para explorar las posiciones o selecciona una patente en la lista. Las posiciones dentro de cada zona son orientativas.</p>
+      <p class="mapa-nota">Plano apaisado. Desplaza el visor en pantallas angostas o usa los controles de zona y zoom. Las posiciones dentro de cada zona son orientativas.</p>
       <p id="mapa-sin-soporte" class="mapa-nota" hidden></p>
     </div>
     <div class="mapa-informacion" aria-label="Información operacional">
@@ -37,4 +37,4 @@
   <details class="mapa-panel mapa-capacidades"><summary>Cupos disponibles por zona configurada</summary><p class="mapa-nota">Capacidades existentes y ocupación del mismo conjunto de camiones del mapa.</p><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Zona</th><th>Ocupados</th><th>Máximos</th></tr></thead><tbody id="mapa-cupos"></tbody></table></div></details>
 </div></section>
 {% endblock %}
-{% block javascripts %}<script src="{% static 'assets/js/mapa-operacional.js' %}?v=20261221-vertical" defer></script>{% endblock %}
+{% block javascripts %}<script src="{% static 'assets/js/mapa-operacional.js' %}?v=20261221-apaisado" defer></script>{% endblock %}

@@ -29,32 +29,32 @@
 .mapa-principal,.mapa-informacion,.mapa-informacion > * { min-width:0; }
 .mapa-informacion { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:start; }
 .mapa-informacion > .mapa-panel { margin:0; }
-.mapa-visor { width:100%; max-width:100%; aspect-ratio:1786/2526; overflow:auto; scrollbar-gutter:stable; scroll-margin-top:85px; border:1px solid var(--mapa-border); border-radius:8px; background:#edf2f7; box-shadow:0 2px 8px #12346008; }
-.mapa-lienzo { width:100%; max-width:100%; position:relative; margin:0 auto; }
-.mapa-lienzo > img { display:block; width:100%; height:auto; }
+.mapa-visor { width:100%; max-width:100%; aspect-ratio:2526/1786; overflow:auto; scrollbar-gutter:stable; scroll-margin-top:85px; border:1px solid var(--mapa-border); border-radius:8px; background:#edf2f7; box-shadow:0 2px 8px #12346008; }
+.mapa-lienzo { width:100%; aspect-ratio:2526/1786; position:relative; margin:0 auto; }
+.mapa-lienzo > img { display:block; position:absolute; left:50%; top:50%; width:calc(100% * 1786 / 2526); height:auto; transform:translate(-50%,-50%) rotate(-90deg); }
 .mapa-capa { position:absolute; inset:0; pointer-events:none; }
-.mapa-capa .mapa-zona { position:absolute; pointer-events:auto; display:flex; flex-direction:column; border:1px solid #5badec; background:#d9edffcf; border-radius:7px; padding:5px; }
+.mapa-capa .mapa-zona { position:absolute; pointer-events:auto; display:flex; flex-direction:column; border:1px solid #5badec; background:#d9edffcf; border-radius:7px; padding:12px 4px 4px; }
 .mapa-capa .mapa-zona[data-zona="ZONA_ESPERA"] { border-color:#7dbb8a; background:#d9eddbcf; }
-.mapa-capa .mapa-zona h3 { font-size:12px; color:#fff !important; background:#075aaa; border-radius:4px; align-self:center; white-space:nowrap; padding:4px 8px; margin:-16px 0 4px; z-index:1; }
+.mapa-capa .mapa-zona h3 { position:absolute; top:0; left:50%; transform:translate(-50%,-50%); font-size:12px; color:#fff !important; background:#075aaa; border-radius:4px; white-space:nowrap; padding:4px 8px; margin:0; z-index:1; }
 .mapa-capa .mapa-zona[data-zona="ZONA_ESPERA"] h3 { background:#146c43; }
 .mapa-capa .mapa-vehiculos { flex:1; min-height:0; max-height:none; align-content:start; }
-.mapa-capa .mapa-camion { padding:4px; font-size:12px; }
-.mapa-capa .mapa-camion strong { overflow-wrap:anywhere; font-size:12px; }
-.mapa-capa .mapa-camion > span:not(.mapa-timer),.mapa-capa .mapa-camion > small { display:none; }
-.mapa-capa .mapa-timer { font-size:10px; overflow-wrap:anywhere; }
-.mapa-capa .mapa-carriles { display:grid; grid-template-rows:1fr 1fr; align-content:stretch; gap:5px; overflow:hidden; }
-.mapa-carril { min-height:0; display:flex; flex-direction:column; }
+.mapa-capa .mapa-camion { padding:3px; font-size:11px; min-height:44px; line-height:1.12; overflow-wrap:anywhere; }
+.mapa-capa .mapa-camion strong { font-size:12px; margin-bottom:2px; }
+.mapa-capa .mapa-camion > small { display:none; }
+.mapa-estado-camion { line-height:1.12; font-size:11px; margin-bottom:2px; }
+.mapa-camion .mapa-tiempo-planta { display:flex; flex-wrap:wrap; align-items:baseline; gap:1px 2px; color:#fff; font-size:10px; line-height:1.1; }
+.mapa-tiempo-planta .mapa-timer { font-weight:600; white-space:nowrap; }
+.mapa-capa .mapa-carriles { display:flex; flex-direction:column; gap:5px; overflow:auto; }
+.mapa-carril { display:flex; flex-direction:column; flex-shrink:0; }
+.mapa-capa .mapa-carril .mapa-slots { overflow:visible; }
 .mapa-carril h4 { font-size:11px; margin:0; color:var(--mapa-ink); }
 .mapa-adicionales { font-size:10px; color:#536274; }
-.mapa-slots,.mapa-espera { display:grid; grid-template-columns:repeat(var(--columnas),minmax(0,1fr)); grid-auto-rows:max-content; gap:3px; overflow:auto; align-content:start; }
+.mapa-slots,.mapa-espera { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,72px),1fr)); grid-auto-rows:max-content; gap:4px; overflow:auto; align-content:start; }
 .mapa-slots { min-height:0; }
-.mapa-slot { min-width:0; min-height:58px; border:1px dashed #9eb4c5; border-radius:3px; }
+.mapa-slot { min-width:0; min-height:26px; border:1px dashed #9eb4c5; border-radius:3px; }
 .mapa-slot > small { display:block; font-size:9px; color:#536274; padding:0 3px; }
+.mapa-capa .mapa-slot > small { display:none; }
 .mapa-slot-libre { font-size:10px; padding:3px; color:#536274; }
-.mapa-lienzo[data-compacto="true"] .mapa-slots,.mapa-lienzo[data-compacto="true"] .mapa-espera { grid-template-columns:1fr; }
-.mapa-lienzo[data-compacto="true"] .mapa-adicionales,.mapa-lienzo[data-compacto="true"] .mapa-slot > small { display:none; }
-.mapa-lienzo[data-compacto="true"] .mapa-slot { min-height:18px; border:0; }
-.mapa-lienzo[data-compacto="true"] .mapa-zona h3 { font-size:10px; padding:3px 5px; }
 .mapa-panel { border:1px solid var(--mapa-border); border-radius:8px; background:#fff; padding:15px; margin-bottom:10px; box-shadow:0 2px 8px #12346005; }
 .mapa-leyenda { display:grid; gap:10px; list-style:none; padding:0; margin:0; font-size:12px; }
 .mapa-leyenda li { display:flex; gap:12px; align-items:center; }
@@ -76,15 +76,6 @@
 .mapa-camion[data-tipo="DESPACHO"] { background:var(--despacho); }
 .mapa-camion strong,.mapa-camion span,.mapa-camion small { display:block; }
 .mapa-camion:hover { filter:brightness(1.1); }
-.mapa-icono-camion { display:none; }
-.mapa-lienzo[data-mini="true"] .mapa-slots,.mapa-lienzo[data-mini="true"] .mapa-espera { grid-template-columns:repeat(auto-fit,minmax(20px,1fr)); scrollbar-width:thin; gap:2px; }
-.mapa-lienzo[data-mini="true"] .mapa-camion { padding:2px; min-width:20px; min-height:23px; }
-.mapa-lienzo[data-mini="true"] .mapa-slot-libre { display:none; }
-.mapa-lienzo[data-mini="true"] .mapa-camion > strong,.mapa-lienzo[data-mini="true"] .mapa-camion > .mapa-timer { display:none; }
-.mapa-lienzo[data-mini="true"] .mapa-camion .mapa-icono-camion { display:block; width:18px; height:18px; color:white; margin:auto; }
-.mapa-lienzo[data-mini="true"] .mapa-carril h4 { font-size:0; white-space:nowrap; }
-.mapa-lienzo[data-mini="true"] .mapa-carril h4::after { content:attr(data-resumen); font-size:10px; }
-.mapa-lienzo[data-diminuto="true"] .mapa-carril h4 { display:none; }
 .mapa-capa .mapa-vehiculos { scrollbar-width:thin; }
 #mapa-operacional button:focus-visible,#mapa-operacional a:focus-visible { outline:3px solid #5497eb; outline-offset:2px; }
 .mapa-camion[aria-pressed="true"] { outline:2px solid #102b50; outline-offset:1px; }
@@ -92,9 +83,11 @@
 .mapa-fila-camion { width:100%; background:transparent; border:0; border-bottom:1px solid #eef2f6; padding:10px 2px; text-align:left; cursor:pointer; display:grid; grid-template-columns:8px 1fr auto; gap:3px 9px; align-items:center; font-size:12px; color:var(--mapa-ink); }
 .mapa-fila-camion::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--recepcion); }
 .mapa-fila-camion[data-tipo="DESPACHO"]::before { background:var(--despacho); }
-.mapa-fila-camion small { grid-column:2 / 4; font-size:10px; color:#5b7291; }
+.mapa-fila-camion > small { grid-column:2 / 4; font-size:10px; color:#5b7291; }
 .mapa-fila-camion:hover,.mapa-fila-camion[aria-pressed="true"] { background:#edf4ff; }
 .mapa-timer { font-variant-numeric:tabular-nums; }
+.mapa-tiempo-lista { text-align:right; }
+.mapa-tiempo-lista small { display:block; color:#5b7291; font-size:10px; }
 .mapa-nota,#mapa-vacio { font-size:11px; color:#5b7291; margin:8px 0; }
 .mapa-seleccion { display:flex; gap:15px; }
 .mapa-seleccion > span { font-size:32px; }
