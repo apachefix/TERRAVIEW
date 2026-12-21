@@ -20248,9 +20248,24 @@ def _congelar_ticket_entrada_citacion(ruta_pdf, citacion):
     return destino
 
 
+def _ticket_entrada_completada_estanque_sbh(citacion, paso='Pesaje Entrada'):
+    return (
+        paso == 'Pesaje Entrada'
+        and es_flujo_recepcion_estanque_sbh(citacion)
+        and OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, OPL_CPASO=paso,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).exists()
+    )
+
+
 def _ticket_entrada_historico_bloqueado(citacion, metadata):
     if not _es_pesaje_entrada_objetivo(citacion) or not metadata:
         return False
+    if _ticket_entrada_completada_estanque_sbh(citacion):
+        return not _ticket_pesaje_obligatorio_guardado(
+            citacion, 'Pesaje Entrada', validar_en_cierre=True,
+        )
     return bool(ticket_pesaje_service.motivo_invalidez(
         _candidato_ticket_metadata(metadata), 'ENT', timezone.now(),
         referencia_entrada=_referencia_operacional_ticket_entrada(citacion),
@@ -20538,6 +20553,8 @@ def _mensaje_ticket_pesaje_no_valido(citacion, paso):
     ruta = metadata.get('ruta_real_pdf')
     if not ruta or not os.path.isfile(ruta):
         return 'El PDF del ticket COM_ENT asociado no existe o no está disponible.'
+    if _ticket_entrada_completada_estanque_sbh(citacion, paso):
+        return 'El ticket COM_ENT guardado no cumple las validaciones al cierre de Pesaje Entrada. Revise su asociación y evidencia.'
     patente = _normalizar_patente(obtener_patente_operacional_vigente(citacion))
     if (
         metadata.get('tipo_ticket') == 'ENT'
@@ -20590,16 +20607,21 @@ def _ticket_salida_despacho_servicio_valido(citacion):
 def _payload_ticket_pesaje_guardado(citacion, paso, request=None):
     dato = _dato_ticket_pesaje(citacion, paso)
     metadata = _leer_metadata_ticket_dato(dato)
-    historico_bloqueado = bool(
-        _tipo_ticket_pesaje(paso) == 'ENT'
-        and _ticket_entrada_historico_bloqueado(citacion, metadata)
+    if not dato or not metadata:
+        return None
+    validar_en_cierre = _ticket_entrada_completada_estanque_sbh(citacion, paso)
+    ticket_valido = _ticket_pesaje_obligatorio_guardado(
+        citacion, paso, validar_en_cierre=validar_en_cierre,
     )
-    if not dato or not metadata or (
-        not _ticket_pesaje_obligatorio_guardado(citacion, paso)
-        and not (
-            historico_bloqueado
-            and _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
+    historico_bloqueado = (
+        not ticket_valido if validar_en_cierre else bool(
+            _tipo_ticket_pesaje(paso) == 'ENT'
+            and _ticket_entrada_historico_bloqueado(citacion, metadata)
         )
+    )
+    if not ticket_valido and not (
+        historico_bloqueado
+        and _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
     ):
         return None
     download_url = reverse('ajax_operacion_planta_descargar_ticket_pesaje')
