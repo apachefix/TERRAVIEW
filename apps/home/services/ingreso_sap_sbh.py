@@ -15,6 +15,7 @@ from apps.home.services import apertura_lote as apertura
 from apps.home.services import apertura_lote_nomenclatura as nombres
 from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
 from apps.integrations.sap_b1 import sap_recepcion as sap
+from apps.integrations.sap_b1 import recepcion_valorizacion as valorizacion
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
 from apps.integrations.sap_b1.sap_config import (normalize_sap_environment, get_sap_company_db, sap_destination, validate_sap_destination)
 
@@ -636,7 +637,7 @@ def verificar(documento, payload, *, sui_comun=None, lote_automatico=False):
     if len(lineas) != 1:
         return ['No coincide la línea del ingreso SAP.']
     actual = lineas[0]
-    for campo in ('ItemCode', 'WarehouseCode', 'BaseEntry', 'BaseLine'):
+    for campo in ('ItemCode', 'WarehouseCode', 'BaseType', 'BaseEntry', 'BaseLine'):
         if actual.get(campo) != esperada.get(campo):
             errores.append(f'Línea: {campo}')
     if Decimal(str(actual.get('Quantity') or 0)) != Decimal(str(esperada['Quantity'])):
@@ -838,6 +839,26 @@ def _verificar_vinculo_conversion(draft_id, docentry, referencia):
         raise ValueError('El ingreso SAP no coincide con el borrador cerrado y la referencia del cierre.')
 
 
+def _condiciones_comerciales(client, payload):
+    lineas = payload.get('DocumentLines') or []
+    if len(lineas) != 1 or lineas[0].get('BaseType') != 22:
+        raise ValueError('Falta la línea de pedido base para verificar la valorización.')
+    destino = lineas[0]
+    pedido = client.get_json(f'PurchaseOrders({int(destino["BaseEntry"])})', 'Condiciones comerciales del pedido SBH')
+    origenes = [l for l in pedido.get('DocumentLines', []) if l.get('LineNum') == destino.get('BaseLine')]
+    if len(origenes) != 1 or origenes[0].get('ItemCode') != destino.get('ItemCode'):
+        raise ValueError('La línea comercial no coincide con el pedido base autorizado.')
+    esperado = valorizacion.condiciones(pedido, origenes[0], destino['Quantity'])
+    esperado['referencias'] = {campo: destino.get(campo) for campo in ('BaseType', 'BaseEntry', 'BaseLine', 'ItemCode')}
+    return esperado
+
+
+def _verificar_comerciales(documento, esperado, *, neto=True):
+    errores = valorizacion.diferencias(documento, esperado, neto=neto)
+    if errores:
+        raise ValueError('Valorización SAP distinta de la autorizada: ' + '; '.join(errores))
+
+
 def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conciliar=False):
     if not aplica(citacion):
         return {'success': False, 'message': 'El ingreso no corresponde a recepción estanque SBH.'}
@@ -852,6 +873,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
     fase = 'validacion_local'
     patch_http = None
     conversion_http = None
+    docentry_conocido = None
+    documento = None
+    esperado_valorizacion = None
     try:
         with transaction.atomic():
             # Serializa también la selección del correlativo entre citaciones.
@@ -862,12 +886,15 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             if RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=c, RCO_CESTADO='RECHAZADO').exists():
                 raise ValueError('Calidad rechazó esta recepción.')
             intento, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=c, defaults={'clave': uuid.uuid4()})
+            docentry_conocido = intento.docentry
             _validar_destino_registro(c, intento)
             intento.preparacion.setdefault('destino_sap', sap_destination(c.EP_NID_id))
-            if intento.estado == 'CONFIRMADO':
+            verificacion_comercial = intento.preparacion.get('verificacion_valorizacion') or {}
+            if (intento.estado == 'CONFIRMADO' and verificacion_comercial.get('verificada')
+                    and str(verificacion_comercial.get('docentry')) == str(intento.docentry)):
                 return {'success': True, 'docentry': intento.docentry, 'reused': True,
                         'advertencias_fechas': _advertencias_fechas(intento)}
-            nuevo = intento.estado in ('NUEVO', 'ERROR')
+            nuevo = intento.estado in ('NUEVO', 'ERROR') and not intento.docentry
             conciliar_antes = (intento.preparacion.get('lote_automatico_cierre')
                               or (intento.estado == 'ERROR' and intento.preparacion.get('borrador_docentry')
                                   and apertura.requisito(c, solo_planificacion=True) is False))
@@ -880,7 +907,12 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 existentes = client.get_json(
                     "PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia_previa + "'",
                     'Conciliación previa del lote automático SBH').get('value', [])
+                if len(existentes) > 1:
+                    raise ValueError('Hay varios ingresos con la referencia. Requiere conciliación manual.')
                 if existentes:
+                    docentry_conocido = int(existentes[0]['DocEntry'])
+                    intento.docentry = docentry_conocido
+                    intento.save(update_fields=['docentry', 'actualizado'])
                     nuevo = False
             if solo_conciliar and (nuevo or not intento.payload or not intento.preparacion.get('borrador_docentry')):
                 raise ValueError('No hay un intento de cierre pendiente que se pueda conciliar.')
@@ -969,21 +1001,41 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     raise ValueError('Los datos de transporte difieren del borrador confirmado: ' + campo + '. Concilie antes del cierre.')
             actualizacion = deepcopy(intento.payload)
             actualizacion.pop('Series', None)
+            fase = 'validacion_comercial'
+            esperado_valorizacion = _condiciones_comerciales(client, intento.payload)
+            _verificar_comerciales(actualizacion, esperado_valorizacion, neto=False)
+            intento.preparacion['valorizacion_esperada'] = esperado_valorizacion
+            INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
             fase = 'patch_borrador'
             parche = client.patch_json(f'Drafts({draft_id})', actualizacion,
                 'Peso real y lotes al cierre SBH', headers={'B1S-ReplaceCollectionsOnPatch': 'true'})
             patch_http = parche.get('status_code')
+            fase = 'verificacion_borrador'
+            borrador_actualizado = client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH')
+            _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
             fase = 'conversion_borrador'
             respuesta = client.post_json('DraftsService_SaveDraftToDocument',
                 {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
                 allow_no_content=True)
             conversion_http = respuesta['status_code']
+            respuesta_docentry = (respuesta.get('data') or {}).get('DocEntry')
+            if respuesta_docentry:
+                docentry_conocido = int(respuesta_docentry)
+                INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(docentry=docentry_conocido)
             fase = 'verificacion_ingreso'
             creados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Recuperar ingreso convertido').get('value', [])
             if len(creados) != 1:
                 raise ValueError('Conversión respondida; ingreso pendiente de conciliación. No repetir POST.')
             docentry = creados[0]['DocEntry']
+        # Conservar el identificador antes de cualquier lectura o validación que
+        # pueda fallar. Un documento materializado nunca habilita otro POST.
+        docentry_conocido = int(docentry)
+        INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(docentry=docentry_conocido)
         documento = client.get_json(f'PurchaseDeliveryNotes({int(docentry)})', 'Verificación del ingreso definitivo SBH')
+        fase = 'verificacion_ingreso'
+        esperado_valorizacion = (esperado_valorizacion or intento.preparacion.get('valorizacion_esperada')
+                                 or _condiciones_comerciales(client, intento.payload))
+        _verificar_comerciales(documento, esperado_valorizacion)
         sui_comun = None
         automatico = bool(intento.preparacion.get('lote_automatico_cierre'))
         if automatico:
@@ -1000,7 +1052,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
         if draft_id:
             _verificar_vinculo_conversion(draft_id, docentry, intento.payload['Comments'])
         advertencias = diferencias_elaboracion(documento, intento.payload)
-        preparacion = {**intento.preparacion, 'verificacion_fechas': {
+        preparacion = {**intento.preparacion, 'valorizacion_esperada': esperado_valorizacion,
+            'verificacion_valorizacion': {'verificada': True, 'docentry': docentry,
+                                        'fecha_iso': timezone.now().isoformat()}, 'verificacion_fechas': {
             'docentry': docentry, 'verificadas': not advertencias,
             'diferencias': advertencias, 'fecha_iso': timezone.now().isoformat(),
         }}
@@ -1012,8 +1066,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 'advertencias_fechas': advertencias}
     except Exception as exc:
         mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
-        # Una validación local o un reintento de solo lectura no reclasifica el envío anterior.
-        if envio_iniciado:
+        # Un ingreso identificado conserva su DocEntry y queda pendiente de
+        # revisión si falla una lectura o una verificación posterior.
+        if envio_iniciado or docentry_conocido:
             respuesta_http = exc.response if isinstance(exc, HTTPError) else None
             codigo_http = respuesta_http.status_code if respuesta_http is not None else None
             error_sap = {}
@@ -1037,23 +1092,36 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                        and codigo_http in (400, 401, 403, 404, 422) and codigo_sap is not None)
             with transaction.atomic():
                 registro = INGRESO_SAP_SBH.objects.select_for_update().get(pk=intento.pk)
-                if registro.estado == 'ENVIANDO':
+                if registro.estado == 'ENVIANDO' or docentry_conocido:
                     prep = dict(registro.preparacion)
                     historial = list(prep.get('historial_cierre') or [])
-                    historial.append({
+                    entrada = {
                         'fecha_iso': timezone.now().isoformat(), 'usuario_id': usuario.pk,
                         'uuid': str(registro.clave), 'borrador_docentry': prep.get('borrador_docentry'),
                         'fase': fase, 'patch_http': patch_http, 'http': codigo_http if codigo_http is not None else conversion_http,
                         'codigo_sap': codigo_sap, 'error': mensaje, 'payload': registro.payload,
                         'resultado': 'RECHAZADO' if rechazo else 'INCIERTO',
-                    })
+                        'docentry': docentry_conocido,
+                    }
+                    anterior = historial[-1] if historial else {}
+                    if not docentry_conocido or any(anterior.get(campo) != entrada.get(campo)
+                                                   for campo in ('docentry', 'fase', 'error')):
+                        historial.append(entrada)
                     prep['historial_cierre'] = historial
+                    if esperado_valorizacion:
+                        prep['valorizacion_esperada'] = esperado_valorizacion
+                    if docentry_conocido:
+                        prep['verificacion_valorizacion'] = {'verificada': False, 'docentry': docentry_conocido,
+                            'fecha_iso': timezone.now().isoformat(), 'error': mensaje}
+                        registro.docentry = docentry_conocido
+                        if documento is not None:
+                            registro.respuesta = documento
                     if rechazo:
                         prep.pop('lotes_cierre', None)
                     registro.preparacion = prep
                     registro.estado = 'ERROR' if rechazo else 'INCIERTO'
                     registro.error = mensaje
-                    registro.save(update_fields=['estado', 'error', 'preparacion', 'actualizado'])
-        return {'success': False, 'message': mensaje}
+                    registro.save(update_fields=['estado', 'error', 'preparacion', 'docentry', 'respuesta', 'actualizado'])
+        return {'success': False, 'message': mensaje, 'docentry': docentry_conocido}
     finally:
         client.logout()

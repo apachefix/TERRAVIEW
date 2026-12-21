@@ -26,6 +26,7 @@ class FakeSapServiceLayerClient:
     def get_json(self, path, label):
         return {
             "CardCode": "P77424780",
+            "DocCurrency": "USD",
             "DocumentLines": [deepcopy(self.purchase_order_line)],
         }
 
@@ -72,11 +73,17 @@ class RecepcionEstanqueSbhUnidadDraftTests(SimpleTestCase):
             "MeasureUnit": "Toneladas Metricas",
             "UnitsOfMeasurment": 1,
             "LineTotal": Decimal("108177.09"),
+            "UnitPrice": Decimal('1239'), "DiscountPercent": 0, "Currency": "USD",
         }
 
     def _dependencies(self):
         FakeSapServiceLayerClient.purchase_order_line = self.linea
         stack = ExitStack()
+        stack.enter_context(patch.object(sap_recepcion, 'resolver_datos_documentales_estanque_sbh',
+            return_value={'tipo_recepcion': 'NACIONAL', 'fecha_vencimiento': '2027-01-01', 'fuentes': {}}))
+        stack.enter_context(patch('apps.home.services.sbh_transporte.cabecera', return_value={}))
+        stack.enter_context(patch('apps.integrations.sap_b1.recepcion_valorizacion.configuracion_moneda',
+            return_value={'moneda_local': 'USD', 'decimales': 2}))
         stack.enter_context(patch.object(
             sap_recepcion, "_latest_detail", return_value=self.detalle,
         ))
@@ -136,7 +143,8 @@ class RecepcionEstanqueSbhUnidadDraftTests(SimpleTestCase):
         self.assertEqual(source["peso_informado_guia_kg"], 16000)
         self.assertEqual(source["sap_quantity_unit"], "MT")
         self.assertEqual(source["quantity_conversion_factor"], 0.001)
-        self.assertEqual(line["LineTotal"], 108177.09)
+        self.assertNotIn('LineTotal', line)
+        self.assertEqual(line['UnitPrice'], 1239)
 
     def test_90000_kg_se_convierten_a_90_mt_y_exceden_saldo(self):
         self.peso_guia = "90000"

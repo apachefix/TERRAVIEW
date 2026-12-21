@@ -39,10 +39,12 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
             "LineNum": 1, "ItemCode": "950105", "OpenQuantity": 24,
             "Quantity": 24, "UoMCode": "MT", "LineStatus": "bost_Open",
             "LineTotal": 16927.93,
+            "UnitPrice": 100, "DiscountPercent": 0, "Currency": "USD",
+            "UnitsOfMeasurment": 1, "UoMEntry": 2,
         }
         self.client = MagicMock()
         self.client.get_json.return_value = {
-            "CardCode": "P77424780", "DocumentLines": [self.linea],
+            "CardCode": "P77424780", "DocCurrency": "USD", "DocumentLines": [self.linea],
         }
         self.client.post_draft.return_value = {
             "status_code": 201, "data": {"DocEntry": 9001, "DocNum": 9002},
@@ -52,6 +54,8 @@ class DraftRecepcionEstanqueSbhUdfTests(SimpleTestCase):
         from contextlib import ExitStack
 
         stack = ExitStack()
+        stack.enter_context(patch('apps.integrations.sap_b1.recepcion_valorizacion.configuracion_moneda',
+            return_value={'moneda_local': 'USD', 'decimales': 2}))
         stack.enter_context(patch.object(sap, "_latest_detail", return_value=self.detalle))
         stack.enter_context(patch.object(sap, "_resolve_doc_entry", return_value=6880))
         stack.enter_context(patch.object(sap, "_dato_valor", side_effect=lambda _c, code: "24000" if code == sap.CAMPO_PESO_INFORMADO_GUIA else ""))
