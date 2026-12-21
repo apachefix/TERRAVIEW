@@ -68,3 +68,16 @@ class OperacionNewJerseyProcesoAdmin(admin.ModelAdmin):
     list_display = ('id', 'ONJ_NID', 'ONJP_CTIPO', 'CI_NID', 'ONJP_CESTADO')
     list_filter = ('EP_NID', 'ONJP_CTIPO', 'ONJP_CESTADO')
     search_fields = ('ONJ_NID__id', 'CI_NID__id')
+
+
+@admin.register(ARCHIVO_CITACION_USUARIO_EMPRESA)
+class ArchivoCitacionUsuarioEmpresaAdmin(admin.ModelAdmin):
+    list_display = ('US_NID', 'EP_NID', 'habilitado', 'asignado_por', 'actualizado_en')
+    list_filter = ('EP_NID', 'habilitado')
+    search_fields = ('US_NID__username',)
+    raw_id_fields = ('US_NID', 'EP_NID')
+    readonly_fields = ('asignado_por', 'creado_en', 'actualizado_en')
+
+    def save_model(self, request, obj, form, change):
+        obj.asignado_por = request.user
+        super().save_model(request, obj, form, change)
