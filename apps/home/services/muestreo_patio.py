@@ -118,6 +118,8 @@ def camion_actual(citacion):
 
 
 def toma_actual(citacion, camion=None):
+    if camion is None and hasattr(citacion, '_toma_patio_precargada'):
+        return citacion._toma_patio_precargada
     camion = camion or camion_actual(citacion)
     if not camion:
         return None

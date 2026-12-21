@@ -19219,6 +19219,20 @@ def nombre_visible_paso_operacion(citacion, nombre_paso):
     return nombre_paso
 
 
+def etiqueta_espera_resultados_calidad(paso, completados, resultado_calidad):
+    if (paso == PASO_ANALISIS_CALIDAD
+            and PASO_TOMA_MUESTRA in completados
+            and not {PASO_ANALISIS_CALIDAD, PASO_RESULTADO_CALIDAD} & completados
+            and (resultado_calidad is None or (
+                resultado_calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE
+                and not resultado_calidad.RCO_FDETENCION_TEMPORIZADOR
+                and not resultado_calidad.RCO_FCIERRE
+                and not resultado_calidad.RCO_FRESOLUCION_FINAL
+            ))):
+        return 'En espera de resultados de calidad'
+    return None
+
+
 _CALIDAD_NO_PRECARGADA = object()
 
 
@@ -26122,6 +26136,8 @@ def inicio(request):
 
         if Empresa is None:
             return redirect('/seleccionar_empresa/')
+        if Empresa in (1, 2):
+            return redirect(f"{reverse('dashboard_grafico')}?{EMPRESA_ACTIVA_PARAM}={Empresa}")
 
         citaciones_despachos = CITACION.objects.filter(
             EP_NID_id=Empresa,
@@ -41274,7 +41290,17 @@ def SEGUIMIENTO_OPERACIONAL(request):
 
         nombre_flujo, pasos_config = obtener_pasos_operacion_citacion(citacion)
         nombres_pasos = [paso for paso, _ in pasos_config]
-        etapa_actual = resolver_estado_operacional_visible(citacion, pasos_config, completados)
+        calidad = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).first()
+        etapa_actual = resolver_estado_operacional_visible(
+            citacion, pasos_config, completados, resultado_calidad=calidad,
+        )
+        completados_ciclo = {
+            log.OPL_CPASO for log in logs_pasos
+            if log.EP_NID_id == Empresa and log.PL_NID_id == citacion.PL_NID_id
+            and log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
+        }
+        calidad_ciclo = calidad if calidad and calidad.EP_NID_id == Empresa and calidad.PL_NID_id == citacion.PL_NID_id else None
+        etiqueta_estado = etiqueta_espera_resultados_calidad(etapa_actual, completados_ciclo, calidad_ciclo) or etapa_actual
         responsable_actual = next((
             ', '.join(responsables)
             for nombre_paso, responsables in pasos_config
@@ -41379,7 +41405,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
             'numero_guia': numero_guia,
             'tipo_citacion': tipo_citacion or 'RECEPCION',
             'tipo_citacion_label': tipo_citacion_label,
-            'estado_actual': salida_temporal.get('estado_actual', etapa_actual),
+            'estado_actual': salida_temporal.get('estado_actual', etiqueta_estado),
             'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
             'salida_temporal': salida_temporal,
             'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,
@@ -41406,7 +41432,7 @@ def SEGUIMIENTO_OPERACIONAL(request):
                 'hora_llegada_destino': detalle_despacho.get('hora_llegada_destino', ''),
                 'ingreso_autorizado': timezone.localtime(log_autorizacion.LOG_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M') if log_autorizacion and log_autorizacion.LOG_FFECHAREGISTRO else '',
                 'tiempo_planta': formatear_duracion_planta(log_autorizacion.LOG_FFECHAREGISTRO if log_autorizacion else None),
-                'etapa_actual': salida_temporal.get('estado_actual', etapa_actual),
+                'etapa_actual': salida_temporal.get('estado_actual', etiqueta_estado),
                 'responsable_actual': salida_temporal.get('responsable_actual', responsable_actual),
                 'salida_temporal': salida_temporal,
                 'estado_accion_toma_muestra': accion_toma_muestra if accion_toma_muestra and accion_toma_muestra.get('registrada') else None,

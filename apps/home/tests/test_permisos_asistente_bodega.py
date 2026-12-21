@@ -87,16 +87,16 @@ class PermisosAsistenteBodegaTests(TestCase):
     def test_a_inicio_y_ver_planta_permitidos(self):
         self.activar(self.bodega, 1)
 
-        self.assertEqual(self.client.get(reverse('home')).status_code, 200)
+        self.assertRedirects(self.client.get(reverse('home')), reverse('dashboard_grafico') + '?_empresa_id=1')
         self.assertEqual(self.client.get(reverse('dashboard_grafico')).status_code, 200)
 
     def test_b_c_d_h_i_j_menu_operativo_visible_y_sin_administracion(self):
         request = self.request()
 
         html = render_to_string('includes/component-navbar-inner.html', request=request)
+        self.assertNotIn('Panel principal', html)
 
         for texto in (
-            'Panel principal',
             'Ver planta',
             'Ingreso de cami&oacute;n',
             'Control de cami&oacute;n',

@@ -16,8 +16,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from apps.home.models import (
-    CITACION, DATO_OPERACION, DETALLE_SECUENCIA, EMPRESA, ESTANQUE_RESERVA,
-    ETAPA_LOG, OPERACION_PLANTA_LOG, SYSLOGGER, ZONA,
+    CAMION_PATIO, CITACION, DATO_OPERACION, DETALLE_SECUENCIA, EMPRESA, ESTANQUE_RESERVA,
+    ETAPA_LOG, MUESTREO_PATIO, OPERACION_PLANTA_LOG, SYSLOGGER, ZONA,
 )
 from .mapa_operacional_config import (
     ESTANQUES_CONFIRMADOS, REGLAS, REGLAS_ETAPA, ZONAS_FISICAS, zonas_configuradas,
@@ -122,6 +122,7 @@ def _zona_y_reloj(citacion, paso, reglas, datos, calidad, logs, etapa_log, pasos
 
 def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
     from apps.home import views
+    from .muestreo_patio import patente_actual
     comienzo = perf_counter()
     ahora = timezone.now()
     zonas = zonas_configuradas()
@@ -168,7 +169,8 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
         for d in DATO_OPERACION.objects.filter(
             CI_NID_id__in=ids, EP_NID_id=empresa_id,
             SC_NID_id=F('CI_NID__SC_NID_id'), CAMP_NID__EP_NID_id=empresa_id,
-            CAMP_NID__CA_CCODIGO__in=CAMPOS,
+            CAMP_NID__CA_CCODIGO__in=(*CAMPOS, views.CAMPO_APROBAR_INICIO_CARGA,
+                                      views.CAMPO_REVISION_CONFORMIDAD_SBH),
         ).select_related('CAMP_NID').order_by('id'):
             datos[d.CI_NID_id].append(d)
         for r in ESTANQUE_RESERVA.objects.filter(
@@ -176,6 +178,26 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
             ER_CESTADO='OCUPADO',
         ).order_by('ER_FFECHA_ASIGNACION', 'id'):
             reservas[r.CI_NID_id].append(r)
+
+    # Reuse the operational resolver's preloaded data, including the current patio sample.
+    ids_patio = [c.id for c in soportadas if views.es_flujo_recepcion_estanque_sbh(c)
+                 and c.CI_BMUESTREO_PATIO is True]
+    muestras_patio = {}
+    if ids_patio:
+        camiones_patio = {}
+        for camion in CAMION_PATIO.objects.filter(
+            EP_NID_id=empresa_id, CI_NID_id__in=ids_patio,
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION,
+            US_ASOCIA_ID__isnull=False, CPA_FFECHAASOCIACION__isnull=False,
+        ).order_by('-CPA_FFECHAASOCIACION', '-id'):
+            camiones_patio.setdefault(camion.CI_NID_id, camion)
+        for muestra in MUESTREO_PATIO.objects.filter(
+            EP_NID_id=empresa_id, CI_NID_id__in=camiones_patio,
+            CPA_NID_id__in=[camion.id for camion in camiones_patio.values()],
+        ).select_related('usuario_resultado'):
+            camion = camiones_patio[muestra.CI_NID_id]
+            if muestra.CPA_NID_id == camion.id and muestra.patente == patente_actual(camion):
+                muestras_patio[muestra.CI_NID_id] = muestra
 
     camiones = []
     for c in soportadas:
@@ -187,6 +209,10 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
         detalle = por_etapa.get(tecnico.ET_NID_id) if tecnico else next((d for d in ds if d.SE_NPASO == 1), None)
         etapa = detalle.ET_NID if detalle else None
         adaptada = CitacionPrecargada(c, etapa)
+        valores = {d.CAMP_NID.CA_CCODIGO: d for d in datos[c.id]}
+        adaptada._dato_inspeccion_inicio_carga_precargado = valores.get(views.CAMPO_APROBAR_INICIO_CARGA)
+        adaptada._revision_conformidad_operacion_precargada = _json(valores.get(views.CAMPO_REVISION_CONFORMIDAD_SBH))
+        adaptada._toma_patio_precargada = muestras_patio.get(c.id)
         _, pasos_config = views.obtener_pasos_operacion_citacion(adaptada)
         pasos = [p for p, _ in pasos_config]
         completados = {l.OPL_CPASO for l in logs[c.id] if l.OPL_CESTADO == 'COMPLETADO'}
@@ -205,7 +231,6 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
             override = REGLAS_ETAPA.get((empresa_id, cod, etapa.ET_CCODIGO, paso))
             if override:
                 reglas[paso] = override
-        valores = {d.CAMP_NID.CA_CCODIGO: d for d in datos[c.id]}
         zona, inicio, fin, fuente = _zona_y_reloj(adaptada, paso, reglas, valores, calidad, logs[c.id], abierto, pasos)
         operacional = _relacion(c, 'detalle_operacional')
         despacho = _relacion(c, 'detalle_despacho')
@@ -236,7 +261,10 @@ def obtener_estado_mapa_operacional(empresa_id, *, secuencias_permitidas=None):
             'empresa': c.EP_NID.EP_CRAZONSOCIAL, 'tipo': c.CI_CTIPO,
             'color': 'verde' if c.CI_CTIPO == 'RECEPCION' else 'azul',
             'secuencia_id': c.SC_NID_id, 'secuencia': cod, 'secuencia_nombre': c.SC_NID.SE_CNOMBRE,
-            'etapa': views.nombre_visible_paso_operacion(adaptada, paso), 'paso_operacional': paso,
+            'etapa': (views.etiqueta_espera_resultados_calidad(paso, completados, calidad)
+                      or views.nombre_visible_paso_operacion(adaptada, paso)),
+            'paso_operacional': paso,
+            'responsable': ', '.join(next((responsables for nombre, responsables in pasos_config if nombre == paso), [])),
             'etapa_id': etapa.id if etapa else None, 'etapa_codigo': etapa.ET_CCODIGO if etapa else None,
             'detalle_secuencia_id': detalle.id if detalle else None, 'paso_tecnico': detalle.SE_NPASO if detalle else None,
             'zona': zona, 'zona_operacional': zona_operacional, 'estado': c.CI_CESTADO,

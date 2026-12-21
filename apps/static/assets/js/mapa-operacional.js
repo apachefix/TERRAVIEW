@@ -38,7 +38,7 @@
     const list = el('detalle-datos'); list.replaceChildren();
     const fields = [
       ['Empresa', t.empresa], ['Tipo', t.tipo], ['Secuencia', `${t.secuencia_nombre} (${t.secuencia})`],
-      ['Etapa actual', t.etapa], ['Zona', zones.get(t.zona)?.config.nombre || t.zona],
+      ['Etapa actual', t.etapa], ['Responsable', t.responsable], ['Zona', zones.get(t.zona)?.config.nombre || t.zona],
       ['Estado', t.estado], ['Tiempo en etapa', duration(t)], ['Inicio', timestamp(t.inicio_etapa)],
       ['Producto', t.producto], ['Transportista', t.transportista], ['Conductor', t.conductor],
       ['Estanque origen', t.estanque_origen], ['Estanque destino', t.estanque_destino], ['Documento', t.documento]
@@ -52,8 +52,7 @@
     el('trazabilidad').href = t.trazabilidad_url;
     if (reveal) {
       el('detalle-titulo').focus({preventScroll: true});
-      root.querySelector('.mapa-lateral').scrollTo(0, 0);
-      if (innerWidth <= 850) el('detalle').scrollIntoView({block: 'center', behavior: 'smooth'});
+      el('detalle').scrollIntoView({block: 'center', behavior: 'smooth'});
     }
   }
   function distribute(zone, occupants) {
@@ -94,6 +93,7 @@
     const viewport = el('visor');
     viewport.scrollTo({left: section.offsetLeft + section.offsetWidth / 2 - viewport.clientWidth / 2,
       top: section.offsetTop + section.offsetHeight / 2 - viewport.clientHeight / 2});
+    section.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
   }
   function truckList(data) {
     for (const [id, row] of rows) {
@@ -277,18 +277,16 @@
   el('cerrar').addEventListener('click', () => detail(null));
   el('refrescar').addEventListener('click', refresh);
   function fitWidth() {
-    const img = el('imagen'), v = el('visor');
-    const ratio = (img.naturalWidth || 1786) / (img.naturalHeight || 2526);
-    return Math.max(1, Math.min(v.clientWidth - 2, (v.clientHeight - 2) * ratio));
+    return Math.max(1, el('visor').clientWidth);
   }
   function layoutMap() {
     const viewport = el('visor');
-    const fullscreen = document.fullscreenElement === root;
-    const top = viewport.getBoundingClientRect().top + (fullscreen ? root.scrollTop : window.scrollY);
-    const height = innerWidth <= 850 ? 540 : Math.min(950, Math.max(400, innerHeight - top - 34));
-    viewport.style.height = `${height}px`;
-    root.style.setProperty('--mapa-view-height', `${height}px`);
-    const width = fitWidth() * zoom;
+    const img = el('imagen');
+    const ratio = (img.naturalWidth || 1786) / (img.naturalHeight || 2526);
+    const baseWidth = fitWidth();
+    // The viewer fits the full portrait plan at 100%; zoom scrolls within it.
+    viewport.style.height = `${Math.ceil(baseWidth / ratio) + 2}px`;
+    const width = baseWidth * zoom;
     el('lienzo').style.maxWidth = 'none';
     el('lienzo').style.width = `${width}px`;
     el('lienzo').dataset.compacto = String(width < 1100);

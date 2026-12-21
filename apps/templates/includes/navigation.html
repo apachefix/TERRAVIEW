@@ -263,7 +263,10 @@
                 }
 
                 sessionStorage.setItem('empresa_ventana_id', empresaIdNormalizada);
-                const url = new URL(window.location.href);
+                let url = new URL(window.location.href);
+                if (url.pathname === "{% url 'dashboard_grafico' %}" || url.pathname === "{% url 'home' %}") {
+                    url = new URL("{% url 'home' %}", window.location.origin);
+                }
                 url.searchParams.set(EMPRESA_PARAM, empresaIdNormalizada);
                 window.location.href = url.toString();
             };
