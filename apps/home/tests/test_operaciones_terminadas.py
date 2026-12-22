@@ -1,4 +1,8 @@
+import json
+import uuid
 from datetime import time, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -7,7 +11,8 @@ from django.utils import timezone
 
 from apps.home import views
 from apps.home.models import (
-    CALENDARIO, CITACION, DETALLE_SECUENCIA, EMPRESA, ETAPA,
+    CALENDARIO, CAMION_PATIO, CITACION, CITACION_DETALLE_OPERACIONAL, DETALLE_SECUENCIA, EMPRESA, ETAPA,
+    INGRESO_SAP_SBH,
     OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO, PLANIFICACION, SECUENCIA,
     SYSLOGGER, USERS_EMPRESA,
 )
@@ -323,6 +328,71 @@ class OperacionesTerminadasTests(TestCase):
         self.client.force_login(self.operador)
         ids = self.ids(self.client.get(self.url(self.terramar, 'RECEPCION', True)))
         self.assertLess(ids.index(self.citaciones[(1, 'RECEPCION', 'terminada')].id), ids.index(self.antigua.id))
+
+    def test_get_estanque_autorizado_con_sal_sin_pdf_conserva_confirmacion_porteria(self):
+        from apps.home.services import ingreso_sap_sbh
+
+        citacion = self.citaciones[(2, 'RECEPCION', 'activa')]
+        referencia = self.crear_citacion(self.sbh, citacion.PL_NID, citacion.SC_NID, 'RECEPCION', 3)
+        self.habilitar(referencia)
+        for cita in (citacion, referencia):
+            cita.CI_BMUESTREO_PATIO = False
+            cita.CI_CTIPODOCUMENTO = 'GD'
+            cita.save(update_fields=['CI_BMUESTREO_PATIO', 'CI_CTIPODOCUMENTO'])
+            CITACION_DETALLE_OPERACIONAL.objects.create(
+                CI_NID=cita, EP_NID=self.sbh, CDO_CORIGEN='planificacion',
+                CDO_CALMACEN_DESTINO='SBH', CDO_CESTANQUE_DESTINO='TK05',
+                CDO_BREQUIERE_APERTURA_LOTE=False,
+            )
+            CAMION_PATIO.objects.create(
+                EP_NID=self.sbh, CI_NID=cita, CPA_CPATENTE='QA4020',
+                CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION, US_GUARDIA_ID=self.guardia,
+            )
+            for paso, _ in views.obtener_pasos_operacion_citacion(cita)[1]:
+                if paso == views.PASO_CONFIRMAR_SALIDA:
+                    break
+                self.log(cita, paso, self.operador)
+            views.guardar_dato_operacion_codigo(cita, views.CAMPO_AUTORIZAR_SALIDA, json.dumps({
+                'recepcion_conforme': 'SI', 'usuario': self.operador.username,
+                'fecha_hora': '21/12/2026 20:24',
+            }), self.operador)
+            INGRESO_SAP_SBH.objects.create(CI_NID=cita, clave=uuid.uuid4(), estado='CONFIRMADO',
+                docentry=90001 + cita.pk, respuesta={'DocNum': 90002 + cita.pk},
+                preparacion={'borrador_docentry': 700 + cita.pk, 'borrador_estado': 'CONFIRMADO'})
+            self.assertEqual(views.obtener_paso_activo_operacion(cita)[:2],
+                             (views.PASO_CONFIRMAR_SALIDA, ['GUARDIA PORTERIA']))
+
+        with TemporaryDirectory() as carpeta:
+            nombre = 'COM_SAL_QA4020_26_12_21_20_20.pdf'
+            views.guardar_dato_operacion_codigo(citacion, views._codigo_campo_ticket_pesaje('SAL'), json.dumps({
+                'citacion_id': citacion.pk, 'patente': 'QA4020', 'tipo_ticket': 'SAL',
+                'paso_operacion': 'Pesaje Salida', 'folio': 'QA-356008', 'peso_neto': 27630,
+                'nombre_archivo_pdf': nombre, 'ruta_real_pdf': str(Path(carpeta) / nombre),
+            }), self.operador)
+            self.assertFalse(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'))
+            with self.assertRaisesRegex(ValueError, 'Falta el ticket confirmado'):
+                ingreso_sap_sbh.peso_efectivo_kg(citacion)
+            cantidad_logs = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion).count()
+            for usuario, caso, puede_confirmar in ((self.guardia, citacion, True),
+                                                   (self.operador, citacion, False),
+                                                   (self.guardia, referencia, True)):
+                with self.subTest(usuario=usuario.username, citacion=caso.pk):
+                    self.client.force_login(usuario)
+                    respuesta = self.client.get(reverse('operacion_planta_citacion', args=[caso.pk]),
+                                                {'empresa_id': 2, '_empresa_id': 2})
+                    self.assertEqual(respuesta.status_code, 200)
+                    pasos = {paso['nombre']: paso for paso in respuesta.context['pasos']}
+                    self.assertTrue(pasos[views.PASO_CONFIRMAR_SALIDA]['activo'])
+                    self.assertEqual(pasos[views.PASO_CONFIRMAR_SALIDA]['puede_editar'], puede_confirmar)
+                    self.assertIsNone(pasos[views.PASO_AUTORIZAR_SALIDA]['ingreso_sbh_preparacion_cierre'])
+                    if puede_confirmar:
+                        self.assertContains(respuesta, 'class="op-confirmar-salida-form"')
+                    else:
+                        self.assertNotContains(respuesta, 'class="op-confirmar-salida-form"')
+            self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion).count(), cantidad_logs)
+            self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=views.PASO_CONFIRMAR_SALIDA).exists())
+            citacion.refresh_from_db()
+            self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
 
     def test_detalle_terminado_es_solo_lectura_y_backend_rechaza_post(self):
         self.client.force_login(self.operador)

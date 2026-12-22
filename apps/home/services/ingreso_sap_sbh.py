@@ -207,21 +207,31 @@ def presentacion_cierre(citacion):
     requisito = apertura.requisito(citacion, solo_planificacion=True)
     preparacion = registro.preparacion if registro else {}
     lotes = preparacion.get('lotes_cierre') or {}
-    ajuste = {}
-    if requisito is True and ticket and registro:
+    peso_efectivo = None
+    error_peso = ''
+    if ticket:
         try:
-            cantidad, unidad = _cantidad_validada(citacion, peso_efectivo_kg(citacion, registro), registro,
+            peso_efectivo = peso_efectivo_kg(citacion, registro)
+        except ValueError as exc:
+            # Un ticket registrado puede perder vigencia o dejar de estar disponible.
+            # La presentación conserva la evidencia y el error sin abortar el GET.
+            error_peso = str(exc)
+    ajuste = {}
+    vigente = False
+    if requisito is True and peso_efectivo is not None and registro:
+        try:
+            cantidad, unidad = _cantidad_validada(citacion, peso_efectivo, registro,
                                                  validar_saldo=False)
             ajuste = _ajuste_lotes_cierre(citacion, registro, apertura.cargar(citacion), cantidad, unidad)
+            vigente = bool(lotes and not ajuste['pendiente']
+                           and lotes.get('fuentes') == _fuentes_cierre(citacion, registro))
         except Exception as exc:
             ajuste = {'pendiente': True, 'motivos': exc.messages if isinstance(exc, ValidationError) else [str(exc)]}
-    vigente = bool(requisito is True and ticket and registro and lotes
-                   and ajuste and not ajuste['pendiente']
-                   and lotes.get('fuentes') == _fuentes_cierre(citacion, registro))
     return {
         'qa_manual': qa_peso_manual_habilitado(),
         'peso_ticket_kg': str(ticket or ''),
-        'peso_efectivo_kg': str(peso_efectivo_kg(citacion, registro)) if ticket else '',
+        'peso_efectivo_kg': str(peso_efectivo) if peso_efectivo is not None else '',
+        'error_peso': error_peso,
         'peso_prueba': preparacion.get('peso_prueba_sap') or {},
         'requiere_apertura': requisito,
         'lotes_preparados': lotes if vigente else {},

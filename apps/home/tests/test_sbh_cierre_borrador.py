@@ -148,6 +148,23 @@ class CierreBorradorTests(TransactionTestCase):
         with self.assertRaisesRegex(ValueError, 'Falta el ticket confirmado'):
             s.peso_efectivo_kg(self.citacion)
 
+    def test_presentacion_de_sal_registrado_sin_pdf_informa_error_sin_relajar_validacion(self):
+        nombre = 'COM_SAL_QA1234_26_12_21_20_20.pdf'
+        views.guardar_dato_operacion_codigo(self.citacion, views._codigo_campo_ticket_pesaje('SAL'), json.dumps({
+            'folio': 'QA-356008', 'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida',
+            'citacion_id': self.citacion.pk, 'patente': self.truck.CPA_CPATENTE,
+            'peso_neto': 27630, 'nombre_archivo_pdf': nombre, 'ruta_real_pdf': '',
+        }), self.cd)
+        with patch.object(s.apertura, 'requisito', return_value=False):
+            datos = s.presentacion_cierre(self.citacion)
+        self.assertEqual(datos['ticket_nombre'], nombre)
+        self.assertEqual(datos['peso_ticket_kg'], '27630')
+        self.assertEqual(datos['peso_efectivo_kg'], '')
+        self.assertIn('Falta el ticket confirmado', datos['error_peso'])
+        self.assertFalse(datos['preparacion_vigente'])
+        with self.assertRaisesRegex(ValueError, 'Falta el ticket confirmado'):
+            s.peso_efectivo_kg(self.citacion)
+
     def test_presentacion_con_sal_valido_conserva_nombre_y_peso(self):
         nombre = 'COM_SAL_QA1234_26_12_03_09_26.pdf'
         for tipo, paso, archivo in (

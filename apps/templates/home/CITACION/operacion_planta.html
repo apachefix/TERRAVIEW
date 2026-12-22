@@ -4995,8 +4995,11 @@
                                             <div class="op-lab-panel mb-3 operacion-sbh-preparacion-cierre">
                                                 <div class="op-lab-title">Peso y lotes para ingreso SAP</div>
                                                 {% if paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg %}
-                                                <div>Ticket SAL confirmado: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>
+                                                <div>Ticket SAL {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}registrado{% else %}confirmado{% endif %}: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>
                                                     {% if paso.ingreso_sbh_preparacion_cierre.ticket_nombre %}({{ paso.ingreso_sbh_preparacion_cierre.ticket_nombre }}){% endif %}</div>
+                                                {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}
+                                                <div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.ingreso_sbh_preparacion_cierre.error_peso }}</div>
+                                                {% else %}
                                                 {% if paso.ingreso_sbh_preparacion_cierre.qa_manual %}
                                                 <label class="d-block mt-2" for="peso-neto-sap-{{ paso.orden }}">Peso neto para SAP (kg) — prueba QA</label>
                                                 <input id="peso-neto-sap-{{ paso.orden }}" class="form-control op-sbh-peso-neto-sap" type="number" min="0.001" step="0.001"
@@ -5026,6 +5029,7 @@
                                                 {% for fila in paso.ingreso_sbh_preparacion_cierre.lotes_preparados.filas %}<tr><td>{{ fila.codigo }}</td><td>{{ fila.original }} {{ fila.unidad_original|default:paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.ajustada }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.elaboracion }}</td><td>{{ fila.vencimiento }}</td><td>{{ fila.sui }}</td><td>{{ fila.item_serna }}</td></tr>{% endfor %}
                                                 </tbody></table></div>
                                                 {% else %}<div class="alert alert-warning mt-2 mb-0">Prepare o recalcule los lotes SAP antes de autorizar la salida.</div>{% endif %}
+                                                {% endif %}
                                                 {% endif %}
                                                 {% else %}
                                                 <div class="text-muted">Pesaje Salida pendiente</div>

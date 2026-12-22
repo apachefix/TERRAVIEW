@@ -35316,7 +35316,12 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'requiere_update_sap_recepcion': bool(sap_update_recepcion),
             'sap_update_recepcion': sap_update_recepcion,
             'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
-            'ingreso_sbh_preparacion_cierre': ingreso_sbh.presentacion_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'ingreso_sbh_preparacion_cierre': (
+                ingreso_sbh.presentacion_cierre(citacion)
+                if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA
+                and nombre_paso not in pasos_completados and not (autorizar_salida or {}).get('registrada')
+                else None
+            ),
             'borrador_sbh_cierre': get_goods_receipt_draft_guide_status(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
             'permite_generar_lote_sap_recepcion': False,
             'sin_lote_sap_recepcion': bool(es_recepcion_estanque_sbh and nombre_paso == PASO_AUTORIZAR_SALIDA),
