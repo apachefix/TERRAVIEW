@@ -281,6 +281,41 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()
 
+    def test_nombre_transportista_vacio_bloquea_cierre_y_reintenta_mismo_borrador(self):
+        self.borrador['U_NXNombreTransporte'] = ''
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('SAP no guardó el nombre del transportista', respuesta.json()['message'])
+        self._sin_confirmacion()
+        self.assertEqual(self.registro.estado, 'ERROR')
+        self.assertEqual(self.registro.preparacion['borrador_docentry'], self.borrador_id)
+        self.assertEqual(self.registro.preparacion['borrador_estado'], 'INCIERTO')
+        self.assertEqual(self.registro.preparacion['borrador_respuesta']['U_NXNombreTransporte'], '')
+        self.client_sap.patch_json.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+        self.borrador['U_NXNombreTransporte'] = self.original['U_NXNombreTransporte']
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self._confirmado()
+        self.assertEqual(self.registro.preparacion['borrador_estado'], 'CONFIRMADO')
+        self.assertNotIn('borrador_diferencias_transporte', self.registro.preparacion)
+        self.client_sap.post_json.assert_called_once()
+        self.client_sap.post_draft.assert_not_called()
+
+    def test_nombre_se_pierde_en_patch_bloquea_antes_de_convertir(self):
+        def parche_con_perdida(*args, **kwargs):
+            respuesta = self._parchear(*args, **kwargs)
+            self.borrador['U_NXNombreTransporte'] = None
+            return respuesta
+        self.client_sap.patch_json.side_effect = parche_con_perdida
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('SAP no guardó el nombre del transportista', respuesta.json()['message'])
+        self._sin_confirmacion()
+        self.assertEqual(self.registro.estado, 'ERROR')
+        self.client_sap.patch_json.assert_called_once()
+        self.client_sap.post_json.assert_not_called()
+
     def test_con_apertura_sin_sui_bloquea_antes_de_contabilizar(self):
         self.detalle.CDO_BREQUIERE_APERTURA_LOTE = True
         self.detalle.save(update_fields=['CDO_BREQUIERE_APERTURA_LOTE'])

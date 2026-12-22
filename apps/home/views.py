@@ -16985,11 +16985,12 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         and usuario_puede_actualizar_borrador_sap_recepcion(citacion, usuario)
     )
     contexto.update({
-        'visible': bool(draft_existente or tiene_permiso),
+        'visible': bool(draft_existente or tiene_permiso or estado.get('diferencias_transporte')),
         'habilitado': bool(tiene_permiso and not draft_existente),
         'draft_existente': draft_existente,
         'docentry': estado.get('docentry'),
         'docnum': estado.get('docnum'),
+        'error_transporte': estado.get('sap_error_message') if estado.get('diferencias_transporte') else '',
     })
     return contexto
 
@@ -17782,6 +17783,11 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
             )
             if error_saldo is not None:
                 return error_saldo
+            if ingreso_sbh.aplica(citacion) and not ingreso_sbh.requiere_calidad_planta(citacion):
+                estado_borrador = get_goods_receipt_draft_guide_status(citacion)
+                if not estado_borrador.get('sent'):
+                    return JsonResponse({'success': False, 'message': estado_borrador.get('sap_error_message')
+                                         or 'Genere y verifique el Borrador SAP antes de enviar a Guardia.'}, status=409)
             if requiere_borrador_sap_recepcion_para_avanzar(citacion):
                 estado_borrador_recepcion = estado_sap_recepcion_para_citacion(citacion)
                 if not estado_borrador_recepcion.get('sent') or not estado_borrador_recepcion.get('docentry'):
@@ -17872,8 +17878,6 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
         if ingreso_sbh.requiere_calidad_planta(citacion):
             if not ingreso_sbh.confirmacion_documental_vigente(citacion):
                 return JsonResponse({'success': False, 'message': 'Confirme el estanque y los documentos antes de enviar a Guardia.'}, status=409)
-        elif ingreso_sbh.aplica(citacion) and not get_goods_receipt_draft_guide_status(citacion).get('sent'):
-            return JsonResponse({'success': False, 'message': 'Genere y verifique el Borrador SAP antes de enviar a Guardia.'}, status=409)
         try:
             citacion, etapa_origen, etapa_destino, notificaciones_resueltas = (
                 _avanzar_asistente_cd_bloqueado(
@@ -37347,8 +37351,14 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
             logger.exception('No fue posible decidir calidad manual para citacion %s.', citacion.pk)
             return JsonResponse({'success': False, 'message': 'No fue posible registrar la decision de Calidad.'}, status=500)
 
+        advertencia_borrador = ''
+        if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and ingreso_sbh.requiere_calidad_planta(citacion):
+            estado_borrador = get_goods_receipt_draft_guide_status(citacion)
+            if estado_borrador.get('diferencias_transporte'):
+                advertencia_borrador = estado_borrador.get('sap_error_message', '')
         return JsonResponse({
             'success': True,
+            'advertencia_borrador': advertencia_borrador,
             'message': (
                 'Calidad aprobada correctamente.'
                 if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO
@@ -37550,6 +37560,12 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
             'success': False,
             'message': f'Solo lectura: este paso corresponde a {" / ".join(responsables_paso)}'
         }, status=403)
+
+    if ingreso_sbh.aplica(citacion):
+        estado_borrador = get_goods_receipt_draft_guide_status(citacion)
+        if estado_borrador.get('diferencias_transporte') and not estado_borrador.get('sent'):
+            return JsonResponse({'success': False, 'message': estado_borrador['sap_error_message'],
+                                 'docentry': estado_borrador.get('docentry')}, status=409)
 
     sitio_descarga = request.POST.get('sitio_descarga')
     bomba_descarga = request.POST.get('bomba_descarga')

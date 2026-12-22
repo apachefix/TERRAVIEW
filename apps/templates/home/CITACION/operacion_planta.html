@@ -3591,16 +3591,22 @@
                                                         &middot; DocNum: {{ sap_recepcion_reintento_manual.docnum|default:'-' }}
                                                     </div>
                                                 {% else %}
+                                                    {% if sap_recepcion_reintento_manual.error_transporte %}
+                                                    <div class="alert alert-danger" role="alert">
+                                                        {{ sap_recepcion_reintento_manual.error_transporte }}<br>
+                                                        DocEntry: {{ sap_recepcion_reintento_manual.docentry|default:'-' }}
+                                                    </div>
+                                                    {% endif %}
                                                     <p class="text-muted mb-3">
                                                         Recuperaci&oacute;n operativa sujeta a permisos, etapa y Calidad aprobada.
-                                                        Reintenta la creaci&oacute;n del borrador SAP sin avanzar etapas.
+                                                        {% if sap_recepcion_reintento_manual.docentry %}Concilia el borrador SAP asociado.{% else %}Reintenta la creaci&oacute;n del borrador SAP.{% endif %}
                                                     </p>
                                                     {% if sap_recepcion_reintento_manual.habilitado and paso.activo %}
                                                     <button type="button"
                                                             class="btn btn-outline-warning btn-reintentar-draft-sap-recepcion"
-                                                            data-citacion="{{ citacion.id }}">
+                                                            data-citacion="{{ citacion.id }}" data-docentry="{{ sap_recepcion_reintento_manual.docentry|default:'' }}">
                                                         <i class="fas fa-redo-alt mr-1"></i>
-                                                        Reintentar creaci&oacute;n Draft SAP
+                                                        {% if sap_recepcion_reintento_manual.docentry %}Conciliar borrador SAP{% else %}Reintentar creaci&oacute;n Draft SAP{% endif %}
                                                     </button>
                                                     {% endif %}
                                                 {% endif %}
@@ -3739,7 +3745,7 @@
 
                                             {% if paso.activo and paso.puede_editar and not paso.preparacion_descarga.usuario %}
                                                 <div class="op-discharge-actions">
-                                                    <button type="button" class="op-glass-button is-secondary btn-guardar-preparacion-descarga" data-paso="{{ paso.nombre }}">
+                                                    <button type="button" class="op-glass-button is-secondary btn-guardar-preparacion-descarga" data-paso="{{ paso.nombre }}" {% if sap_recepcion_reintento_manual.error_transporte %}disabled{% endif %}>
                                                         <i class="op-glass-icon fas fa-arrow-right"></i>
                                                         Guardar y enviar a ciclo descarga
                                                     </button>
@@ -4920,7 +4926,7 @@
                                                 <strong>Ingreso definitivo:</strong> DocEntry {{ paso.ingreso_sbh_cierre.docentry|default:'Pendiente' }}
                                                 · DocNum {{ paso.ingreso_sbh_cierre.docnum|default:'—' }}
                                                 · Verificación: {{ paso.ingreso_sbh_cierre.estado|default:'Pendiente' }}
-                                                {% if paso.ingreso_sbh_cierre.error %}<div class="text-danger">{{ paso.ingreso_sbh_cierre.error }}</div>{% endif %}
+                                                {% if paso.ingreso_sbh_cierre.error %}<div class="text-danger">{{ paso.ingreso_sbh_cierre.error }}</div>{% elif paso.borrador_sbh_cierre.sap_error_message %}<div class="text-danger">{{ paso.borrador_sbh_cierre.sap_error_message }}</div>{% endif %}
                                                 {% if not paso.autorizar_salida.registrada and not paso.ingreso_sbh_cierre.docentry %}
                                                 <div>Autorizar salida convierte el borrador con el peso neto real y los lotes.</div>
                                                 {% endif %}
@@ -6353,8 +6359,8 @@
 
         Swal.fire({
             icon: 'warning',
-            title: 'Reintentar creación Draft SAP',
-            html: '<p>Se reintentará la creación del borrador SAP para la citación <strong>#' +
+            title: button.data('docentry') ? 'Conciliar borrador SAP' : 'Reintentar creación Draft SAP',
+            html: '<p>' + (button.data('docentry') ? 'Se verificará el borrador SAP asociado a la citación ' : 'Se reintentará la creación del borrador SAP para la citación ') + '<strong>#' +
                 escapeHtml(button.data('citacion')) +
                 '</strong>.</p><p class="mb-0">Esta acción no avanzará el proceso operacional.</p>',
             showCancelButton: true,
@@ -8465,7 +8471,7 @@
                     calidadBox.find('.op-lab-result-card').html(detalle.join('<br>'));
                 }
 
-                Swal.fire({ icon: 'success', title: 'Resultado registrado', text: response.message || 'Resultado de calidad registrado.' }).then(function () {
+                Swal.fire({ icon: response.advertencia_borrador ? 'warning' : 'success', title: 'Resultado registrado', text: response.advertencia_borrador || response.message || 'Resultado de calidad registrado.' }).then(function () {
                     location.reload();
                 });
             },

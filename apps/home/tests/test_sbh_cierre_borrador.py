@@ -534,7 +534,10 @@ class CierreBorradorTests(TransactionTestCase):
     def test_url_modal_patio_aprobado_solo_borrador(self):
         self._probar_modal(True)
 
-    def _probar_modal(self, patio):
+    def test_modal_concilia_nombre_transportista_sin_otro_post(self):
+        self._probar_modal(True, nombre_perdido=True)
+
+    def _probar_modal(self, patio, nombre_perdido=False):
         from apps.home.services import muestreo_patio as mp
         self.citacion.CI_BMUESTREO_PATIO = True
         self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
@@ -547,9 +550,16 @@ class CierreBorradorTests(TransactionTestCase):
         self.client.force_login(self.cd)
         payload=copy.deepcopy(self.payload)
         payload['DocumentLines'][0].pop('BatchNumbers')
+        if nombre_perdido:
+            payload.update(U_NXRutTransporte='76000000-0', U_NXNombreTransporte='TRANSPORTES Y SERVICIOS LOGÍSTICOS DEL SUR LIMITADA QA',
+                           U_NXRutChofer='12345678-5', U_NXNombreChofer='Conductor QA', U_NXTelefonoChofer='+56912345678',
+                           U_NXPatente='QA1234', U_NXSemi='QA5678')
+        guardado = copy.deepcopy(payload)
+        if nombre_perdido:
+            guardado['U_NXNombreTransporte'] = ''
         self.client_sap.post_draft.return_value={'data':{'DocEntry':700,'DocNum':701}}
         self.client_sap.get_json.side_effect=lambda path,*args: (
-            {'value':[]} if '?' in path else dict(DocEntry=700,DocNum=701,**payload))
+            {'value':[]} if '?' in path else dict(DocEntry=700,DocNum=701,**guardado))
         with patch.object(views,'Verificar_empresa',return_value=2), \
              patch.object(s,'construir_borrador',return_value=payload),patch.object(s,'validar_destino'), \
              patch.object(s,'preview_habilitado',return_value=True),patch.object(s.apertura,'requisito',return_value=False), \
@@ -566,6 +576,27 @@ class CierreBorradorTests(TransactionTestCase):
             self.assertEqual(respuesta.status_code,200,respuesta.content)
             preview=respuesta.json()['preparacion']
             url=reverse('ingreso_sbh_accion',args=[self.citacion.pk,'borrador'])
+            if nombre_perdido:
+                etapa_original = self.citacion.ETAPA_ACTUAL.pk
+                for _ in range(2):
+                    respuesta = self.client.post(url, {'preview_token': preview['preview_token']})
+                    self.assertEqual(respuesta.status_code, 409, respuesta.content)
+                    self.assertEqual(respuesta.json()['message'], 'SAP no guardó el nombre del transportista en el borrador. Concilie antes de avanzar')
+                    estado = respuesta.json()['preparacion']
+                    self.assertEqual((estado['estado'], estado['docentry']), ('INCIERTO', 700))
+                    self.assertEqual(estado['response_json']['U_NXNombreTransporte'], '')
+                    self.assertEqual(estado['request_json']['U_NXNombreTransporte'], payload['U_NXNombreTransporte'])
+                    self.citacion.refresh_from_db()
+                    self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa_original)
+                self.client_sap.post_draft.assert_called_once()
+                with patch.object(views, 'validar_estanque_recepcion_persistido', return_value=('TK18', '')), \
+                     patch.object(views, 'requiere_ruta_transportista_revision', return_value=False):
+                    avance = self.client.post(reverse('pla_citacion_estanque_avanzar', args=[self.citacion.pk]), {'estanque': 'TK18'})
+                self.assertEqual(avance.status_code, 409, avance.content)
+                self.assertIn('SAP no guardó el nombre del transportista', avance.json()['message'])
+                self.citacion.refresh_from_db()
+                self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa_original)
+                guardado['U_NXNombreTransporte'] = payload['U_NXNombreTransporte']
             for _ in range(2):
                 response=self.client.post(url,{'preview_token':preview['preview_token']})
                 self.assertEqual(response.status_code,200,response.content)

@@ -41,6 +41,24 @@ class TransporteConstructorTests(SimpleTestCase):
         self.assertNotIn('BatchNumbers',p['payload']['DocumentLines'][0])
         self.client.post_draft.assert_not_called()
 
+    def test_nombre_largo_se_envia_completo(self):
+        nombre = 'TRANSPORTES Y SERVICIOS LOGÍSTICOS DEL SUR LIMITADA - DESARROLLO QA'
+        self.camion.CPA_CTRANSPORTISTA_DECLARADO = nombre
+        preview = self.preview()
+        self.assertFalse(preview['errors'], preview)
+        self.assertEqual(preview['payload']['U_NXNombreTransporte'], nombre)
+
+    def test_verificacion_todos_los_udf_enviados(self):
+        payload = self.preview()['payload']
+        for campo in transporte.CAMPOS_SAP:
+            with self.subTest(campo=campo):
+                guardado = copy.deepcopy(payload)
+                guardado[campo] = None
+                with self.assertRaises(transporte.VerificacionTransporteError) as error:
+                    transporte.verificar_borrador(guardado, payload)
+                self.assertEqual(error.exception.campos, [campo])
+        transporte.verificar_borrador(payload, payload)
+
     def test_sin_rut_no_sustituye_conductor_ni_proveedor(self):
         self.camion.CPA_CRUT_TRANSPORTISTA=''
         p=self.preview()
@@ -103,13 +121,18 @@ class CorreccionTransporteTests(TransactionTestCase):
                  'U_NXRutChofer':'12345678-5','U_NXNombreChofer':'Conductor prueba',
                  'U_NXTelefonoChofer':'+56912345678','U_NXPatente':'QA1234','U_NXSemi':'QA5678'}
         self.payload.update(headers)
+        self.payload['DocumentLines'][0].pop('BatchNumbers')
         self.client_sap.post_json.return_value={'status_code':204,'data':{}}
         self.client_sap.get_json.side_effect=lambda path,*args: (
             {'value':[{'DocEntry':123}]} if path.startswith('PurchaseDeliveryNotes?') and self.client_sap.post_json.called
             else {'value':[]} if '?' in path
-            else dict(DocumentStatus='bost_Open',**headers) if path.startswith('Drafts(')
+            else dict(DocumentStatus='bost_Open',**copy.deepcopy(self.payload)) if path.startswith('Drafts(')
             else dict(DocEntry=123,**copy.deepcopy(self.payload)))
-        with patch.object(ingreso,'validar_cierre'),patch.object(ingreso,'validar_destino'),patch.object(ingreso,'validar_fechas_sap'), \
+        self.client_sap.patch_json.return_value = {'status_code': 204}
+        with patch.object(ingreso,'validar_cierre'),patch.object(ingreso,'validar_destino'), \
+             patch.object(ingreso, '_condiciones_comerciales', return_value={}), patch.object(ingreso, '_verificar_comerciales'), \
+             patch.object(ingreso, '_verificar_vinculo_conversion'), patch.object(ingreso, 'diferencias_elaboracion', return_value=[]), \
+             patch.object(ingreso.apertura, 'requisito', return_value=False), \
              patch.object(ingreso.sap,'get_goods_receipt_draft_guide_status',return_value={'sent':True,'docentry':700}):
             r=ingreso.registrar(self.citacion,self.cd,cierre=True)
         self.assertTrue(r['success'],r)

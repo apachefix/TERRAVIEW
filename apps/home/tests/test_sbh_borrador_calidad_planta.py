@@ -123,6 +123,46 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.client_sap.post_json.assert_not_called()
         self.client_sap.post_purchase_delivery_note.assert_not_called()
 
+    def test_nombre_no_guardado_post_calidad_impide_preparar_descarga(self):
+        self.payload.update(U_NXRutTransporte='76000000-0', U_NXNombreTransporte='TRANSPORTES DEL SUR LIMITADA QA',
+                            U_NXRutChofer='12345678-5', U_NXNombreChofer='Conductor QA',
+                            U_NXTelefonoChofer='+56912345678', U_NXPatente='QA1234')
+        self.confirmar()
+
+        def leer_con_nombre_vacio(path, *args):
+            documento = self.leer_sap(path, *args)
+            if path == 'Drafts(700)':
+                documento['U_NXNombreTransporte'] = ''
+            return documento
+
+        self.client_sap.get_json.side_effect = leer_con_nombre_vacio
+        respuesta = self.decidir()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        mensaje = 'SAP no guardó el nombre del transportista en el borrador. Concilie antes de avanzar'
+        self.assertEqual(json.loads(respuesta.content)['advertencia_borrador'], mensaje)
+        self.assertEqual(RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=self.citacion).RCO_CESTADO, 'APROBADO')
+        estado = ESTADO_BORRADOR(self.citacion)
+        self.assertFalse(estado['sent'])
+        self.assertEqual(estado['docentry'], 700)
+        self.assertEqual(estado['sap_error_message'], mensaje)
+        request = RequestFactory().post('/', {'sitio_descarga': 'Sitio 1', 'bomba_descarga': 'Bomba 1'})
+        request.user = self.cd
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'citacion_habilitada_operacion', return_value=True), \
+             patch.object(views, '_leer_metadata_resultado_calidad', return_value={'resultado_calidad': 'APROBADO'}), \
+             patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_RESULTADO_CALIDAD, ['ASISTENTE_C_D'], set())), \
+             patch.object(views, 'usuario_puede_paso_operacion', return_value=True):
+            respuesta = views.ajax_operacion_planta_guardar_preparacion_descarga(request, self.citacion.pk)
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertEqual(json.loads(respuesta.content)['message'], mensaje)
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion, OPL_CPASO=views.PASO_RESULTADO_CALIDAD).exists())
+        self.client_sap.get_json.side_effect = self.leer_sap
+        conciliado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
+        self.assertTrue(conciliado['success'], conciliado)
+        self.assertTrue(ESTADO_BORRADOR(self.citacion)['sent'])
+        self.client_sap.post_draft.assert_called_once()
+        self.client_sap.post_json.assert_not_called()
+
     def test_saldo_cambia_tras_confirmar_estanque_y_bloquea_borrador(self):
         detalle = self.citacion.detalle_operacional
         detalle.CDO_CSAP_OPOR_ID = '100'

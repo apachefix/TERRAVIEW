@@ -400,6 +400,7 @@ def _crear_borrador_sap_recepcion_interno_post_commit(citacion, usuario):
 def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
     """Revalida y serializa el envío SAP después del commit de Calidad."""
     from apps.home.services.saldo_peso_guia import SaldoGuiaError
+    from apps.home.services.sbh_transporte import VerificacionTransporteError
     try:
         from apps.home.services import ingreso_sap_sbh
         citacion = CITACION.objects.select_related('SC_NID', 'PL_NID').get(pk=citacion_id)
@@ -437,6 +438,8 @@ def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
             citacion_id,
         )
         return {'success': False, 'message': 'Citación no encontrada.'}
+    except VerificacionTransporteError as exc:
+        return {'success': False, 'message': str(exc), 'status': get_goods_receipt_draft_guide_status(citacion)}
     except SaldoGuiaError as exc:
         return {'success': False, 'message': str(exc), 'saldo_peso_guia_sap': exc.datos}
     except Exception:

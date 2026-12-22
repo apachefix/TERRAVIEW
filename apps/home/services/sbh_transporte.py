@@ -37,3 +37,24 @@ def cabecera(citacion):
     if camion and camion.CPA_CPATENTE_RAMPLA:
         campos['U_NXSemi'] = camion.CPA_CPATENTE_RAMPLA.strip().upper()
     return campos
+
+
+class VerificacionTransporteError(ValueError):
+    def __init__(self, campos):
+        self.campos = campos
+        if 'U_NXNombreTransporte' in campos:
+            mensaje = 'SAP no guardó el nombre del transportista en el borrador. Concilie antes de avanzar'
+        else:
+            mensaje = 'SAP no guardó correctamente los datos de transporte en el borrador. Concilie antes de avanzar: ' + ', '.join(campos)
+        super().__init__(mensaje)
+
+
+def diferencias(documento, payload):
+    """Compara cada UDF enviado, incluido el semirremolque cuando aplica."""
+    return [campo for campo in CAMPOS_SAP if campo in payload and documento.get(campo) != payload[campo]]
+
+
+def verificar_borrador(documento, payload):
+    campos = diferencias(documento, payload)
+    if campos:
+        raise VerificacionTransporteError(campos)

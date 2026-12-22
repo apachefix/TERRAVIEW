@@ -13,6 +13,7 @@ from requests import HTTPError
 from apps.home.models import CITACION, EMPRESA, INGRESO_SAP_SBH, RESULTADO_CALIDAD_OPERACION, CAMION_PATIO
 from apps.home.services import apertura_lote as apertura
 from apps.home.services import apertura_lote_nomenclatura as nombres
+from apps.home.services import sbh_transporte
 from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.integrations.sap_b1 import recepcion_valorizacion as valorizacion
@@ -627,11 +628,7 @@ def preparar(citacion, accion):
 
 
 def verificar(documento, payload, *, sui_comun=None, lote_automatico=False):
-    errores = []
-    from apps.home.services.sbh_transporte import CAMPOS_SAP
-    for campo in CAMPOS_SAP:
-        if campo in payload and documento.get(campo) != payload[campo]:
-            errores.append('Cabecera: ' + campo)
+    errores = ['Cabecera: ' + campo for campo in sbh_transporte.diferencias(documento, payload)]
     esperada = payload['DocumentLines'][0]
     lineas = documento.get('DocumentLines') or []
     if len(lineas) != 1:
@@ -793,25 +790,30 @@ def generar_borrador(citacion, usuario, token):
     client = SapServiceLayerClient(load_config(citacion.EP_NID_id, for_write=True))
     try:
         client.login()
-        ref = p['borrador_payload']['Comments'].replace("'", "''")
-        existentes = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH').get('value', [])
-        if len(existentes) > 1:
-            raise ValueError('Varios borradores coinciden. Requiere conciliación.')
         if p.get('borrador_docentry'):
-            doc = {'DocEntry': p['borrador_docentry']}
-        elif existentes:
-            doc = existentes[0]
-        elif nuevo:
-            respuesta = client.post_draft(p['borrador_payload'])
-            doc = respuesta.get('data') or {}
+            doc = {'DocEntry': p['borrador_docentry'], 'DocNum': p.get('borrador_docnum')}
         else:
-            raise ValueError('Resultado incierto: concilie el borrador antes de otro POST.')
+            ref = p['borrador_payload']['Comments'].replace("'", "''")
+            existentes = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH').get('value', [])
+            if len(existentes) > 1:
+                raise ValueError('Varios borradores coinciden. Requiere conciliación.')
+            if existentes:
+                doc = existentes[0]
+            elif nuevo:
+                respuesta = client.post_draft(p['borrador_payload'])
+                doc = respuesta.get('data') or {}
+            else:
+                raise ValueError('Resultado incierto: concilie el borrador antes de otro POST.')
         if not doc.get('DocEntry'):
             raise ValueError('Respuesta sin DocEntry. No repita el envío.')
         p.update(borrador_docentry=doc['DocEntry'], borrador_docnum=doc.get('DocNum'))
         r.preparacion = p
         r.save(update_fields=['preparacion','actualizado'])
         guardado = client.get_json(f"Drafts({int(doc['DocEntry'])})", 'Verificar borrador SBH')
+        p['borrador_respuesta'] = guardado
+        if str(guardado.get('DocEntry')) != str(doc['DocEntry']):
+            raise ValueError('SAP devolvió un DocEntry distinto. Concilie antes de avanzar.')
+        sbh_transporte.verificar_borrador(guardado, p['borrador_payload'])
         if any(l.get('BatchNumbers') for l in guardado.get('DocumentLines', [])):
             raise ValueError('El borrador contiene lotes inesperados.')
         errores = verificar(guardado, p['borrador_payload'])
@@ -819,8 +821,11 @@ def generar_borrador(citacion, usuario, token):
             raise ValueError('Borrador sin verificar: ' + '; '.join(errores))
         p.update(borrador_estado='CONFIRMADO', borrador_respuesta=guardado,
                  borrador_docnum=guardado.get('DocNum'), borrador_error='')
+        p.pop('borrador_diferencias_transporte', None)
     except Exception as exc:
         p.update(borrador_estado='INCIERTO', borrador_error=str(exc))
+        if isinstance(exc, sbh_transporte.VerificacionTransporteError):
+            p['borrador_diferencias_transporte'] = exc.campos
         raise
     finally:
         r.preparacion = p
@@ -1004,10 +1009,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         or (existentes and [b.get('BatchNumber') for b in existentes]
                             != [linea_final['BatchNumbers'][0]['BatchNumber']])):
                     raise ValueError('El borrador tiene otra asignación de lotes. Concilie antes del cierre automático.')
-            from apps.home.services.sbh_transporte import CAMPOS_SAP
-            for campo in CAMPOS_SAP:
-                if campo in intento.payload and draft.get(campo) != intento.payload[campo]:
-                    raise ValueError('Los datos de transporte difieren del borrador confirmado: ' + campo + '. Concilie antes del cierre.')
+            sbh_transporte.verificar_borrador(draft, intento.payload)
             actualizacion = deepcopy(intento.payload)
             actualizacion.pop('Series', None)
             fase = 'validacion_comercial'
@@ -1022,6 +1024,11 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             fase = 'verificacion_borrador'
             borrador_actualizado = client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH')
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
+            sbh_transporte.verificar_borrador(borrador_actualizado, intento.payload)
+            if intento.preparacion.get('borrador_diferencias_transporte'):
+                intento.preparacion.update(borrador_estado='CONFIRMADO', borrador_error='', borrador_respuesta=draft)
+                intento.preparacion.pop('borrador_diferencias_transporte', None)
+                INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
             fase = 'conversion_borrador'
             respuesta = client.post_json('DraftsService_SaveDraftToDocument',
                 {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
@@ -1097,8 +1104,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 for campo in ('ManufacturingDate', 'ExpiryDate', 'U_ItemSerna', 'U_FolioSerna'):
                     if campo not in lote and campo.lower() in str(detalle_sap).lower():
                         mensaje += f' Falta una fuente definida para {campo}; no se generó un valor automático.'
-            rechazo = (fase in ('patch_borrador', 'conversion_borrador')
-                       and codigo_http in (400, 401, 403, 404, 422) and codigo_sap is not None)
+            rechazo = ((fase in ('patch_borrador', 'conversion_borrador')
+                        and codigo_http in (400, 401, 403, 404, 422) and codigo_sap is not None)
+                       or (isinstance(exc, sbh_transporte.VerificacionTransporteError)
+                           and fase in ('conciliacion', 'verificacion_borrador')))
             with transaction.atomic():
                 registro = INGRESO_SAP_SBH.objects.select_for_update().get(pk=intento.pk)
                 if registro.estado == 'ENVIANDO' or docentry_conocido:
@@ -1117,6 +1126,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                                                    for campo in ('docentry', 'fase', 'error')):
                         historial.append(entrada)
                     prep['historial_cierre'] = historial
+                    if isinstance(exc, sbh_transporte.VerificacionTransporteError) and rechazo:
+                        prep.update(borrador_estado='INCIERTO', borrador_error=mensaje,
+                                    borrador_diferencias_transporte=exc.campos,
+                                    borrador_respuesta=borrador_actualizado if fase == 'verificacion_borrador' else draft)
                     if esperado_valorizacion:
                         prep['valorizacion_esperada'] = esperado_valorizacion
                     if docentry_conocido:

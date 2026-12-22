@@ -1614,7 +1614,9 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         if prep.get('borrador_docentry'):
             return {'sent': prep.get('borrador_estado') == 'CONFIRMADO',
                     'docentry': prep['borrador_docentry'], 'docnum': prep.get('borrador_docnum'),
-                    'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta')}
+                    'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta'),
+                    'sap_error_message': prep.get('borrador_error', ''),
+                    'diferencias_transporte': prep.get('borrador_diferencias_transporte', [])}
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return transferencia_sbh.estado_borrador_transferencia(citacion)
     log = (

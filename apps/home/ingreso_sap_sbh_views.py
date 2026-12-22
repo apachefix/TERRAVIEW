@@ -47,6 +47,8 @@ def accion(request, pk, accion):
             registro.preparacion = {**registro.preparacion, 'token': ''}
             registro.save(update_fields=['preparacion', 'actualizado'])
         respuesta = {'success': False, 'message': str(exc)}
+        if isinstance(exc, ingreso.sbh_transporte.VerificacionTransporteError):
+            respuesta['preparacion'] = ingreso.presentacion(citacion)
         if isinstance(exc, SaldoGuiaError):
             respuesta.update(field='peso_informado_guia', saldo_peso_guia_sap=exc.datos)
         return JsonResponse(respuesta, status=409)

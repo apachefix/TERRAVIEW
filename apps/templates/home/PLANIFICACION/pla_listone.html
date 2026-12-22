@@ -3455,7 +3455,7 @@
         const saldoValido = validarSaldoGuiaEstanque();
         $('#btn_patio_preview').toggle(!!p.revision_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
         $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.revision_enabled)))
-            .text('Generar borrador SAP');
+            .text(conciliando && p.docentry ? 'Conciliar borrador SAP' : 'Generar borrador SAP');
         $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && p.confirmado_estanque)));
         $('#btn_guardar_estanque').prop('disabled', !editable || !!p.confirmado_estanque || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
         if (!saldoValido) {
@@ -3503,7 +3503,8 @@
             });
         };
         if (accion === 'borrador') {
-            Swal.fire({icon:'question', title:'Generar borrador SAP ' + (ingresoPatio.sap_environment || ''), text:'Se registrará el borrador sin lotes con el JSON revisado. ¿Desea continuar?', showCancelButton:true, confirmButtonText:'Generar borrador', cancelButtonText:'Cancelar'})
+            const conciliar = ['ENVIANDO', 'INCIERTO'].includes(ingresoPatio.estado);
+            Swal.fire({icon:'question', title:(conciliar ? 'Conciliar borrador SAP ' : 'Generar borrador SAP ') + (ingresoPatio.sap_environment || ''), text:conciliar ? 'Se verificará el resultado del borrador asociado. ¿Desea continuar?' : 'Se registrará el borrador sin lotes con el JSON revisado. ¿Desea continuar?', showCancelButton:true, confirmButtonText:conciliar ? 'Conciliar borrador' : 'Generar borrador', cancelButtonText:'Cancelar'})
                 .then(r => { if (r.isConfirmed) ejecutar(); });
         } else ejecutar();
     }
