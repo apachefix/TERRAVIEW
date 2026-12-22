@@ -3471,7 +3471,8 @@
             + (p.error ? '<p class="text-danger" role="alert">' + escapeHtml(p.error) + '</p>' : '')
             + (rows ? '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Lote candidato</th><th>Cantidad</th><th>Elaboración</th><th>Vencimiento</th><th>SUI / reporte</th><th>Producto Sernapesca</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '')
             + (p.preview_json ? '<details open><summary>JSON del borrador que se enviará</summary><pre class="border p-2" style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.preview_json, null, 2)) + '</pre></details>' : '')
-            + (Object.keys(p.request_json || {}).length ? '<details><summary>JSON del borrador enviado</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.request_json, null, 2)) + '</pre></details><details><summary>Respuesta del Borrador SAP · DocEntry ' + escapeHtml(p.docentry || '') + '</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.response_json, null, 2)) + '</pre></details>' : '')
+            + (Object.keys(p.request_json || {}).length ? '<details><summary>' + (p.estado === 'NUEVO' ? 'JSON del borrador pendiente de envío' : 'JSON del borrador enviado') + '</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.request_json, null, 2)) + '</pre></details>' : '')
+            + (p.docentry || Object.keys(p.response_json || {}).length ? '<details><summary>Respuesta del Borrador SAP · DocEntry ' + escapeHtml(p.docentry || '') + '</summary><pre style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.response_json, null, 2)) + '</pre></details>' : '')
         );
     }
 

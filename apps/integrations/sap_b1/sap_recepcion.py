@@ -1611,12 +1611,14 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         from apps.home.models import INGRESO_SAP_SBH
         registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
         prep = registro.preparacion if registro else {}
-        if prep.get('borrador_docentry'):
-            return {'sent': prep.get('borrador_estado') == 'CONFIRMADO',
-                    'docentry': prep['borrador_docentry'], 'docnum': prep.get('borrador_docnum'),
+        if prep.get('borrador_docentry') or prep.get('borrador_error_longitud'):
+            error = prep.get('borrador_error', '')
+            return {'sent': prep.get('borrador_estado') == 'CONFIRMADO' and bool(prep.get('borrador_docentry')),
+                    'docentry': prep.get('borrador_docentry'), 'docnum': prep.get('borrador_docnum'),
                     'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta'),
-                    'sap_error_message': prep.get('borrador_error', ''),
-                    'diferencias_transporte': prep.get('borrador_diferencias_transporte', [])}
+                    'sap_error_message': error,
+                    'diferencias_transporte': prep.get('borrador_diferencias_transporte', []),
+                    'error_transporte': error if prep.get('borrador_error_longitud') or prep.get('borrador_diferencias_transporte') else ''}
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return transferencia_sbh.estado_borrador_transferencia(citacion)
     log = (

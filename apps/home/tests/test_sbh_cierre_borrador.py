@@ -13,6 +13,7 @@ from apps.home import views
 from apps.home.models import CAMPO, DATO_OPERACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG
 from apps.home.services import ingreso_sap_sbh as s
 from apps.home.tests import test_ingreso_sap_sbh as fixtures
+from apps.home.tests.test_sbh_transporte_borrador import columnas_nombre_transporte
 
 
 class CierreBorradorTests(TransactionTestCase):
@@ -537,7 +538,10 @@ class CierreBorradorTests(TransactionTestCase):
     def test_modal_concilia_nombre_transportista_sin_otro_post(self):
         self._probar_modal(True, nombre_perdido=True)
 
-    def _probar_modal(self, patio, nombre_perdido=False):
+    def test_modal_bloquea_nombre_51_y_permite_revisar_despues_de_ampliar(self):
+        self._probar_modal(True, nombre_excede=True)
+
+    def _probar_modal(self, patio, nombre_perdido=False, nombre_excede=False):
         from apps.home.services import muestreo_patio as mp
         self.citacion.CI_BMUESTREO_PATIO = True
         self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
@@ -550,10 +554,12 @@ class CierreBorradorTests(TransactionTestCase):
         self.client.force_login(self.cd)
         payload=copy.deepcopy(self.payload)
         payload['DocumentLines'][0].pop('BatchNumbers')
-        if nombre_perdido:
+        if nombre_perdido or nombre_excede:
             payload.update(U_NXRutTransporte='76000000-0', U_NXNombreTransporte='TRANSPORTES Y SERVICIOS LOGÍSTICOS DEL SUR LIMITADA QA',
                            U_NXRutChofer='12345678-5', U_NXNombreChofer='Conductor QA', U_NXTelefonoChofer='+56912345678',
                            U_NXPatente='QA1234', U_NXSemi='QA5678')
+        if nombre_excede:
+            payload['U_NXNombreTransporte'] = 'T' * 51
         guardado = copy.deepcopy(payload)
         if nombre_perdido:
             guardado['U_NXNombreTransporte'] = ''
@@ -563,6 +569,7 @@ class CierreBorradorTests(TransactionTestCase):
         with patch.object(views,'Verificar_empresa',return_value=2), \
              patch.object(s,'construir_borrador',return_value=payload),patch.object(s,'validar_destino'), \
              patch.object(s,'preview_habilitado',return_value=True),patch.object(s.apertura,'requisito',return_value=False), \
+             patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40) if nombre_excede else columnas_nombre_transporte(80, 80)) as metadatos, \
              patch.dict(s.connection.settings_dict,{'ATOMIC_REQUESTS':True}):
             if not patio:
                 from apps.home.models import RESULTADO_CALIDAD_OPERACION
@@ -576,6 +583,27 @@ class CierreBorradorTests(TransactionTestCase):
             self.assertEqual(respuesta.status_code,200,respuesta.content)
             preview=respuesta.json()['preparacion']
             url=reverse('ingreso_sbh_accion',args=[self.citacion.pk,'borrador'])
+            if nombre_excede:
+                etapa_original = self.citacion.ETAPA_ACTUAL.pk
+                respuesta = self.client.post(url, {'preview_token': preview['preview_token']})
+                self.assertEqual(respuesta.status_code, 409, respuesta.content)
+                self.assertIn('U_NXNombreTransporte', respuesta.json()['message'])
+                self.assertIn('51 caracteres', respuesta.json()['message'])
+                self.assertIn('40 caracteres', respuesta.json()['message'])
+                self.assertEqual(respuesta.json()['preparacion']['estado'], 'NUEVO')
+                self.assertIsNone(respuesta.json()['preparacion']['docentry'])
+                self.client_sap.post_draft.assert_not_called()
+                with patch.object(views, 'validar_estanque_recepcion_persistido', return_value=('TK18', '')), \
+                     patch.object(views, 'requiere_ruta_transportista_revision', return_value=False):
+                    avance = self.client.post(reverse('pla_citacion_estanque_avanzar', args=[self.citacion.pk]), {'estanque': 'TK18'})
+                self.assertEqual(avance.status_code, 409, avance.content)
+                self.assertIn('51 caracteres', avance.json()['message'])
+                self.citacion.refresh_from_db()
+                self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa_original)
+                metadatos.return_value = columnas_nombre_transporte(80, 80)
+                respuesta = self.client.post(reverse('ingreso_sbh_accion', args=[self.citacion.pk, 'preview']), {})
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                preview = respuesta.json()['preparacion']
             if nombre_perdido:
                 etapa_original = self.citacion.ETAPA_ACTUAL.pk
                 for _ in range(2):
@@ -597,6 +625,8 @@ class CierreBorradorTests(TransactionTestCase):
                 self.citacion.refresh_from_db()
                 self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa_original)
                 guardado['U_NXNombreTransporte'] = payload['U_NXNombreTransporte']
+                # La conciliación de un DocEntry ya conocido no intenta crear ni releer el límite.
+                metadatos.side_effect = AssertionError('No se requiere un nuevo límite al conciliar')
             for _ in range(2):
                 response=self.client.post(url,{'preview_token':preview['preview_token']})
                 self.assertEqual(response.status_code,200,response.content)

@@ -1,4 +1,5 @@
 import copy
+import os
 import uuid
 from unittest.mock import patch
 from django.test import SimpleTestCase, TransactionTestCase, RequestFactory
@@ -9,6 +10,50 @@ from apps.home.tests import test_ingreso_sap_sbh as db_fixture
 from apps.home.services import sbh_transporte as transporte, ingreso_sap_sbh as ingreso
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.home.models import CAMION_PATIO, DATO_OPERACION, INGRESO_SAP_SBH
+
+
+def columnas_nombre_transporte(odrf, opdn):
+    return [{'TABLE_NAME': tabla, 'DATA_TYPE_NAME': 'NVARCHAR', 'LENGTH': limite}
+            for tabla, limite in (('ODRF', odrf), ('OPDN', opdn))]
+
+
+class LimiteNombreTransporteTests(SimpleTestCase):
+    def test_usa_sociedad_activa_y_menor_longitud_de_ambas_tablas(self):
+        with patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'QA', 'SAP_SBH_COMPANY_DB': 'SBO_TST_SBH_USD',
+                                    'SAP_SBH_QA_NOMBRE_TRANSPORTE_MAX_LENGTH': '20'}), \
+             patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(80, 51)) as leer:
+            self.assertEqual(transporte.limite_nombre_transporte(2), (51, 'SBO_TST_SBH_USD', 'metadatos SAP'))
+            self.assertIn('"SYS"."TABLE_COLUMNS"', leer.call_args.args[0])
+            self.assertEqual(leer.call_args.args[1], ['SBO_TST_SBH_USD', 'U_NXNombreTransporte'])
+            self.assertEqual(leer.call_args.kwargs, {'empresa_id': 2})
+
+    def test_metadatos_prod_se_consultan_en_la_sociedad_prod(self):
+        with patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'PROD', 'SAP_SBH_COMPANY_DB': 'SBO_SBH_USD'}), \
+             patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40)) as leer:
+            self.assertEqual(transporte.limite_nombre_transporte(2), (40, 'SBO_SBH_USD', 'metadatos SAP'))
+            self.assertEqual(leer.call_args.args[1], ['SBO_SBH_USD', 'U_NXNombreTransporte'])
+
+    def test_metadatos_no_disponibles_exigen_configuracion_del_ambiente(self):
+        from apps.home.sap_di_api import SapDiApiError
+        with patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'QA', 'SAP_SBH_COMPANY_DB': 'SBO_TST_SBH_USD',
+                                    'SAP_SBH_QA_NOMBRE_TRANSPORTE_MAX_LENGTH': '',
+                                    'SAP_SBH_PROD_NOMBRE_TRANSPORTE_MAX_LENGTH': '40'}), \
+             patch('apps.home.sap_di_api._rows', side_effect=SapDiApiError('Sin acceso a metadatos')):
+            with self.assertRaisesRegex(transporte.LongitudTransporteError, 'SAP_SBH_QA_NOMBRE_TRANSPORTE_MAX_LENGTH'):
+                transporte.limite_nombre_transporte(2)
+            with patch.dict(os.environ, {'SAP_SBH_QA_NOMBRE_TRANSPORTE_MAX_LENGTH': '80'}):
+                maximo, sociedad, origen = transporte.limite_nombre_transporte(2)
+                self.assertEqual((maximo, sociedad), (80, 'SBO_TST_SBH_USD'))
+                self.assertIn('metadatos incompletos', origen)
+
+    def test_metadato_parcial_respeta_longitud_conocida_y_tipo_incompatible_bloquea(self):
+        with patch.dict(os.environ, {'SAP_SBH_ENVIRONMENT': 'QA', 'SAP_SBH_COMPANY_DB': 'SBO_TST_SBH_USD',
+                                    'SAP_SBH_QA_NOMBRE_TRANSPORTE_MAX_LENGTH': '80'}), \
+             patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 80)[:1]) as leer:
+            self.assertEqual(transporte.limite_nombre_transporte(2)[0], 40)
+            leer.return_value[0]['DATA_TYPE_NAME'] = 'INTEGER'
+            with self.assertRaisesRegex(transporte.LongitudTransporteError, 'incompatible'):
+                transporte.limite_nombre_transporte(2)
 
 
 class TransporteConstructorTests(SimpleTestCase):
@@ -94,9 +139,15 @@ class CorreccionTransporteTests(TransactionTestCase):
     derivar=db_fixture.IngresoSbhTests.derivar
     setUp=db_fixture.IngresoSbhTests.setUp
 
-    def test_vista_previa_y_post_conservan_cabecera_identica(self):
+    def test_vista_previa_y_post_conservan_cabecera_identica_40_caracteres(self):
+        self._probar_nombre('T' * 40, 40)
+
+    def test_nombre_51_bloqueado_con_limite_40_y_permitido_tras_ampliar(self):
+        self._probar_nombre('T' * 51, 40, ampliado=80)
+
+    def _probar_nombre(self, nombre, limite, ampliado=None):
         self.truck.CPA_CRUT_TRANSPORTISTA='76000000-0'
-        self.truck.CPA_CTRANSPORTISTA_DECLARADO='Transporte de prueba'
+        self.truck.CPA_CTRANSPORTISTA_DECLARADO=nombre
         self.truck.CPA_CRUT_CONDUCTOR='12345678-5'
         self.truck.CPA_CTELEFONO_CONDUCTOR='912345678'
         self.truck.CPA_CCODIGO_PAIS_TELEFONO='+56'
@@ -108,11 +159,35 @@ class CorreccionTransporteTests(TransactionTestCase):
         self.client_sap.get_json.side_effect=lambda path,*args: {'value':[]} if '?' in path else dict(DocEntry=700,DocNum=701,**draft)
         with patch.object(ingreso,'construir_borrador',side_effect=lambda c:copy.deepcopy(draft)), \
              patch.object(ingreso,'validar_destino'),patch.object(ingreso,'preview_habilitado',return_value=True), \
-             patch.object(ingreso.apertura,'requisito',return_value=False):
+             patch.object(ingreso.apertura,'requisito',return_value=False), \
+             patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(limite, limite)) as metadatos:
             ingreso.confirmar(self.citacion,self.cd)
             p=ingreso.preparar(self.citacion,'preview')
-            ingreso.generar_borrador(self.citacion,self.cd,p['preview_token'])
+            if ampliado is not None:
+                with self.assertRaises(transporte.LongitudTransporteError) as exc:
+                    ingreso.generar_borrador(self.citacion, self.cd, p['preview_token'])
+                self.assertIn('U_NXNombreTransporte', str(exc.exception))
+                self.assertIn(f'{len(nombre)} caracteres', str(exc.exception))
+                self.assertIn(f'{limite} caracteres', str(exc.exception))
+                self.client_sap.post_draft.assert_not_called()
+                registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
+                clave = registro.clave
+                self.assertEqual(registro.preparacion['borrador_estado'], 'NUEVO')
+                self.assertIsNone(registro.preparacion.get('borrador_docentry'))
+                self.assertEqual(registro.preparacion['borrador_payload']['U_NXNombreTransporte'], nombre)
+                self.truck.refresh_from_db()
+                self.assertEqual(self.truck.CPA_CTRANSPORTISTA_DECLARADO, nombre)
+                metadatos.return_value = columnas_nombre_transporte(ampliado, ampliado)
+            resultado = ingreso.generar_borrador(self.citacion,self.cd,p['preview_token'])
+            self.assertEqual(resultado['estado'], 'CONFIRMADO')
+            self.client_sap.post_draft.assert_called_once()
             self.assertEqual(self.client_sap.post_draft.call_args.args[0],p['preview_json'])
+            self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], nombre)
+            registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
+            self.assertNotIn('borrador_error_longitud', registro.preparacion)
+            if ampliado is not None:
+                self.assertEqual(registro.clave, clave)
+                self.assertEqual(metadatos.call_count, 2)
             self.client_sap.post_purchase_delivery_note.assert_not_called()
             self.client_sap.post_json.assert_not_called()
 

@@ -1,5 +1,12 @@
 """Identidad de transporte del viaje SBH, independiente de proveedor y conductor."""
+import logging
+
 from apps.home.conductor_utils import normalizar_rut_chileno
+from apps.integrations.sap_b1.sap_config import (
+    company_value, get_sap_company_db, normalize_sap_environment, sap_prefix,
+)
+
+logger = logging.getLogger(__name__)
 
 CAMPOS_SAP = ('U_NXRutTransporte','U_NXNombreTransporte','U_NXRutChofer','U_NXNombreChofer',
               'U_NXTelefonoChofer','U_NXPatente','U_NXSemi')
@@ -58,3 +65,75 @@ def verificar_borrador(documento, payload):
     campos = diferencias(documento, payload)
     if campos:
         raise VerificacionTransporteError(campos)
+
+
+class LongitudTransporteError(ValueError):
+    """Validación anterior al POST; se puede corregir sin conciliar un envío."""
+
+
+def limite_nombre_transporte(empresa_id):
+    from apps.home import sap_di_api
+
+    sociedad = get_sap_company_db(empresa_id, for_write=True)
+    ambiente = normalize_sap_environment(empresa_id=empresa_id)
+    campo = 'U_NXNombreTransporte'
+    tablas = {'ODRF', 'OPDN'}
+    sufijo = f'{ambiente}_NOMBRE_TRANSPORTE_MAX_LENGTH'
+    variable = f'{sap_prefix(empresa_id)}_{sufijo}'
+    try:
+        filas = sap_di_api._rows(
+            '''SELECT "TABLE_NAME", "DATA_TYPE_NAME", "LENGTH"
+               FROM "SYS"."TABLE_COLUMNS"
+               WHERE "SCHEMA_NAME" = ? AND "TABLE_NAME" IN ('ODRF', 'OPDN')
+                 AND "COLUMN_NAME" = ?''',
+            [sociedad, campo], empresa_id=empresa_id,
+        )
+    except (sap_di_api.SapDiApiError, sap_di_api.dbapi.Error, OSError):
+        filas = []
+
+    limites = {}
+    for fila in filas:
+        tabla = fila.get('TABLE_NAME')
+        try:
+            longitud = int(fila['LENGTH'])
+            if (tabla not in tablas or tabla in limites or fila['DATA_TYPE_NAME'] != 'NVARCHAR'
+                    or longitud <= 0 or longitud != fila['LENGTH']):
+                raise ValueError
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            raise LongitudTransporteError(
+                f'Definición de {campo} incompatible o inválida en {sociedad}.{tabla}. '
+                'Verifique el tipo NVARCHAR y su longitud en SAP antes de continuar.'
+            ) from exc
+        limites[tabla] = longitud
+
+    if limites.keys() == tablas:
+        return min(limites.values()), sociedad, 'metadatos SAP'
+
+    configurado = company_value(empresa_id, sufijo)
+    try:
+        longitud_configurada = int(configurado)
+        if longitud_configurada <= 0:
+            raise ValueError
+    except (ValueError, TypeError) as exc:
+        raise LongitudTransporteError(
+            f'No se pudo verificar el límite de {campo} en ODRF y OPDN de {sociedad}. '
+            f'Habilite la lectura de metadatos SAP o configure {variable} '
+            'con el máximo entero positivo verificado para ambas tablas de esa sociedad.'
+        ) from exc
+    logger.warning('Metadatos de %s incompletos en %s. Se usa %s=%s como límite configurado.',
+                   campo, sociedad, variable, longitud_configurada)
+    return min([longitud_configurada, *limites.values()]), sociedad, f'configuración {variable}, metadatos incompletos'
+
+
+def validar_longitud_nombre_transporte(payload, empresa_id):
+    campo = 'U_NXNombreTransporte'
+    if campo not in payload:
+        return
+    maximo, sociedad, origen = limite_nombre_transporte(empresa_id)
+    longitud = len(payload[campo])
+    if longitud > maximo:
+        raise LongitudTransporteError(
+            f'El campo {campo} (nombre del transportista) tiene {longitud} caracteres. '
+            f'El máximo permitido en {sociedad} es {maximo} caracteres ({origen}). '
+            'Solicite ampliar el campo en SAP antes de continuar.'
+        )

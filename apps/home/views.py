@@ -16985,12 +16985,12 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         and usuario_puede_actualizar_borrador_sap_recepcion(citacion, usuario)
     )
     contexto.update({
-        'visible': bool(draft_existente or tiene_permiso or estado.get('diferencias_transporte')),
+        'visible': bool(draft_existente or tiene_permiso or estado.get('error_transporte')),
         'habilitado': bool(tiene_permiso and not draft_existente),
         'draft_existente': draft_existente,
         'docentry': estado.get('docentry'),
         'docnum': estado.get('docnum'),
-        'error_transporte': estado.get('sap_error_message') if estado.get('diferencias_transporte') else '',
+        'error_transporte': estado.get('error_transporte', ''),
     })
     return contexto
 
@@ -37354,8 +37354,7 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
         advertencia_borrador = ''
         if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and ingreso_sbh.requiere_calidad_planta(citacion):
             estado_borrador = get_goods_receipt_draft_guide_status(citacion)
-            if estado_borrador.get('diferencias_transporte'):
-                advertencia_borrador = estado_borrador.get('sap_error_message', '')
+            advertencia_borrador = estado_borrador.get('error_transporte', '')
         return JsonResponse({
             'success': True,
             'advertencia_borrador': advertencia_borrador,
@@ -37563,8 +37562,8 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
 
     if ingreso_sbh.aplica(citacion):
         estado_borrador = get_goods_receipt_draft_guide_status(citacion)
-        if estado_borrador.get('diferencias_transporte') and not estado_borrador.get('sent'):
-            return JsonResponse({'success': False, 'message': estado_borrador['sap_error_message'],
+        if estado_borrador.get('error_transporte') and not estado_borrador.get('sent'):
+            return JsonResponse({'success': False, 'message': estado_borrador['error_transporte'],
                                  'docentry': estado_borrador.get('docentry')}, status=409)
 
     sitio_descarga = request.POST.get('sitio_descarga')

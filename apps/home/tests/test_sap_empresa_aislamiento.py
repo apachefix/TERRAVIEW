@@ -12,6 +12,7 @@ from apps.home import ingreso_sap_sbh_views, sap_di_api, sap_di_proforma, views
 from apps.home.models import INGRESO_SAP_SBH, OPERACION_PLANTA_LOG, CITACION_DETALLE_OPERACIONAL
 from apps.home.services import ingreso_sap_sbh as ingreso, muestreo_patio as mp
 from apps.home.tests import test_muestreo_patio as fixtures
+from apps.home.tests.test_sbh_transporte_borrador import columnas_nombre_transporte
 from apps.integrations.sap_b1 import sap_config as config, service_layer_probe as sl
 from apps.integrations.sap_b1.document_destination import validate_citation_destination
 from apps.integrations.sap_b1.features import qa_feature_enabled
@@ -246,9 +247,10 @@ class SyntheticEstanque39766Tests(TransactionTestCase):
         self.truck.CPA_CFECHAVENCIMIENTOPRODUCTO = '01012028'
         self.truck.save()
         views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '3000', self.actor)
-        self.order = {'CardCode': 'P_SYNTHETIC', 'DocumentLines': [dict(
+        self.order = {'CardCode': 'P_SYNTHETIC', 'DocCurrency': 'USD', 'DiscountPercent': 0, 'DocumentLines': [dict(
             LineNum=0, ItemCode='SYNTHETIC', Quantity=10, RemainingOpenQuantity=10,
-            UoMCode='MT', LineStatus='bost_Open', LineTotal=100)]}
+            UoMCode='MT', LineStatus='bost_Open', LineTotal=100, Currency='USD',
+            UnitPrice=10, DiscountPercent=0, UnitsOfMeasurment=1)]}
         self.sap = MagicMock()
         self.sap.post_draft.return_value = {'data': {'DocEntry': 700, 'DocNum': 701}}
         def read(path, *args):
@@ -263,7 +265,23 @@ class SyntheticEstanque39766Tests(TransactionTestCase):
         self.config_context = configured()
         self.values = self.config_context.__enter__()
         self.addCleanup(self.config_context.__exit__, None, None, None)
+
+        def hana(sql, params, *, empresa_id):
+            self.assertEqual(empresa_id, 2)
+            if '"SYS"."TABLE_COLUMNS"' in sql:
+                self.assertEqual(params, [self.values['SAP_SBH_COMPANY_DB'], 'U_NXNombreTransporte'])
+                return columnas_nombre_transporte(60, 60) if self.values['SAP_SBH_ENVIRONMENT'] == 'QA' else columnas_nombre_transporte(40, 40)
+            if 'JOIN POR1' in sql:
+                self.assertEqual(params[:2], [100, 'SYNTHETIC'])
+                return [dict(DocEntry=100, DocNum=100001, DocStatus='O', LineNum=0, ItemCode='SYNTHETIC',
+                             OpenQty=10, unitMsr='MT', LineStatus='O', QryGroup10='N')]
+            if 'FROM OADM' in sql:
+                self.assertEqual(params, ['USD'])
+                return [{'moneda_local': 'USD', 'decimales': 2}]
+            raise AssertionError('Consulta HANA no prevista en el fixture de Estanque SBH')
+
         for target, kwargs in (
+            ('apps.home.sap_di_api._rows', {'side_effect': hana}),
             ('apps.home.services.ingreso_sap_sbh.SapServiceLayerClient', {'return_value': self.sap}),
             ('apps.integrations.sap_b1.sap_recepcion.SapServiceLayerClient', {'return_value': self.sap}),
             ('apps.home.views.requiere_ruta_transportista_revision', {'return_value': False}),

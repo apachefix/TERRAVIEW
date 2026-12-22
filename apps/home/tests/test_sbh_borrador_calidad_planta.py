@@ -10,6 +10,7 @@ from apps.home import views
 from apps.home.models import ETAPA_LOG, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG, RESULTADO_CALIDAD_OPERACION
 from apps.home.services import calidad_service as calidad, ingreso_sap_sbh as ingreso
 from apps.home.tests import test_ingreso_sap_sbh as fixtures
+from apps.home.tests.test_sbh_transporte_borrador import columnas_nombre_transporte
 
 ESTADO_BORRADOR = ingreso.sap.get_goods_receipt_draft_guide_status
 
@@ -136,7 +137,8 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
             return documento
 
         self.client_sap.get_json.side_effect = leer_con_nombre_vacio
-        respuesta = self.decidir()
+        with patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40)):
+            respuesta = self.decidir()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         mensaje = 'SAP no guardó el nombre del transportista en el borrador. Concilie antes de avanzar'
         self.assertEqual(json.loads(respuesta.content)['advertencia_borrador'], mensaje)
@@ -162,6 +164,35 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.assertTrue(ESTADO_BORRADOR(self.citacion)['sent'])
         self.client_sap.post_draft.assert_called_once()
         self.client_sap.post_json.assert_not_called()
+
+    def test_longitud_invalida_post_calidad_bloquea_creacion_y_admite_ampliacion(self):
+        self.payload['U_NXNombreTransporte'] = 'T' * 51
+        self.confirmar()
+        with patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40)) as metadatos:
+            respuesta = self.decidir()
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            estado = ESTADO_BORRADOR(self.citacion)
+            self.assertFalse(estado['sent'])
+            self.assertIsNone(estado['docentry'])
+            self.assertIn('51 caracteres', estado['error_transporte'])
+            self.assertIn('40 caracteres', estado['error_transporte'])
+            self.assertEqual(json.loads(respuesta.content)['advertencia_borrador'], estado['error_transporte'])
+            self.client_sap.post_draft.assert_not_called()
+            request = RequestFactory().post('/', {'sitio_descarga': 'Sitio 1', 'bomba_descarga': 'Bomba 1'})
+            request.user = self.cd
+            with patch.object(views, 'Verificar_empresa', return_value=2), \
+                 patch.object(views, 'citacion_habilitada_operacion', return_value=True), \
+                 patch.object(views, '_leer_metadata_resultado_calidad', return_value={'resultado_calidad': 'APROBADO'}), \
+                 patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_RESULTADO_CALIDAD, ['ASISTENTE_C_D'], set())), \
+                 patch.object(views, 'usuario_puede_paso_operacion', return_value=True):
+                respuesta = views.ajax_operacion_planta_guardar_preparacion_descarga(request, self.citacion.pk)
+            self.assertEqual(respuesta.status_code, 409, respuesta.content)
+            self.assertEqual(json.loads(respuesta.content)['message'], estado['error_transporte'])
+            metadatos.return_value = columnas_nombre_transporte(80, 80)
+            resultado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
+            self.assertTrue(resultado['success'], resultado)
+            self.client_sap.post_draft.assert_called_once()
+            self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], 'T' * 51)
 
     def test_saldo_cambia_tras_confirmar_estanque_y_bloquea_borrador(self):
         detalle = self.citacion.detalle_operacional
@@ -256,7 +287,13 @@ check($('#ingreso_patio_panel').text().includes('Calidad'),'Explica que espera a
 ingresoPatio.borrador_tras_calidad=false;renderIngresoPatio();
 check($('#btn_enviar_estanque').prop('disabled'),'Patio conserva exigencia de borrador');
 check(getComputedStyle(document.getElementById('btn_patio_ingreso')).display!=='none','Patio conserva generacion manual');
-ingresoPatio.estado='CONFIRMADO';ingresoPatio.docentry=700;renderIngresoPatio();
+ingresoPatio.request_json={U_NXNombreTransporte:'T'.repeat(51)};
+ingresoPatio.error='El campo U_NXNombreTransporte tiene 51 caracteres. El máximo permitido es 40 caracteres.';
+renderIngresoPatio();
+check($('#ingreso_patio_panel').text().includes('JSON del borrador pendiente de envío'),'Longitud bloqueada muestra JSON pendiente');
+check(!$('#ingreso_patio_panel').text().includes('Respuesta del Borrador SAP'),'Sin POST no se presenta respuesta SAP');
+check($('#btn_enviar_estanque').prop('disabled'),'Longitud excedida conserva el bloqueo');
+ingresoPatio.error='';ingresoPatio.estado='CONFIRMADO';ingresoPatio.docentry=700;renderIngresoPatio();
 check(!$('#btn_enviar_estanque').prop('disabled'),'Patio con borrador permite avanzar');
 document.getElementById('result').textContent=JSON.stringify(passed);
 """
@@ -276,4 +313,4 @@ document.getElementById('result').textContent=JSON.stringify(passed);
             match = re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)
             self.assertIsNotNone(match, result.stderr)
             self.assertTrue(match.group(1).startswith('['), match.group(1))
-            self.assertEqual(len(json.loads(match.group(1))), 8)
+            self.assertEqual(len(json.loads(match.group(1))), 11)

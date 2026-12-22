@@ -800,6 +800,8 @@ def generar_borrador(citacion, usuario, token):
             if existentes:
                 doc = existentes[0]
             elif nuevo:
+                sbh_transporte.validar_longitud_nombre_transporte(p['borrador_payload'], citacion.EP_NID_id)
+                p.pop('borrador_error_longitud', None)
                 respuesta = client.post_draft(p['borrador_payload'])
                 doc = respuesta.get('data') or {}
             else:
@@ -822,6 +824,11 @@ def generar_borrador(citacion, usuario, token):
         p.update(borrador_estado='CONFIRMADO', borrador_respuesta=guardado,
                  borrador_docnum=guardado.get('DocNum'), borrador_error='')
         p.pop('borrador_diferencias_transporte', None)
+        p.pop('borrador_error_longitud', None)
+    except sbh_transporte.LongitudTransporteError as exc:
+        # La longitud se comprueba antes del POST. El intento conserva su referencia y puede repetirse.
+        p.update(borrador_estado='NUEVO', borrador_error=str(exc), borrador_error_longitud=True)
+        raise
     except Exception as exc:
         p.update(borrador_estado='INCIERTO', borrador_error=str(exc))
         if isinstance(exc, sbh_transporte.VerificacionTransporteError):
