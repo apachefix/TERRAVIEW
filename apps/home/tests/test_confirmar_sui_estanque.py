@@ -1,7 +1,9 @@
 import copy
 import json
+import uuid
 from unittest.mock import patch
 from django.test import TestCase
+from django.utils import timezone
 from apps.home.tests import test_apertura_lote_registro as fixture
 from apps.home.tests import test_muestreo_patio as patio
 from apps.home import apertura_lote_views as web
@@ -141,6 +143,31 @@ class ConfirmarSuiEstanqueTests(TestCase):
         self.truck.CPA_CSUI='2244';self.truck.save(update_fields=['CPA_CSUI'])
         self.assertEqual(self.confirmar('002244').status_code,200)
         self.truck.refresh_from_db();self.assertEqual(self.truck.CPA_CSUI,'2244')
+
+    def test_recuperacion_apertura_en_autorizar_salida_con_borrador_confirmado(self):
+        from apps.home import views
+
+        ETAPA_LOG.objects.filter(CI_NID=self.citacion).update(EL_FFECHAFIN=timezone.now())
+        registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={
+            'borrador_payload': {'DocumentLines': [{'Quantity': 22, 'UoMCode': 'MT'}]},
+        })
+        with patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, [], set())):
+            self.assertEqual(self.request(metodo='get').status_code, 403)
+            registro.preparacion.update(borrador_docentry=700, borrador_estado='CONFIRMADO')
+            registro.save(update_fields=['preparacion'])
+            self.assertEqual(self.request(metodo='get').status_code, 200)
+            self.assertEqual(self.confirmar().status_code, 200)
+            datos = self.datos()
+            datos['grupos'][-1]['filas'][0]['cantidad'] = '2.05'
+            respuesta = self.request(datos)
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            self.assertEqual(apertura.cargar(self.citacion)['grupos'][-1]['filas'][0]['cantidad'], '2.05')
+            registro.refresh_from_db()
+            self.assertEqual(registro.preparacion['borrador_payload']['DocumentLines'][0]['Quantity'], 22)
+            self.assertEqual(registro.preparacion['borrador_docentry'], 700)
+            registro.payload = {'DocumentLines': [{'Quantity': 22.05}]}
+            registro.save(update_fields=['payload'])
+            self.assertEqual(self.request(metodo='get').status_code, 403)
 
     def test_sap_simulado_usa_mismo_sui_confirmado_para_tres_lotes(self):
         self.citacion.CI_CNUMERODOCUMENTO='123';self.citacion.save(update_fields=['CI_CNUMERODOCUMENTO'])

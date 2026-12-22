@@ -743,18 +743,58 @@ def construir_borrador(citacion):
 def generar_borrador_por_calidad(citacion, usuario):
     if not requiere_calidad_planta(citacion) or not calidad_planta_aprobada(citacion):
         return {'success': True, 'skipped': True, 'reason': 'calidad_no_aprobada'}
-    if not confirmacion_documental_vigente(citacion):
-        return {'success': True, 'skipped': True, 'reason': 'estanque_no_confirmado'}
-    registro = INGRESO_SAP_SBH.objects.get(CI_NID=citacion)
-    reutilizado = registro.preparacion.get('borrador_estado') == 'CONFIRMADO'
-    if registro.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO':
-        preparar(citacion, 'calidad')
-        registro.refresh_from_db()
-    resultado = generar_borrador(citacion, usuario, registro.preparacion.get('token'))
-    return {'success': True, 'reused': reutilizado, 'status': {
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    try:
+        if registro:
+            _validar_destino_registro(citacion, registro)
+            if registro.preparacion.get('borrador_estado') == 'CONFIRMADO' and registro.preparacion.get('borrador_docentry'):
+                return {'success': True, 'reused': True, 'status': {'sent': True,
+                    'docentry': registro.preparacion['borrador_docentry'],
+                    'docnum': registro.preparacion.get('borrador_docnum')}}
+        if not confirmacion_documental_vigente(citacion, registro):
+            raise ValueError('Confirme el estanque y los documentos vigentes antes de crear el borrador SAP.')
+        if registro.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO':
+            preparar(citacion, 'calidad')
+            registro.refresh_from_db()
+        resultado = generar_borrador(citacion, usuario, registro.preparacion.get('token'))
+    except Exception as exc:
+        # Los fallos previos al envío también deben quedar visibles tras aprobar Calidad.
+        if registro:
+            with transaction.atomic():
+                actual = INGRESO_SAP_SBH.objects.select_for_update().get(pk=registro.pk)
+                if actual.preparacion.get('borrador_estado') != 'CONFIRMADO':
+                    mensaje = (str(exc) if isinstance(exc, (ValueError, ValidationError))
+                               else actual.preparacion.get('borrador_error') or 'No fue posible crear o verificar el borrador SAP.')
+                    actual.preparacion['borrador_error'] = mensaje
+                    actual.save(update_fields=['preparacion', 'actualizado'])
+        raise
+    return {'success': True, 'reused': bool(resultado.get('reused')), 'status': {
         'sent': resultado['estado'] == 'CONFIRMADO', 'docentry': resultado.get('docentry'),
         'docnum': resultado.get('docnum'),
     }}
+
+
+def verificar_duplicados_borrador(client, registro, payload):
+    referencia_ingreso = f'TerraView SBH ingreso {registro.clave}'
+    filtro_ingreso = f"Comments eq '{referencia_ingreso}'"
+    proveedor = str(payload.get('CardCode') or '').strip().replace("'", "''")
+    prefijo = str(payload.get('FolioPrefixString') or '').strip().replace("'", "''")
+    folio = payload.get('FolioNumber')
+    if proveedor and prefijo and str(folio).isdigit():
+        filtro_guia = f"CardCode eq '{proveedor}' and FolioPrefixString eq '{prefijo}' and FolioNumber eq {int(folio)}"
+        filtro_ingreso += f' or ({filtro_guia})'
+        filtros = [("Drafts", f"DocObjectCode eq 'oPurchaseDeliveryNotes' and ({filtro_guia})"),
+                   ("PurchaseDeliveryNotes", filtro_ingreso)]
+    else:
+        filtros = [("PurchaseDeliveryNotes", filtro_ingreso)]
+    for entidad, filtro in filtros:
+        consulta = client.get_json(f'{entidad}?$select=DocEntry&$filter={filtro}&$top=2',
+                                   'Verificar duplicados antes de crear borrador SBH')
+        encontrados = consulta.get('value')
+        if not isinstance(encontrados, list):
+            raise ValueError('No se pudo verificar si existen documentos SAP duplicados.')
+        if encontrados or consulta.get('odata.nextLink') or consulta.get('@odata.nextLink'):
+            raise ValueError('Existe un documento SAP con la misma guía o referencia. Concilie antes de crear otro borrador.')
 
 
 def generar_borrador(citacion, usuario, token):
@@ -781,12 +821,12 @@ def generar_borrador(citacion, usuario, token):
         _validar_destino_registro(citacion, r)
         p = r.preparacion
         if p.get('borrador_docentry') and p.get('borrador_estado') == 'CONFIRMADO':
-            return presentacion(citacion)
+            return {**presentacion(citacion), 'reused': True}
         historico = sap.get_goods_receipt_draft_guide_status(citacion)
         if historico.get('sent') and historico.get('docentry') and not p.get('borrador_docentry'):
             p.update(borrador_docentry=historico['docentry'], borrador_estado='CONFIRMADO', borrador_docnum=historico.get('docnum'))
             r.save(update_fields=['preparacion','actualizado'])
-            return presentacion(citacion)
+            return {**presentacion(citacion), 'reused': True}
         nuevo = p.get('borrador_estado', 'NUEVO') == 'NUEVO'
         if nuevo:
             if not confirmacion_documental_vigente(citacion, r) or not token or token != p.get('token'):
@@ -798,21 +838,30 @@ def generar_borrador(citacion, usuario, token):
             p['borrador_payload'] = payload
             p['borrador_estado'] = 'ENVIANDO'
             r.save(update_fields=['preparacion','actualizado'])
-    client = SapServiceLayerClient(load_config(citacion.EP_NID_id, for_write=True))
+    client = None
+    post_iniciado = False
     try:
+        client = SapServiceLayerClient(load_config(citacion.EP_NID_id, for_write=True))
         client.login()
+        reutilizado = bool(p.get('borrador_docentry'))
         if p.get('borrador_docentry'):
             doc = {'DocEntry': p['borrador_docentry'], 'DocNum': p.get('borrador_docnum')}
         else:
             ref = p['borrador_payload']['Comments'].replace("'", "''")
-            existentes = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH').get('value', [])
-            if len(existentes) > 1:
+            consulta = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH')
+            existentes = consulta.get('value')
+            if not isinstance(existentes, list):
+                raise ValueError('No se pudo verificar si existe un borrador con la referencia SAP.')
+            if len(existentes) > 1 or consulta.get('odata.nextLink') or consulta.get('@odata.nextLink'):
                 raise ValueError('Varios borradores coinciden. Requiere conciliación.')
             if existentes:
                 doc = existentes[0]
+                reutilizado = True
             elif nuevo:
+                verificar_duplicados_borrador(client, r, p['borrador_payload'])
                 sbh_transporte.validar_longitud_nombre_transporte(p['borrador_payload'], citacion.EP_NID_id)
                 p.pop('borrador_error_longitud', None)
+                post_iniciado = True
                 respuesta = client.post_draft(p['borrador_payload'])
                 doc = respuesta.get('data') or {}
             else:
@@ -841,15 +890,19 @@ def generar_borrador(citacion, usuario, token):
         p.update(borrador_estado='NUEVO', borrador_error=str(exc), borrador_error_longitud=True)
         raise
     except Exception as exc:
-        p.update(borrador_estado='INCIERTO', borrador_error=str(exc))
+        # Una consulta fallida antes del POST puede repetirse con la misma referencia.
+        # Una escritura iniciada o un documento localizado requiere conciliación.
+        estado_error = 'NUEVO' if nuevo and not post_iniciado and not p.get('borrador_docentry') else 'INCIERTO'
+        p.update(borrador_estado=estado_error, borrador_error=str(exc))
         if isinstance(exc, sbh_transporte.VerificacionTransporteError):
             p['borrador_diferencias_transporte'] = exc.campos
         raise
     finally:
         r.preparacion = p
         r.save(update_fields=['preparacion','actualizado'])
-        client.logout()
-    return presentacion(citacion)
+        if client:
+            client.logout()
+    return {**presentacion(citacion), 'reused': reutilizado}
 
 
 def _verificar_vinculo_conversion(draft_id, docentry, referencia):

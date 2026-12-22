@@ -3594,9 +3594,9 @@
                                                         &middot; DocNum: {{ sap_recepcion_reintento_manual.docnum|default:'-' }}
                                                     </div>
                                                 {% else %}
-                                                    {% if sap_recepcion_reintento_manual.error_transporte %}
+                                                    {% if sap_recepcion_reintento_manual.error_borrador %}
                                                     <div class="alert alert-danger" role="alert">
-                                                        {{ sap_recepcion_reintento_manual.error_transporte }}<br>
+                                                        {{ sap_recepcion_reintento_manual.error_borrador }}<br>
                                                         DocEntry: {{ sap_recepcion_reintento_manual.docentry|default:'-' }}
                                                     </div>
                                                     {% endif %}
@@ -3748,7 +3748,7 @@
 
                                             {% if paso.activo and paso.puede_editar and not paso.preparacion_descarga.usuario %}
                                                 <div class="op-discharge-actions">
-                                                    <button type="button" class="op-glass-button is-secondary btn-guardar-preparacion-descarga" data-paso="{{ paso.nombre }}" {% if sap_recepcion_reintento_manual.error_transporte %}disabled{% endif %}>
+                                                    <button type="button" class="op-glass-button is-secondary btn-guardar-preparacion-descarga" data-paso="{{ paso.nombre }}" {% if sap_recepcion_reintento_manual.visible and not sap_recepcion_reintento_manual.draft_existente %}disabled{% endif %}>
                                                         <i class="op-glass-icon fas fa-arrow-right"></i>
                                                         Guardar y enviar a ciclo descarga
                                                     </button>
@@ -3884,6 +3884,15 @@
 
 
                                     {% if paso.requiere_ciclo_descarga %}
+                                        {% if paso.activo and sap_recepcion_reintento_manual.habilitado and not sap_recepcion_reintento_manual.draft_existente %}
+                                        <div class="alert alert-warning">
+                                            Confirma el borrador SAP antes de continuar con la descarga.
+                                            <button type="button" class="btn btn-outline-warning btn-reintentar-draft-sap-recepcion mt-2"
+                                                    data-citacion="{{ citacion.id }}" data-docentry="{{ sap_recepcion_reintento_manual.docentry|default:'' }}">
+                                                {% if sap_recepcion_reintento_manual.docentry %}Conciliar borrador SAP{% else %}Reintentar creación Draft SAP{% endif %}
+                                            </button>
+                                        </div>
+                                        {% endif %}
                                     <div class="op-cycle-panel operacion-ciclo-descarga-box"
                                          data-paso="{{ paso.nombre }}"
                                          data-iniciada="{% if paso.ciclo_descarga.iniciada %}true{% else %}false{% endif %}"
@@ -4932,6 +4941,13 @@
                                                 {% if paso.ingreso_sbh_cierre.error %}<div class="text-danger">{{ paso.ingreso_sbh_cierre.error }}</div>{% elif paso.borrador_sbh_cierre.sap_error_message %}<div class="text-danger">{{ paso.borrador_sbh_cierre.sap_error_message }}</div>{% endif %}
                                                 {% if not paso.autorizar_salida.registrada and not paso.ingreso_sbh_cierre.docentry %}
                                                 <div>Autorizar salida convierte el borrador con el peso neto real y los lotes.</div>
+                                                {% if paso.activo and sap_recepcion_reintento_manual.habilitado and not sap_recepcion_reintento_manual.draft_existente %}
+                                                <div class="mt-2 text-warning">Falta confirmar el borrador SAP con el peso informado de guía original.</div>
+                                                <button type="button" class="btn btn-outline-warning btn-reintentar-draft-sap-recepcion mt-2"
+                                                        data-citacion="{{ citacion.id }}" data-docentry="{{ sap_recepcion_reintento_manual.docentry|default:'' }}">
+                                                    {% if sap_recepcion_reintento_manual.docentry %}Conciliar borrador SAP{% else %}Reintentar creación Draft SAP{% endif %}
+                                                </button>
+                                                {% endif %}
                                                 {% endif %}
                                             </div>
                                          {% endif %}
@@ -4996,6 +5012,11 @@
                                             {% endif %}
                                             {% if paso.ingreso_sbh_preparacion_cierre %}
                                             <div class="op-lab-panel mb-3 operacion-sbh-preparacion-cierre">
+                                                {% if paso.puede_recuperar_apertura_sbh %}
+                                                <a class="btn btn-outline-primary btn-sm mt-2" target="_blank" rel="noopener"
+                                                   href="{% url 'sbh_apertura_lote' citacion.PL_NID_id citacion.id %}?_empresa_id=2">Completar Apertura de lotes</a>
+                                                <div class="small text-muted">Recargue esta pantalla después de guardar los lotes.</div>
+                                                {% endif %}
                                                 <div class="op-lab-title">Peso y lotes para ingreso SAP</div>
                                                 {% if paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg %}
                                                 <div>Ticket SAL {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}registrado{% else %}confirmado{% endif %}: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>

@@ -16968,6 +16968,16 @@ def calidad_aprobada_para_reintento_draft_sap(citacion):
     ).exists()
 
 
+def error_borrador_estanque_sbh_para_avanzar(citacion):
+    if not ingreso_sbh.aplica(citacion):
+        return ''
+    estado = get_goods_receipt_draft_guide_status(citacion)
+    if estado.get('sent') and estado.get('docentry'):
+        return ''
+    return (estado.get('error_transporte') or estado.get('sap_error_message')
+            or 'Confirme el borrador SAP de recepción antes de avanzar. Use Reintentar creación Draft SAP.')
+
+
 def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
     contexto = {
         'visible': False,
@@ -16995,6 +17005,7 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         'docentry': estado.get('docentry'),
         'docnum': estado.get('docnum'),
         'error_transporte': estado.get('error_transporte', ''),
+        'error_borrador': estado.get('error_transporte') or estado.get('sap_error_message', ''),
     })
     return contexto
 
@@ -35356,6 +35367,10 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 else None
             ),
             'borrador_sbh_cierre': get_goods_receipt_draft_guide_status(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'puede_recuperar_apertura_sbh': (nombre_paso == PASO_AUTORIZAR_SALIDA
+                and paso_actual_visible == PASO_AUTORIZAR_SALIDA and ingreso_sbh.aplica(citacion)
+                and ingreso_sbh.apertura.requisito(citacion, solo_planificacion=True) is True
+                and ingreso_sbh.apertura.puede_editar(request.user, citacion)),
             'permite_generar_lote_sap_recepcion': False,
             'sin_lote_sap_recepcion': bool(es_recepcion_estanque_sbh and nombre_paso == PASO_AUTORIZAR_SALIDA),
             'lote_sap_recepcion': lote_sap_recepcion,
@@ -36774,6 +36789,11 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     if paso == PASO_BORRADOR_SAP:
         return respuesta_error('Debe generar y enviar el borrador SAP desde el panel Borrador SAP.', status=400, citacion_obj=citacion)
 
+    if paso in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA}:
+        error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
+        if error_borrador:
+            return respuesta_error(error_borrador, status=409, citacion_obj=citacion)
+
     if tsbh.es_nuevo(citacion) and paso in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, 'Pesaje Salida', PASO_CONFIRMAR_SALIDA}:
         try:
             sap_tsbh.validar_continuacion(citacion, final=paso == PASO_CONFIRMAR_SALIDA)
@@ -37391,8 +37411,7 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
         advertencia_borrador = ''
         if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and ingreso_sbh.requiere_calidad_planta(citacion):
-            estado_borrador = get_goods_receipt_draft_guide_status(citacion)
-            advertencia_borrador = estado_borrador.get('error_transporte', '')
+            advertencia_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
         return JsonResponse({
             'success': True,
             'advertencia_borrador': advertencia_borrador,
@@ -37598,11 +37617,10 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
             'message': f'Solo lectura: este paso corresponde a {" / ".join(responsables_paso)}'
         }, status=403)
 
-    if ingreso_sbh.aplica(citacion):
-        estado_borrador = get_goods_receipt_draft_guide_status(citacion)
-        if estado_borrador.get('error_transporte') and not estado_borrador.get('sent'):
-            return JsonResponse({'success': False, 'message': estado_borrador['error_transporte'],
-                                 'docentry': estado_borrador.get('docentry')}, status=409)
+    error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
+    if error_borrador:
+        return JsonResponse({'success': False, 'message': error_borrador,
+                             'docentry': get_goods_receipt_draft_guide_status(citacion).get('docentry')}, status=409)
 
     sitio_descarga = request.POST.get('sitio_descarga')
     bomba_descarga = request.POST.get('bomba_descarga')
@@ -38386,6 +38404,9 @@ def _validar_accion_ciclo_descarga(request, citacion):
             'success': False,
             'message': f'Solo lectura: este paso corresponde a {" / ".join(responsables_paso)}'
         }, status=403)
+    error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
+    if error_borrador:
+        return None, JsonResponse({'success': False, 'message': error_borrador}, status=409)
     return responsables_paso, None
 
 
@@ -40208,6 +40229,7 @@ def ajax_operacion_planta_borrador_sap_preview(request, pk):
         'preview': preview,
     })
 
+@transaction.non_atomic_requests(using='default')
 @require_POST
 def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
     if not usuario_es_operacion_planta(request.user):
@@ -40245,13 +40267,10 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
 
     _, pasos_config = obtener_pasos_operacion_citacion(citacion)
     paso_actual_visible, _, _ = obtener_paso_activo_operacion(citacion, pasos_config)
-    if paso_actual_visible != PASO_RESULTADO_CALIDAD:
+    if paso_actual_visible not in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, PASO_AUTORIZAR_SALIDA}:
         return JsonResponse({
             'success': False,
-            'message': (
-                'El reintento manual solo esta disponible durante la etapa '
-                f'{PASO_RESULTADO_CALIDAD}.'
-            ),
+            'message': 'El reintento manual solo está disponible en Resultado Calidad, Ciclo Descarga o Autorizar Salida.',
         }, status=409)
 
     estado_existente = get_goods_receipt_draft_guide_status(citacion)

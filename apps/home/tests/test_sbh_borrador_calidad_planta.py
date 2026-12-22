@@ -248,6 +248,162 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.client_sap.post_draft.assert_called_once()
         self.assertEqual(ESTADO_BORRADOR(self.citacion)['docentry'], 700)
 
+    def test_calidad_manual_sin_borrador_bloquea_preparar_descarga(self):
+        self.confirmar()
+        self.builder.side_effect = ValueError('Pedido SAP temporalmente no disponible')
+        respuesta = self.decidir()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('Pedido SAP temporalmente no disponible', json.loads(respuesta.content)['advertencia_borrador'])
+        self.assertTrue(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO='CALIDAD_AVANCE_MANUAL').exists())
+        self.assertFalse(ESTADO_BORRADOR(self.citacion)['sent'])
+        request = RequestFactory().post('/', {'sitio_descarga': 'Sitio 1', 'bomba_descarga': 'Bomba 1'})
+        request.user = self.cd
+        with patch.object(views, 'Verificar_empresa', return_value=2), \
+             patch.object(views, 'citacion_habilitada_operacion', return_value=True), \
+             patch.object(views, '_leer_metadata_resultado_calidad', return_value={'resultado_calidad': 'APROBADO'}), \
+             patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_RESULTADO_CALIDAD, ['ASISTENTE_C_D'], set())), \
+             patch.object(views, 'usuario_puede_paso_operacion', return_value=True), \
+             patch.object(views, '_registrar_preparacion_descarga') as preparar_descarga:
+            respuesta = views.ajax_operacion_planta_guardar_preparacion_descarga(request, self.citacion.pk)
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        preparar_descarga.assert_not_called()
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion, OPL_CPASO=views.PASO_RESULTADO_CALIDAD).exists())
+        with patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_CICLO_DESCARGA, [], set())), \
+             patch.object(views, 'usuario_puede_paso_operacion', return_value=True):
+            _, error = views._validar_accion_ciclo_descarga(request, self.citacion)
+        self.assertEqual(error.status_code, 409)
+        self.client_sap.post_draft.assert_not_called()
+
+    def _reintentar_en_cierre(self):
+        request = RequestFactory().post('/', {'_empresa_id': '2'})
+        request.user = self.cd
+        with patch.object(views, 'usuario_es_operacion_planta', return_value=True), \
+             patch.object(views, '_obtener_citacion_operacion_planta_ajax', return_value=(self.citacion, None)), \
+             patch.object(views, '_usuario_tiene_acceso_empresa', return_value=True), \
+             patch.object(views, 'usuario_puede_actualizar_borrador_sap_recepcion', return_value=True), \
+             patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, ['ASISTENTE RECEPCION'], set())), \
+             patch('apps.home.services.saldo_peso_guia.validar', return_value=({}, None)):
+            return views.ajax_operacion_planta_reintentar_draft_sap_recepcion(request, self.citacion.pk)
+
+    def _preparar_caso_sin_borrador(self, guia, pedido, peso_salida):
+        self.citacion.CI_CTIPODOCUMENTO = 'GD'
+        self.citacion.CI_CNUMERODOCUMENTO = guia
+        self.citacion.save(update_fields=['CI_CTIPODOCUMENTO', 'CI_CNUMERODOCUMENTO'])
+        views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '22000', self.actor)
+        views.guardar_dato_operacion_codigo(self.citacion, views._codigo_campo_ticket_pesaje('SAL'), json.dumps({
+            'peso_neto': peso_salida, 'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida',
+            'citacion_id': self.citacion.pk, 'patente': self.truck.CPA_CPATENTE, 'folio': 'QA-SAL',
+        }), self.actor)
+        self.payload.update(FolioPrefixString='GD', FolioNumber=int(guia))
+        self.payload['DocumentLines'][0].update(BaseEntry=pedido, ItemCode='800104', UoMCode='MT')
+        ingreso.apertura.requisito.return_value = True
+        self.confirmar()
+        self.builder.side_effect = ValueError('Fallo de lectura previo al POST')
+        self.assertEqual(self.decidir().status_code, 200)
+        self.builder.side_effect = self.preview
+        registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
+        self.assertEqual(registro.estado, 'NUEVO')
+        self.assertIsNone(registro.preparacion.get('borrador_docentry'))
+        return registro
+
+    def test_recupera_40185_con_peso_guia_original_y_sin_duplicar(self):
+        registro = self._preparar_caso_sin_borrador('60204', 7986, 22050)
+        logs = set(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion).values_list('id', flat=True))
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(json.loads(respuesta.content)['docentry'], 700)
+        identidad = (registro.pk, registro.clave)
+        registro.refresh_from_db()
+        self.assertEqual((registro.pk, registro.clave), identidad)
+        linea = registro.preparacion['borrador_payload']['DocumentLines'][0]
+        self.assertEqual((linea['BaseEntry'], linea['Quantity']), (7986, 22.0))
+        self.assertNotIn('BatchNumbers', linea)
+        consultas = [c.args[0] for c in self.client_sap.get_json.call_args_list]
+        self.assertTrue(any('Drafts?' in q and 'FolioNumber eq 60204' in q for q in consultas))
+        self.assertTrue(any('PurchaseDeliveryNotes?' in q and 'FolioNumber eq 60204' in q for q in consultas))
+        self.assertEqual(self._reintentar_en_cierre().status_code, 200)
+        self.client_sap.post_draft.assert_called_once()
+        self.client_sap.post_json.assert_not_called()
+        self.assertEqual(set(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion).values_list('id', flat=True)), logs)
+        self.assertEqual(INGRESO_SAP_SBH.objects.filter(CI_NID=self.citacion).count(), 1)
+        with patch.object(views, 'usuario_es_asistente_recepcion', return_value=True), \
+             patch.object(views, '_usuario_tiene_acceso_empresa', return_value=True), \
+             patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_AUTORIZAR_SALIDA, [], set())):
+            self.assertTrue(ingreso.apertura.puede_editar(self.cd, self.citacion))
+            registro.payload = {'DocumentLines': []}
+            registro.save(update_fields=['payload'])
+            self.assertFalse(ingreso.apertura.puede_editar(self.cd, self.citacion))
+
+    def test_recupera_40188_borrador_existente_por_referencia(self):
+        registro = self._preparar_caso_sin_borrador('60201', 7975, 22100)
+        esperado = self.preview(self.citacion, origen_cantidad=ingreso.sap.ORIGEN_CANTIDAD_PESO_GUIA)['payload']
+        esperado['DocumentLines'][0].pop('BatchNumbers')
+        esperado['Comments'] = f'TerraView SBH borrador {registro.clave}'
+        def leer(path, *args):
+            if path.startswith('Drafts?'):
+                return {'value': [{'DocEntry': 702, 'DocNum': 703}]}
+            if path == 'Drafts(702)':
+                return dict(DocEntry=702, DocNum=703, **copy.deepcopy(esperado))
+            return self.leer_sap(path, *args)
+        self.client_sap.get_json.side_effect = leer
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        registro.refresh_from_db()
+        self.assertEqual(registro.preparacion['borrador_docentry'], 702)
+        self.assertEqual(registro.preparacion['borrador_payload']['DocumentLines'][0]['Quantity'], 22.0)
+        self.client_sap.post_draft.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+
+    def test_documento_de_otra_referencia_misma_guia_bloquea_recuperacion(self):
+        registro = self._preparar_caso_sin_borrador('60201', 7975, 22100)
+        def leer(path, *args):
+            if 'FolioNumber eq 60201' in path:
+                return {'value': [{'DocEntry': 999}]}
+            return self.leer_sap(path, *args)
+        self.client_sap.get_json.side_effect = leer
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 400, respuesta.content)
+        self.assertIn('Concilie antes de crear otro borrador', json.loads(respuesta.content)['message'])
+        registro.refresh_from_db()
+        self.assertIsNone(registro.preparacion.get('borrador_docentry'))
+        self.client_sap.post_draft.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+
+    def test_ingreso_definitivo_de_misma_guia_bloquea_nuevo_borrador(self):
+        registro = self._preparar_caso_sin_borrador('60201', 7975, 22100)
+        def leer(path, *args):
+            if path.startswith('PurchaseDeliveryNotes?'):
+                return {'value': [{'DocEntry': 998}]}
+            return self.leer_sap(path, *args)
+        self.client_sap.get_json.side_effect = leer
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 400, respuesta.content)
+        self.assertIn('Concilie antes de crear otro borrador', json.loads(respuesta.content)['message'])
+        registro.refresh_from_db()
+        self.assertIsNone(registro.preparacion.get('borrador_docentry'))
+        self.client_sap.post_draft.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+
+    def test_consulta_duplicados_fallida_no_envia_y_reintenta_misma_referencia(self):
+        registro = self._preparar_caso_sin_borrador('60201', 7975, 22100)
+        def leer(path, *args):
+            if path.startswith('PurchaseDeliveryNotes?'):
+                raise RuntimeError('Consulta de ingresos no disponible')
+            return self.leer_sap(path, *args)
+        self.client_sap.get_json.side_effect = leer
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 400, respuesta.content)
+        registro.refresh_from_db()
+        self.assertEqual(registro.preparacion['borrador_estado'], 'NUEVO')
+        self.client_sap.post_draft.assert_not_called()
+        self.client_sap.get_json.side_effect = self.leer_sap
+        respuesta = self._reintentar_en_cierre()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        registro.refresh_from_db()
+        self.assertEqual(registro.preparacion['borrador_payload']['Comments'], f'TerraView SBH borrador {registro.clave}')
+        self.client_sap.post_draft.assert_called_once()
+
     def test_alcance_excluye_patio_empresa_uno_y_otras_secuencias(self):
         self.assertTrue(ingreso.requiere_calidad_planta(self.citacion))
         self.citacion.CI_BMUESTREO_PATIO = True

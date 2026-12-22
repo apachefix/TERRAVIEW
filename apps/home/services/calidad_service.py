@@ -442,6 +442,12 @@ def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
         return {'success': False, 'message': str(exc), 'status': get_goods_receipt_draft_guide_status(citacion)}
     except SaldoGuiaError as exc:
         return {'success': False, 'message': str(exc), 'saldo_peso_guia_sap': exc.datos}
+    except ValueError as exc:
+        # Los controles de borrador de Estanque SBH guardan la causa en el intento.
+        if ingreso_sap_sbh.requiere_calidad_planta(citacion):
+            return {'success': False, 'message': str(exc), 'status': get_goods_receipt_draft_guide_status(citacion)}
+        logger.exception('Error de validación al crear borrador SAP post-calidad para citación %s.', citacion_id)
+        return {'success': False, 'message': 'No fue posible crear el borrador SAP post-calidad.'}
     except Exception:
         # Calidad ya fue confirmada; un error externo nunca debe revertirla.
         logger.exception(

@@ -1631,11 +1631,14 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         .first()
     )
     if not log:
-        return {
+        estado = {
             "sent": False,
             "local_status": "Pendiente de generar",
             "sap_status": "No enviado",
         }
+        if es_recepcion_estanque_sbh(citacion) and prep.get('borrador_error'):
+            estado['sap_error_message'] = prep['borrador_error']
+        return estado
 
     data = _parse_log_json(log)
     response = data.get("response") if isinstance(data.get("response"), dict) else {}

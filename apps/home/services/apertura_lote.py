@@ -309,19 +309,31 @@ def detalle_para_captura(citacion, detalle, *, servicio=None):
 
 def puede_editar(usuario, citacion):
     from apps.home import views
-    return bool(
+    if not (
         aplica(citacion) and usuario.is_active
         and views.usuario_es_asistente_recepcion(usuario)
         and views._usuario_tiene_acceso_empresa(usuario, 2)
         and citacion.CI_BHABILITADO and not citacion.CI_BARCHIVADO
         and citacion.CI_CESTADO != 'TERMINADO'
-        and DETALLE_SECUENCIA.objects.filter(
-            EP_NID_id=2, SC_NID=citacion.SC_NID, ET_NID=citacion.ETAPA_ACTUAL,
-            SE_NPASO=2, SE_BHABILITADO=True).exists()
-        and ETAPA_LOG.objects.filter(
-            EP_NID_id=2, CI_NID=citacion, SC_NID=citacion.SC_NID,
-            ET_NID=citacion.ETAPA_ACTUAL, EL_FFECHAFIN=None).exists()
-    )
+    ):
+        return False
+    if DETALLE_SECUENCIA.objects.filter(
+        EP_NID_id=2, SC_NID=citacion.SC_NID, ET_NID=citacion.ETAPA_ACTUAL,
+        SE_NPASO=2, SE_BHABILITADO=True).exists() and ETAPA_LOG.objects.filter(
+        EP_NID_id=2, CI_NID=citacion, SC_NID=citacion.SC_NID,
+        ET_NID=citacion.ETAPA_ACTUAL, EL_FFECHAFIN=None).exists():
+        return True
+    # Recuperación en cierre: solo Estanque SBH, con el borrador verificado y
+    # antes de que se haya preparado/enviado un intento de ingreso definitivo.
+    from apps.home.services import ingreso_sap_sbh
+    from apps.home.models import INGRESO_SAP_SBH
+    if (not ingreso_sap_sbh.aplica(citacion) or citacion.CI_FFECHATERMINO
+            or views.obtener_paso_activo_operacion(citacion)[0] != views.PASO_AUTORIZAR_SALIDA):
+        return False
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion, estado='NUEVO', docentry__isnull=True).first()
+    if not registro or registro.payload or registro.preparacion.get('borrador_estado') != 'CONFIRMADO':
+        return False
+    return bool(registro.preparacion.get('borrador_docentry'))
 
 
 def requisito(citacion, detalle=None, *, solo_planificacion=False):
