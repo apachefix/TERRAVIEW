@@ -1,9 +1,10 @@
 from unittest.mock import patch
+from uuid import uuid4
 from django.test import TransactionTestCase, RequestFactory
 from django.template.loader import render_to_string
 from django.utils import timezone
 from apps.home import views
-from apps.home.models import CITACION, OPERACION_PLANTA_LOG as Log, RESULTADO_CALIDAD_OPERACION, NOTIFICACION, SYSLOGGER
+from apps.home.models import CITACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG as Log, RESULTADO_CALIDAD_OPERACION, NOTIFICACION, SYSLOGGER
 from apps.home.services import muestreo_patio as mp, sbh_ruta_calidad as ruta
 from apps.home.tests import test_ingreso_sap_sbh as fixtures
 
@@ -114,11 +115,16 @@ class RutaPatioPlantaTests(TransactionTestCase):
         self.assertEqual(self.finalizar().status_code,409)
 
 
-    def preparar_descarga_patio(self):
+    def preparar_descarga_patio(self, borrador_confirmado=True):
         self.tomar('APROBADO')
         self.habilitar()
         self.assertEqual(self.finalizar().status_code, 200)
         views.guardar_dato_operacion_codigo(self.citacion, 'ETA3_ESTANQUE', 'TK18', self.actor)
+        if borrador_confirmado:
+            INGRESO_SAP_SBH.objects.create(
+                CI_NID=self.citacion, clave=uuid4(),
+                preparacion={'borrador_estado': 'CONFIRMADO', 'borrador_docentry': 3584},
+            )
         return Log.objects.get(CI_NID=self.citacion, OPL_CPASO='Pesaje Entrada')
 
     def iniciar_descarga_patio(self, datos):
@@ -142,6 +148,16 @@ class RutaPatioPlantaTests(TransactionTestCase):
             self.assertEqual(ciclo['espera_descarga']['duracion_segundos'], segundos)
             self.assertFalse(ciclo['espera_descarga']['finalizada'])
         self.assertIsNone(views._leer_metadata_ciclo_descarga(self.citacion))
+
+    def test_descarga_patio_sin_borrador_confirmado_no_avanza(self):
+        self.preparar_descarga_patio(borrador_confirmado=False)
+        respuesta = self.iniciar_descarga_patio({'sitio_descarga': 'Sitio 2', 'bomba_descarga': 'Bomba 3'})
+        self.assertEqual(respuesta.status_code, 409)
+        self.assertIn('Confirme el borrador SAP', respuesta.content.decode())
+        self.assertIsNone(views._leer_metadata_ciclo_descarga(self.citacion))
+        self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
+        self.assertFalse(Log.objects.filter(CI_NID=self.citacion, OPL_CPASO='INICIA_DESCARGA').exists())
+        self.client_sap.post_draft.assert_not_called()
 
     def test_sitio_bomba_obligatorios_y_espera_se_cierra_solo_al_iniciar(self):
         log = self.preparar_descarga_patio()
