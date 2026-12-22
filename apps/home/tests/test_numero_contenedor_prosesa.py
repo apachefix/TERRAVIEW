@@ -16,6 +16,12 @@ class NumeroContenedorProsesaTests(TestCase):
     request = fixture.TransferenciaSbhPesoRevisionTests.request
 
     def setUp(self):
+        consulta = patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6618, 'ItemCode': '800099', 'LineNum': 0, 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': '100', 'unitMsr': 'MT',
+        })
+        consulta.start()
+        self.addCleanup(consulta.stop)
         self.secuencia.SE_CCODIGO = 'RECEPCION_PROSESA_PISO_1'
         self.secuencia.save()
         self.detalle.CDO_CBL_CONTENEDOR = 'HEREDADO'
@@ -40,10 +46,11 @@ class NumeroContenedorProsesaTests(TestCase):
         return json.loads(r.content)
 
     def aprobar(self, numero, *, bl='', lote=''):
+        peso = '25' if views.unidad_peso_guia_revision_recepcion(self.citacion) == 'MT' else '25000'
         with patch.object(views, 'Verificar_empresa', return_value=2):
             return views.APROBAR_CAMION_ASISTENTE(self.request(self.ar, data={
                 'numero_contenedor': numero, 'lote_contenedor': lote, 'bl': bl,
-                'peso_informado_guia': '25000', 'datos_validados': 'true',
+                'peso_informado_guia': peso, 'datos_validados': 'true',
             }), self.citacion.pk)
 
     def test_vacio_bloquea_servidor_y_no_persiste_con_ambas_modalidades(self):

@@ -20,6 +20,12 @@ class RevisionSbhAperturaTests(TestCase):
     peso = fixture.TransferenciaSbhPesoRevisionTests.peso
 
     def setUp(self):
+        consulta = patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6618, 'ItemCode': '800099', 'LineNum': 0, 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': '100', 'unitMsr': 'MT',
+        })
+        consulta.start()
+        self.addCleanup(consulta.stop)
         self.secuencia.SE_CCODIGO = 'RECEPCION_PROSESA_PISO_1'
         self.secuencia.save(update_fields=['SE_CCODIGO'])
         self.detalle.CDO_CBL = 'BL-REAL'

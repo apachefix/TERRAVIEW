@@ -754,6 +754,15 @@ def generar_borrador(citacion, usuario, token):
         raise ValueError('El borrador requiere persistir el intento antes de SAP.')
     if not revision_habilitada(citacion):
         raise ValueError('Se requiere Recepcion Estanque SBH.')
+    from apps.home import views
+    from apps.home.services import saldo_peso_guia
+    registro_previo = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    if (registro_previo and not registro_previo.docentry
+            and registro_previo.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO'
+            and not sap.get_goods_receipt_draft_guide_status(citacion).get('sent')):
+        datos_saldo, error_saldo = saldo_peso_guia.validar(citacion, usuario, views.obtener_peso_informado_guia(citacion), 'kg')
+        if error_saldo:
+            raise saldo_peso_guia.SaldoGuiaError(error_saldo, datos_saldo)
     with transaction.atomic():
         citacion = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
         if requiere_calidad_planta(citacion) and not calidad_planta_aprobada(citacion):

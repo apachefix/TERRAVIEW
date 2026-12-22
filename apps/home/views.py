@@ -241,6 +241,7 @@ from .sap_transferencia_new_jersey_p3 import (
 )
 from .sap_despacho import consultar_acuerdos_despacho
 from .sap_di_api import consultar_direcciones_despacho_sap, consultar_saldo_linea_pedido_sap
+from .services import saldo_peso_guia
 from .planificacion_despacho_sbh import validar_lote_borradores_sbh
 from .despacho_sbh_transporte import (
     obtener_alternativas_transporte_sbh,
@@ -2614,6 +2615,7 @@ def CREAR_PLANIFICACION_CITACION(request):
         # Etapa 0 RECEPCION con Purchase Order: el saldo proviene de POR1.OpenQty,
         # no del valor editable en el JSON enviado por el navegador.
         for indice_citacion, item in enumerate(citaciones_data, start=1):
+            item.pop('_linea_pedido_verificada', None)
             if str(item.get('tipo_operacion', tipo_operacion) or '').strip().upper() != CIT_RECEPCION:
                 continue
             item.pop('_apertura_lote_verificada', None)
@@ -2668,6 +2670,8 @@ def CREAR_PLANIFICACION_CITACION(request):
             item['docentry'] = item['sap_opor_id']
             item['pedido'] = str(linea_sap.get('DocNum') or item.get('pedido') or '')
             item['line_num'] = linea_sap['LineNum']
+            item['_linea_pedido_verificada'] = {'docentry': item['docentry'], 'item_code': codigo_sap,
+                                                 'line_num': linea_sap['LineNum']}
             if (Empresa == ID_ACEITES_SBH and flujo_recepcion_sbh == 'INGRESO_MERCADERIA'
                     and not str(item.get('_secuencia_codigo') or '').startswith('RECEPCION_NEW_JERSEY_')):
                 from apps.home.sap_di_api import _requiere_apertura_lote
@@ -3135,6 +3139,10 @@ def CREAR_PLANIFICACION_CITACION(request):
                 apertura_verificada=(item['_apertura_lote_verificada']
                                     if '_apertura_lote_verificada' in item else ...),
             )
+            if item.get('_linea_pedido_verificada'):
+                identidad_linea = item['_linea_pedido_verificada']
+                saldo_peso_guia.guardar_identidad(citacion, usuario, identidad_linea['docentry'],
+                                                  identidad_linea['item_code'], identidad_linea['line_num'])
             operacion_new_jersey = crear_operacion_new_jersey_proceso_1(
                 citacion,
                 item,
@@ -3537,6 +3545,18 @@ def CREAR_CITACION_NO_PLANIFICADA(request, pk):
             'sap_saldo_contrato': request.POST.get('sap_saldo_contrato', ''),
         }
 
+        linea_no_planificada = None
+        if Empresa == 2 and tipo_operacion_normalizado == CIT_RECEPCION and request.POST.get('line_num') not in (None, ''):
+            docentry = detalle_operacional_data.get('docentry') or detalle_operacional_data.get('sap_opor_id')
+            if docentry and secuencia.SE_CCODIGO not in {SECUENCIA_RECEPCION_TRANSFERENCIA_SBH, SECUENCIA_RECEPCION_PROSESA_PISO_2}:
+                try:
+                    linea_no_planificada = consultar_saldo_linea_pedido_sap(
+                        docentry, detalle_operacional_data['codigo'], request.POST['line_num'], empresa_id=Empresa,
+                    )
+                except Exception:
+                    transaction.set_rollback(True)
+                    return JsonResponse({'success': False, 'message': 'No se pudo verificar la línea del pedido SAP seleccionado.'}, status=409)
+
         citacion = CITACION.objects.create(
             US_NID=request.user,
             EP_NID_id=Empresa,
@@ -3573,6 +3593,9 @@ def CREAR_CITACION_NO_PLANIFICADA(request, pk):
             usuario=request.user,
             origen_default='camion_no_planificado'
         )
+        if linea_no_planificada is not None:
+            saldo_peso_guia.guardar_identidad(citacion, request.user, linea_no_planificada['DocEntry'],
+                                              linea_no_planificada['ItemCode'], linea_no_planificada['LineNum'])
         guardar_detalle_despacho_citacion(
             citacion,
             detalle_operacional_data,
@@ -11619,6 +11642,15 @@ def detalle_operacional_dict(citacion):
     }
     if es_flujo_recepcion_transferencia_sbh(citacion):
         resultado['movimientos_transferencia'] = detalles_transferencia_dict(citacion)
+    elif resultado.get('docentry') or resultado.get('sap_opor_id'):
+        try:
+            linea = saldo_peso_guia.linea_guardada(
+                citacion, resultado['docentry'] or resultado['sap_opor_id'], resultado['codigo'],
+            )
+            if linea is not None:
+                resultado['line_num'] = linea
+        except (ValueError, KeyError, TypeError):
+            logger.warning('Referencia de línea SAP inconsistente en citación %s', citacion.pk)
     return resultado
 
 
@@ -13886,6 +13918,8 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             peso_guia_unidad_revision = 'MT'
             peso_informado_guia_revision = peso_guia_para_presentacion(citacion, peso_informado_guia_revision)
         peso_revision_en_mt = es_citacion_recepcion_sbh(citacion) and peso_guia_unidad_revision == 'kg'
+        saldo_guia = (saldo_peso_guia.consultar(citacion)
+                      if peso_guia_unidad_revision and not aprobado_asistente else {'aplica': False})
         if peso_guia_unidad_revision and peso_informado_guia_revision:
             peso_resumen = decimal_or_none(peso_informado_guia_revision)
             if peso_revision_en_mt and peso_resumen is not None:
@@ -13971,6 +14005,7 @@ def PLANIFICACION_CITACION_REVISION_ASISTENTE(request, pk):
             'peso_informado_guia_unidad': peso_guia_unidad_revision,
             'peso_informado_guia_en_mt': peso_revision_en_mt,
             'peso_informado_guia': peso_informado_guia_revision,
+            'saldo_peso_guia_sap': saldo_guia,
             'requiere_confirmacion_datos': es_flujo_terramar or es_flujo_recepcion_transferencia_sbh(citacion),
             'requiere_tipos_documento_despacho': Empresa == ID_ACEITES_SBH and es_despacho,
             'datos_documento_despacho': {
@@ -14700,6 +14735,13 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 if destino_solicitado != 'calidad_muestreo':
                     return JsonResponse({'success': False, 'message': 'Esta citación requiere derivación a Calidad para muestreo.'}, status=409)
                 if mp.derivada(citacion):
+                    unidad = unidad_peso_guia_revision_recepcion(citacion)
+                    if unidad:
+                        error_saldo = respuesta_bloqueo_saldo_guia(
+                            citacion, request.user, obtener_peso_informado_guia(citacion), unidad,
+                        )
+                        if error_saldo is not None:
+                            return error_saldo
                     transaction.on_commit(lambda: _notificar_muestreo_derivado(citacion, request.user))
                     return JsonResponse({'success': True, 'reused': True, 'message': 'Muestreo en patio pendiente de toma en Calidad.'})
             elif destino_solicitado == 'calidad_muestreo':
@@ -14822,6 +14864,13 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
                 except ValidationError as exc:
                     return JsonResponse({'success': False, 'field': 'apertura_new_jersey',
                                          'message': ' '.join(exc.messages)}, status=400)
+
+            if peso_guia_unidad_revision:
+                error_saldo = respuesta_bloqueo_saldo_guia(
+                    citacion, request.user, peso_informado_guia, peso_guia_unidad_revision,
+                )
+                if error_saldo is not None:
+                    return error_saldo
 
             if es_envio_cd_despacho_sbh:
                 guardar_dato_operacion_codigo(
@@ -15971,7 +16020,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'Peso informado debe ser numerico.'
                 )
                 return JsonResponse({'success': False, 'message': mensaje}, status=400)
-            if peso_informado <= 0:
+            if not peso_informado.is_finite() or peso_informado <= 0:
                 mensaje = (
                     'La cantidad informada en guia (MT) debe ser mayor a 0.'
                     if cantidad_informada_mt else
@@ -15998,6 +16047,15 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 destino_valido, mensaje_destino = validar_destino_preliminar_prosesa_piso_1(almacen, estanque)
                 if not destino_valido:
                     return JsonResponse({'success': False, 'message': mensaje_destino}, status=400)
+
+            if not es_despacho:
+                error_saldo = respuesta_bloqueo_saldo_guia(
+                    citacion, request.user, peso_informado,
+                    peso_guia_unidad_revision or ('MT' if cantidad_informada_mt else 'kg'),
+                    permitir_ingreso_confirmado=True,
+                )
+                if error_saldo is not None:
+                    return error_saldo
 
             if (
                 es_recepcion_sbh and peso_guia_unidad_revision
@@ -16400,6 +16458,11 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'sap_recepcion_draft': sap_recepcion_draft,
             'estanque_confirmado': estanque_confirmado,
             'peso_informado_guia': peso_guia_para_presentacion(citacion, peso_informado_recepcion),
+            'saldo_peso_guia_sap': (saldo_peso_guia.consultar(citacion)
+                if not es_despacho and not enviado_siguiente and not (
+                    (es_recepcion_new_jersey_p1_sap or es_recepcion_prosesa_piso_1_sap)
+                    and ((sap_recepcion_draft or {}).get('sent') or (sap_recepcion_draft or {}).get('outcome_unknown')))
+                else {'aplica': False}),
             'enviado_siguiente': enviado_siguiente,
             'es_trasvasije': almacen == 'TRASVASIJE',
             'puede_editar': (
@@ -16649,6 +16712,21 @@ def obtener_peso_informado_guia(citacion):
     ).strip()
 
 
+def respuesta_bloqueo_saldo_guia(citacion, usuario, peso, unidad, *, permitir_ingreso_confirmado=False):
+    if permitir_ingreso_confirmado and (es_recepcion_prosesa_contenedor_piso_1(citacion)
+                                       or es_recepcion_new_jersey_p1(citacion)):
+        estado = estado_sap_recepcion_para_citacion(citacion)
+        # El ingreso ya contabilizado consumió su saldo; el reintento concilia ese documento.
+        if (estado.get('sent') and estado.get('docentry')) or estado.get('outcome_unknown'):
+            return None
+    datos, mensaje = saldo_peso_guia.validar(citacion, usuario, peso, unidad)
+    if mensaje:
+        return JsonResponse({'success': False, 'field': 'peso_informado_guia',
+                             'message': mensaje, 'saldo_peso_guia_sap': datos},
+                            status=409 if datos.get('verificado') else 503)
+    return None
+
+
 def detalle_error_borrador_sap_recepcion(resultado):
     resultado = resultado if isinstance(resultado, dict) else {}
     estado = resultado.get('status') if isinstance(resultado.get('status'), dict) else {}
@@ -16807,6 +16885,14 @@ def crear_borrador_sap_recepcion_interno(citacion, usuario, correlation_id=''):
             'status': estado,
             'reused': True,
         }
+
+    if unidad_peso_guia_revision_recepcion(citacion):
+        datos_saldo, bloqueo = saldo_peso_guia.validar(
+            citacion, usuario, obtener_peso_informado_guia(citacion), unidad_peso_guia_revision_recepcion(citacion),
+        )
+        if bloqueo:
+            return {'success': False, 'validation_error': True, 'message': bloqueo,
+                    'saldo_peso_guia_sap': datos_saldo}
 
     try:
         resultado = send_goods_receipt_draft_from_peso_guia_to_sap(citacion, usuario)
@@ -17148,6 +17234,8 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
             'citacion': citacion.id,
             'empresa': citacion.EP_NID_id,
             'peso_informado_guia': peso_guardado.DO_CVALOR if peso_guardado else '',
+            'saldo_peso_guia_sap': saldo_peso_guia.consultar(citacion),
+            'peso_unidad': unidad_peso_guia_revision_recepcion(citacion) or 'kg',
             'origen_cantidad': 'peso_guia',
             'documentos': documentos,
             'status': status,
@@ -17166,8 +17254,14 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
         peso_guia = Decimal(peso_raw)
     except (InvalidOperation, ValueError):
         return JsonResponse({'success': False, 'message': 'El peso informado segun documentos debe ser numerico.'}, status=400)
-    if peso_guia <= 0:
+    if not peso_guia.is_finite() or peso_guia <= 0:
         return JsonResponse({'success': False, 'message': 'El peso informado segun documentos debe ser mayor a 0.'}, status=400)
+
+    error_saldo = respuesta_bloqueo_saldo_guia(
+        citacion, request.user, peso_guia, unidad_peso_guia_revision_recepcion(citacion) or 'kg',
+    )
+    if error_saldo is not None:
+        return error_saldo
 
     guardar_dato_operacion_codigo(
         citacion,
@@ -17267,6 +17361,10 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
         _, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
         if error_destino:
             return JsonResponse({'success': False, 'message': error_destino}, status=409)
+        error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, obtener_peso_informado_guia(citacion),
+                                                   'kg', permitir_ingreso_confirmado=True)
+        if error_saldo is not None:
+            return error_saldo
         result = send_purchase_delivery_note_new_jersey_p1_to_sap(citacion, request.user)
         result['advertencia_reserva_estanque'] = advertencia_reserva_estanque_recepcion(citacion)
         return JsonResponse(result, status=200 if result.get('success') else 400)
@@ -17275,6 +17373,10 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
         mensaje_etapa = _validar_borrador_sap_peso_guia_disponible(citacion, request.user)
         if mensaje_etapa:
             return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
+        error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, obtener_peso_informado_guia(citacion),
+                                                   'kg', permitir_ingreso_confirmado=True)
+        if error_saldo is not None:
+            return error_saldo
         result = send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             citacion,
             request.user,
@@ -17333,7 +17435,11 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
     if mensaje_etapa:
         return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
 
-    confirm_quantity_exceeds = str(request.POST.get('confirm_quantity_exceeds') or '').lower() in {'1', 'true', 'yes'}
+    error_saldo = respuesta_bloqueo_saldo_guia(
+        citacion, request.user, peso_informado, 'MT' if cantidad_informada_mt else 'kg',
+    )
+    if error_saldo is not None:
+        return error_saldo
     allow_duplicate = str(request.POST.get('allow_duplicate') or '').lower() in {'1', 'true', 'yes'}
     print(
         f'[Borrador SAP][Peso guia][Enviar QA] endpoint={request.path} citacion={citacion.id} '
@@ -17342,7 +17448,7 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
     result = send_goods_receipt_draft_from_peso_guia_to_sap(
         citacion,
         request.user,
-        confirm_quantity_exceeds=confirm_quantity_exceeds,
+        confirm_quantity_exceeds=False,
         allow_duplicate=allow_duplicate,
     )
     result['advertencia_reserva_estanque'] = advertencia_reserva_estanque_recepcion(citacion)
@@ -17670,6 +17776,12 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
                 _, error_peso = _validar_peso_informado_guia(peso_guardado.DO_CVALOR)
                 if error_peso:
                     return JsonResponse({'success': False, 'message': error_peso}, status=400)
+            error_saldo = respuesta_bloqueo_saldo_guia(
+                citacion, request.user, peso_guardado.DO_CVALOR,
+                unidad_peso_guia_revision_recepcion(citacion) or 'kg', permitir_ingreso_confirmado=True,
+            )
+            if error_saldo is not None:
+                return error_saldo
             if requiere_borrador_sap_recepcion_para_avanzar(citacion):
                 estado_borrador_recepcion = estado_sap_recepcion_para_citacion(citacion)
                 if not estado_borrador_recepcion.get('sent') or not estado_borrador_recepcion.get('docentry'):
@@ -40153,6 +40265,8 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
         'status_code': resultado.get('status_code'),
         'confirmation_required': bool(resultado.get('confirmation_required')),
     }
+    if resultado.get('saldo_peso_guia_sap'):
+        response_data.update(field='peso_informado_guia', saldo_peso_guia_sap=resultado['saldo_peso_guia_sap'])
     return JsonResponse(
         response_data,
         status=200 if response_data['success'] else 400,
@@ -43133,6 +43247,7 @@ def actualizar_citacion_despacho_planificacion(request, pk):
     return JsonResponse({'valid': True})
 
 
+@transaction.atomic
 def update_citation(request, pk):
     if request.method == 'POST':
         try:
@@ -43268,8 +43383,24 @@ def update_citation(request, pk):
                 citacion.EP_NID_id == 2
                 and str(citacion.CI_CTIPO or '').upper() == CIT_RECEPCION
             )
+            linea_edicion = None
             if es_edicion_recepcion_sbh:
                 detalle_persistido = detalle_operacional_dict(citacion)
+                if unidad_peso_guia_revision_recepcion(citacion) and not es_flujo_recepcion_transferencia_sbh(citacion):
+                    doc_anterior = str(detalle_persistido.get('docentry') or detalle_persistido.get('sap_opor_id') or '')
+                    doc_nuevo = str(detalle_data.get('docentry') or detalle_data.get('sap_opor_id') or '')
+                    item_nuevo = str(detalle_data.get('codigo') or '')
+                    linea_elegida = request.POST.get('line_num')
+                    if doc_nuevo and (doc_nuevo != doc_anterior or item_nuevo != detalle_persistido.get('codigo')
+                                      or (linea_elegida not in (None, '')
+                                          and str(linea_elegida) != str(detalle_persistido.get('line_num')))):
+                        try:
+                            linea_edicion = consultar_saldo_linea_pedido_sap(
+                                doc_nuevo, item_nuevo, linea_elegida, empresa_id=citacion.EP_NID_id,
+                            )
+                        except Exception:
+                            transaction.set_rollback(True)
+                            return JsonResponse({'valid': False, 'msg': 'No se pudo verificar la línea del pedido SAP seleccionado.'}, status=409)
                 for campo in (
                     'contenedor', 'fecha_produccion', 'fecha_vencimiento',
                     'cda', 'di', 'sui', 'nave_naviera', 'booking',
@@ -43326,6 +43457,9 @@ def update_citation(request, pk):
                     origen_default='planificacion'
                 )
                 guardar_datos_planificacion_operacional(citacion, detalle_data, request.user, proveedor_sn=proveedor_sn)
+                if linea_edicion is not None:
+                    saldo_peso_guia.guardar_identidad(citacion, request.user, linea_edicion['DocEntry'],
+                                                      linea_edicion['ItemCode'], linea_edicion['LineNum'])
                 if es_recepcion_new_jersey_p1(citacion):
                     proceso_nj = OPERACION_NEW_JERSEY_PROCESO.objects.select_related('ONJ_NID').filter(
                         CI_NID=citacion,
@@ -43340,11 +43474,13 @@ def update_citation(request, pk):
                         operacion_nj.ONJ_CPRODUCTO = detalle_data.get('insumo') or ''
                         operacion_nj.ONJ_CPURCHASE_ORDER = detalle_data.get('pedido') or ''
                         operacion_nj.ONJ_CBASE_ENTRY = detalle_data.get('docentry') or detalle_data.get('sap_opor_id') or ''
+                        if linea_edicion is not None:
+                            operacion_nj.ONJ_CBASE_LINE = str(linea_edicion['LineNum'])
                         operacion_nj.ONJ_CTK_DESTINO = detalle_data.get('estanque_destino') or ''
                         operacion_nj.ONJ_FFECHA_OPERACION = citacion.CI_FFECHACITACION
                         operacion_nj.save(update_fields=[
                             'PRO_NID', 'ONJ_CITEM_CODE', 'ONJ_CPRODUCTO',
-                            'ONJ_CPURCHASE_ORDER', 'ONJ_CBASE_ENTRY',
+                            'ONJ_CPURCHASE_ORDER', 'ONJ_CBASE_ENTRY', 'ONJ_CBASE_LINE',
                             'ONJ_CTK_DESTINO', 'ONJ_FFECHA_OPERACION',
                             'ONJ_FFECHAMODIFICACION',
                         ])
@@ -50628,6 +50764,32 @@ def obtener_cupos_disponibles(request):
 def CITACION_EDITAR_ETAPA_TERMINADA(request):
     if request.method == 'POST':
         try:
+            for key in request.FILES:
+                if key.startswith('campo_') and DATO_OPERACION.objects.filter(
+                    pk=key.split('_')[1], CAMP_NID__CA_CCODIGO__in=(
+                        CAMPO_PESO_INFORMADO_GUIA, saldo_peso_guia.CAMPO_LINEA_PEDIDO,
+                    ),
+                ).exists():
+                    return JsonResponse({'status': 'error', 'message': 'Este campo no admite archivos.'}, status=400)
+            # El editor histórico también puede recibir directamente el campo de guía.
+            for key, value in request.POST.items():
+                if not key.startswith('campo_'):
+                    continue
+                dato = DATO_OPERACION.objects.select_related('CAMP_NID', 'CI_NID').filter(
+                    pk=key.split('_')[1], CAMP_NID__CA_CCODIGO__in=(
+                        CAMPO_PESO_INFORMADO_GUIA, saldo_peso_guia.CAMPO_LINEA_PEDIDO,
+                    ),
+                ).first()
+                if not dato or str(dato.DO_CVALOR) == str(value):
+                    continue
+                if dato.CAMP_NID.CA_CCODIGO == saldo_peso_guia.CAMPO_LINEA_PEDIDO:
+                    return JsonResponse({'status': 'error', 'message': 'La línea SAP vinculada no se edita desde el historial.'}, status=400)
+                if dato.CI_NID.EP_NID_id != Verificar_empresa(request):
+                    return JsonResponse({'status': 'error', 'message': 'La citación no pertenece a la empresa activa.'}, status=403)
+                unidad = unidad_peso_guia_revision_recepcion(dato.CI_NID) or 'kg'
+                error = respuesta_bloqueo_saldo_guia(dato.CI_NID, request.user, value, unidad)
+                if error is not None:
+                    return error
             # Manejar campos regulares
             for key, value in request.POST.items():
                 if key.startswith('campo_'):

@@ -1041,7 +1041,7 @@ def consultar_saldo_linea_pedido_sap(docentry, itemcode, line_num=None, *, empre
         raise ValueError('Falta el ItemCode de la línea SAP.')
     sql = '''
         SELECT T0."DocEntry", T0."DocNum", T0."DocStatus", T1."LineNum", T1."ItemCode",
-               T1."OpenQty", T2."QryGroup10"
+               T1."OpenQty", T1."unitMsr", T1."LineStatus", T2."QryGroup10"
         FROM OPOR T0
         JOIN POR1 T1 ON T1."DocEntry" = T0."DocEntry"
         LEFT JOIN OITM T2 ON T2."ItemCode" = T1."ItemCode"

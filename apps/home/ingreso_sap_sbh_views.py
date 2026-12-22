@@ -4,6 +4,7 @@ from django.views.decorators.http import require_POST
 from apps.home import views
 from apps.home.models import CITACION, DETALLE_SECUENCIA, SYSLOGGER, INGRESO_SAP_SBH
 from apps.home.services import ingreso_sap_sbh as ingreso
+from apps.home.services.saldo_peso_guia import SaldoGuiaError
 
 
 @transaction.non_atomic_requests(using='default')
@@ -45,7 +46,10 @@ def accion(request, pk, accion):
         if registro and registro.estado in ('NUEVO', 'ERROR'):
             registro.preparacion = {**registro.preparacion, 'token': ''}
             registro.save(update_fields=['preparacion', 'actualizado'])
-        return JsonResponse({'success': False, 'message': str(exc)}, status=409)
+        respuesta = {'success': False, 'message': str(exc)}
+        if isinstance(exc, SaldoGuiaError):
+            respuesta.update(field='peso_informado_guia', saldo_peso_guia_sap=exc.datos)
+        return JsonResponse(respuesta, status=409)
 
 
 @transaction.non_atomic_requests(using='default')

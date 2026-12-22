@@ -2303,6 +2303,7 @@
                     <input type="hidden" id="no_plan_solicitud_id" name="solicitud_id" value="{% if solicitud_camion_no_planificado %}{{ solicitud_camion_no_planificado.id }}{% endif %}">
                     <input type="hidden" id="no_plan_solicitud_patio_id" name="solicitud_patio_no_planificado_id" value="{% if solicitud_camion_patio_no_planificado %}{{ solicitud_camion_patio_no_planificado.id }}{% endif %}">
                     <input type="hidden" id="no_plan_sap_opor_id" name="sap_opor_id">
+                    <input type="hidden" id="no_plan_line_num" name="line_num">
                     <input type="hidden" id="no_plan_fecha_llegada" name="fecha_llegada" value="{{ planificacion.PL_FFECHAINICIO|date:'Y-m-d' }}">
                     <input type="hidden" id="no_plan_tipo" name="tipo" value="{{ planificacion.PL_CTIPOCUPO }}">
                     <input type="hidden" id="no_plan_cliente_nombre" name="cliente_nombre">
@@ -2826,6 +2827,7 @@
                     <input type="hidden" id="citation_id" name="citation_id">
                     <input type="hidden" id="edit_origen" name="origen">
                     <input type="hidden" id="edit_sap_opor_id" name="sap_opor_id">
+                    <input type="hidden" id="edit_line_num" name="line_num">
                     <input type="hidden" id="edit_proveedor_codigo" name="proveedor_codigo">
                     <input type="hidden" id="edit_cliente_codigo" name="cliente_codigo">
                     <input type="hidden" id="edit_cliente_nombre" name="cliente_nombre">
@@ -3274,6 +3276,8 @@
                         <div class="form-group">
                             <label for="borrador_sap_peso_guia">Peso informado seg&uacute;n documentos <span class="text-danger">*</span></label>
                             <input type="number" min="0.000001" step="any" class="form-control" id="borrador_sap_peso_guia" placeholder="Ingrese un peso mayor a 0">
+                            <small id="borrador_saldo_guia" class="form-text text-muted"></small>
+                            <div id="borrador_saldo_guia_error" class="invalid-feedback" role="alert"></div>
                         </div>
                     </div>
                     <div class="col-md-6">
@@ -3448,11 +3452,16 @@
         const trasCalidad = !!p.borrador_tras_calidad;
         const conciliando = ['ENVIANDO', 'INCIERTO'].includes(p.estado);
         const editable = estanqueCamionPuedeEditar && !ingresoPatioOcupado;
+        const saldoValido = validarSaldoGuiaEstanque();
         $('#btn_patio_preview').toggle(!!p.revision_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
         $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.revision_enabled)))
             .text('Generar borrador SAP');
         $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && p.confirmado_estanque)));
         $('#btn_guardar_estanque').prop('disabled', !editable || !!p.confirmado_estanque || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
+        if (!saldoValido) {
+            $('#btn_patio_preview, #btn_guardar_estanque, #btn_enviar_estanque').prop('disabled', true);
+            if (!conciliando) $('#btn_patio_ingreso').prop('disabled', true);
+        }
         const rows = (p.candidatos || []).map(b => '<tr>' + ['BatchNumber','Quantity','ManufacturingDate','ExpiryDate','U_SUI','U_ItemSerna'].map(k => '<td>' + escapeHtml(b[k]) + '</td>').join('') + '</tr>').join('');
         $('#ingreso_patio_panel').prop('hidden', false).html(
             '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : p.confirmado_estanque ? (trasCalidad ? 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.' : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
@@ -3468,6 +3477,7 @@
 
     function accionIngresoPatio(accion) {
         if (ingresoPatioOcupado || !ingresoPatio.aplica) return;
+        if (!['ENVIANDO', 'INCIERTO'].includes(ingresoPatio.estado) && !validarSaldoGuiaEstanque()) return;
         const citacionId = estanqueCamionCitacionId;
         const ejecutar = function() {
             ingresoPatioOcupado = true;
@@ -3484,6 +3494,7 @@
                 error: function(xhr) {
                     if (estanqueCamionCitacionId !== citacionId) return;
                     const r = xhr.responseJSON || {};
+                    if (r.saldo_peso_guia_sap) $('#acd_saldo_guia').attr('data-saldo', JSON.stringify(r.saldo_peso_guia_sap));
                     if (r.preparacion) ingresoPatio = r.preparacion;
                     else ingresoPatio.preview_token = '';
                     ingresoPatio.error = r.message || 'No fue posible completar la acción. Vuelva a abrir para consultar el estado.';
@@ -3514,6 +3525,7 @@
     let revisionRequiereRutaTransportista = true;
     let revisionCondicionEntregaPermiteRuta = true;
     let revisionRequierePesoInformadoGuia = false;
+    let revisionSaldoPesoGuia = null;
     let revisionEsNewJerseyP1 = false;
     let revisionRequiereContenedorNewJerseyConCalidad = false;
     let revisionAperturaNewJersey = null;
@@ -4360,6 +4372,7 @@
 
         [
             'no_plan_sap_opor_id',
+            'no_plan_line_num',
             'no_plan_bl',
             'no_plan_cantidad_disponible',
             'no_plan_docentry',
@@ -4415,6 +4428,7 @@
     function noPlanCargarDatosPedidoSap(item, mantenerSeleccion) {
         const docnum = item.docnum || item.pedido || $('#no_plan_pedido').val();
         noPlanSetValue('no_plan_sap_opor_id', item.docentry || '');
+        noPlanSetValue('no_plan_line_num', item.line_num ?? item.linenum ?? '');
 
         if (docnum && !mantenerSeleccion) {
             noPlanBloqueandoCambioPedido = true;
@@ -4844,7 +4858,8 @@
 
     function editPedidoTexto(item) {
         const cantidad = item.openqty !== null && item.openqty !== undefined ? item.openqty : item.cantidad_disponible || '';
-        return `${item.docnum || item.pedido} - ${item.cardname || item.proveedor_nombre || ''} - ${cantidad}`;
+        const linea = item.line_num ?? item.linenum;
+        return `${item.docnum || item.pedido}${linea != null ? ' - Línea ' + linea : ''} - ${item.cardname || item.proveedor_nombre || ''} - ${cantidad}`;
     }
 
     function editLineaPedidoTexto(item) {
@@ -4858,11 +4873,14 @@
         pedidoSelect.empty().append(new Option('', '', false, false));
         let seleccionEncontrada = false;
         let valorSeleccionado = '';
+        const lineaGuardada = String($('#edit_line_num').val() || '');
 
         (items || []).forEach(function (item, index) {
             const docnum = String(item.docnum || item.pedido || '');
             const value = `${docnum}__${index}`;
-            const selected = value === String(seleccion || '') || (docnum && docnum === String(seleccion || ''));
+            const linea = String(item.line_num ?? item.linenum ?? '');
+            const selected = value === String(seleccion || '') || (docnum && docnum === String(seleccion || '') &&
+                (lineaGuardada ? linea === lineaGuardada : (items || []).filter(p => String(p.docnum || p.pedido || '') === docnum).length === 1));
             if (selected) {
                 seleccionEncontrada = true;
                 valorSeleccionado = value;
@@ -4900,6 +4918,7 @@
             editSetPedidoOptions([]);
         }
         editSetValue('edit_sap_opor_id', '');
+        editSetValue('edit_line_num', '');
         editSetValue('edit_bl', '');
         if (edicionRecepcionSbhActiva) {
             ['contenedor', 'fecha_produccion', 'fecha_vencimiento', 'cda', 'di',
@@ -4942,6 +4961,7 @@
     function editCargarDatosPedidoSap(item) {
         const docnum = item.docnum || item.pedido || $('#edit_pedido').val();
         editSetValue('edit_sap_opor_id', item.docentry || '');
+        editSetValue('edit_line_num', item.line_num ?? item.linenum ?? '');
         editBloqueandoCambioPedido = true;
         if (docnum) {
             editSetOption('#edit_pedido', String(docnum), String(docnum), true);
@@ -5822,6 +5842,7 @@
                 $('#edit_cantidad_disponible').val(detalle.cantidad_disponible || '');
                 $('#edit_docentry').val(detalle.docentry || '');
                 $('#edit_sap_opor_id').val(detalle.sap_opor_id || detalle.docentry || '');
+                $('#edit_line_num').val(detalle.line_num ?? '');
                 $('#edit_proveedor_codigo').val(detalle.proveedor_codigo || detalle.codigo_proveedor_sap || '');
                 $('#edit_contrato_sap').val(detalle.contrato_sap || '');
                 $('#edit_codigo_proveedor_sap').val(detalle.codigo_proveedor_sap || detalle.proveedor_codigo || '');
@@ -6316,6 +6337,43 @@
         return !mensaje;
     }
 
+    function validarSaldoPesoGuiaCampo(input, datos, unidad, saldoSelector, errorSelector) {
+        if (!input.length || !datos?.aplica) return true;
+        const texto = normalizarTexto(input.val()).replace(',', '.');
+        const valor = Number(texto);
+        const pesoKg = valor * (unidad === 'MT' ? 1000 : 1);
+        const saldoKg = Number(datos.saldo_kg);
+        // Comparar las cadenas decimales sin redondear la igualdad kg/MT.
+        const decimal = (s, factor) => {
+            const m = String(s).match(/^(\d*)(?:\.(\d*))?$/);
+            if (!m || !(m[1] || m[2])) return null;
+            const fraccion = m[2] || '';
+            return [BigInt((m[1] || '0') + fraccion) * BigInt(factor), 10n ** BigInt(fraccion.length)];
+        };
+        const pesoExacto = decimal(texto, unidad === 'MT' ? 1000 : 1);
+        const saldoExacto = decimal(datos.saldo_kg, 1);
+        const supera = pesoExacto && saldoExacto
+            ? pesoExacto[0] * saldoExacto[1] > saldoExacto[0] * pesoExacto[1] : pesoKg > saldoKg;
+        const formato = (n, min = 2) => n.toLocaleString('es-CL', {minimumFractionDigits: min, maximumFractionDigits: 6});
+        $(saldoSelector).text(datos.verificado
+            ? 'Saldo disponible pedido SAP: ' + formato(Number(datos.saldo)) + ' ' + datos.unidad
+            : 'Saldo disponible pedido SAP: sin verificar');
+        let mensaje = datos.verificado ? '' : (datos.mensaje || 'No se pudo verificar el saldo del pedido SAP.');
+        if (datos.verificado && Number.isFinite(pesoKg) && supera) {
+            const diferencia = pesoKg - saldoKg;
+            mensaje = `El peso informado de guía (${formato(pesoKg / 1000)} MT) supera el saldo disponible del pedido SAP (${formato(saldoKg / 1000)} MT) en ${formato(diferencia / 1000)} MT (${formato(diferencia, 0)} kg)`;
+        }
+        input.toggleClass('is-invalid', !!mensaje).attr('aria-invalid', String(!!mensaje));
+        $(errorSelector).text(mensaje).toggle(!!mensaje);
+        return !mensaje;
+    }
+
+    function validarSaldoPesoGuiaRevision() {
+        const input = $('#revision_peso_informado_guia');
+        return validarSaldoPesoGuiaCampo(input, revisionSaldoPesoGuia, input.attr('data-peso-unidad'),
+            '#revision_saldo_guia', '#revision_saldo_guia_error');
+    }
+
     function actualizarEstadoAprobacionRevision() {
         const confirmado = !revisionRequiereConfirmacionDatos || $('#revisionDatosValidados').is(':checked');
         const rutaPendiente = revisionPuedeEditar && revisionRequiereRutaTransportista && !revisionRutaGuardada;
@@ -6339,6 +6397,7 @@
                 $('#revision_lote_contenedor_error').toggle(faltaContenedor);
             }
         }
+        if (!validarSaldoPesoGuiaRevision()) $('#btn_revision_aprobar').prop('disabled', true);
     }
 
     function bloqueosRevisionNewJersey() {
@@ -6886,7 +6945,9 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                     ${data.requiere_peso_informado_guia ? `
                     <div class="form-group col-md-6">
                         <label for="revision_peso_informado_guia">${pesoEstanqueMt || data.es_recepcion_new_jersey_p1 ? 'Peso informado de guía (MT)' : (data.peso_informado_guia_unidad === 'MT' ? 'Cantidad informada de guía (MT)' : 'Peso informado de guía (kg)')} <span class="text-danger">*</span></label>
-                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" data-estanque-mt="${pesoEstanqueMt}" value="${escapeHtml(pesoVisible)}" ${movimientos.length > 1 ? 'readonly' : ''} required>
+                        <input type="text" inputmode="decimal" class="form-control" id="revision_peso_informado_guia" data-estanque-mt="${pesoEstanqueMt}" data-peso-unidad="${pesoEstanqueMt || data.es_recepcion_new_jersey_p1 || data.peso_informado_guia_unidad === 'MT' ? 'MT' : 'kg'}" value="${escapeHtml(pesoVisible)}" ${movimientos.length > 1 ? 'readonly' : ''} required>
+                        <small class="form-text text-muted" id="revision_saldo_guia"></small>
+                        <div class="invalid-feedback" id="revision_saldo_guia_error" role="alert"></div>
                     </div>
                     ` : ''}
                     ${data.apertura_lote ? `
@@ -6969,6 +7030,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
         revisionRequiereRutaTransportista = true;
         revisionCondicionEntregaPermiteRuta = true;
         revisionRequierePesoInformadoGuia = false;
+        revisionSaldoPesoGuia = null;
         revisionEsNewJerseyP1 = false;
         revisionRequiereContenedorNewJerseyConCalidad = false;
         revisionAperturaNewJersey = null;
@@ -7013,6 +7075,7 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
                 revisionCondicionEntregaPermiteRuta = String(response.condicion_entrega || '').toUpperCase() !== 'CLIENTE';
                 revisionRequiereRutaTransportista = !!response.requiere_ruta_transportista && !response.es_flujo_terramar;
                 revisionRequierePesoInformadoGuia = !!response.requiere_peso_informado_guia;
+                revisionSaldoPesoGuia = response.saldo_peso_guia_sap || null;
                 revisionEsNewJerseyP1 = !!response.es_recepcion_new_jersey_p1;
                 revisionRequiereContenedorNewJerseyConCalidad = !!response.requiere_contenedor_new_jersey_con_calidad;
                 revisionAperturaNewJersey = response.apertura_new_jersey?.resumen || null;
@@ -7163,12 +7226,29 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             Swal.fire({ icon: 'warning', title: 'Peso requerido', text: 'Debe ingresar un peso informado en guía numérico y mayor a 0.' });
             return;
         }
+        if (!validarSaldoPesoGuiaRevision()) {
+            $('#revision_peso_informado_guia').trigger('focus');
+            return;
+        }
         const boton = $('#btn_revision_aprobar');
         const textoOriginalBoton = boton.text();
         if (revisionEsNewJerseyP1) revisionEnvioNewJerseyPendiente = true;
         boton.prop('disabled', true).text('Procesando...');
-        const pesoParaGuardar = $('#revision_peso_informado_guia').attr('data-estanque-mt') === 'true'
-            ? String(Number((pesoInformadoNumero * 1000).toFixed(8))) : pesoInformadoGuia;
+        let pesoParaGuardar = pesoInformadoGuia;
+        if ($('#revision_peso_informado_guia').attr('data-estanque-mt') === 'true') {
+            const m = pesoInformadoGuia.replace(',', '.').match(/^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
+            if (m && (m[1] || m[2])) {
+                // El servidor sigue recibiendo kg; desplazar el decimal sin redondear.
+                const digits = (m[1] || '') + (m[2] || '');
+                const pos = m[1].length + 3 + Number(m[3] || 0);
+                pesoParaGuardar = pos <= 0 ? '0.' + '0'.repeat(-pos) + digits
+                    : pos >= digits.length ? digits + '0'.repeat(pos - digits.length)
+                    : digits.slice(0, pos) + '.' + digits.slice(pos);
+                pesoParaGuardar = pesoParaGuardar.replace(/^0+(?=\d)/, '');
+            } else {
+                pesoParaGuardar = String(pesoInformadoNumero * 1000);
+            }
+        }
         const dataAprobacion = {
             destino_revision: revisionDerivarCalidadMuestreo ? 'calidad_muestreo' : '',
             lote_contenedor: $('#revision_lote_contenedor').val(),
@@ -7198,6 +7278,12 @@ $(document).on('click', '#btn_revision_guardar_datos', guardarDatosRevisionAsist
             },
             error: function (xhr) {
                 const message = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : 'No fue posible aprobar la citación.';
+                if (xhr.responseJSON?.saldo_peso_guia_sap) {
+                    revisionSaldoPesoGuia = xhr.responseJSON.saldo_peso_guia_sap;
+                    actualizarEstadoAprobacionRevision();
+                    $('#revision_peso_informado_guia').trigger('focus');
+                    return;
+                }
                 if (xhr.responseJSON?.field === 'numero_contenedor' && $('#revision_numero_contenedor').length) {
                     $('#revision_numero_contenedor').addClass('is-invalid').attr('aria-invalid', 'true').trigger('focus');
                     $('#revision_numero_contenedor_error').text(message).show();
@@ -8235,6 +8321,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 <label for="${pesoEstanqueMt ? 'recepcion_peso_informado_mt' : 'recepcion_peso_informado'}">${etiquetaCantidad} ${datos.peso_capturado_en_revision ? '' : '<span class="text-danger">*</span>'}</label>
                 ${pesoEstanqueMt ? `<input type="text" inputmode="decimal" class="form-control" id="recepcion_peso_informado_mt" value="${escapeHtml(pesoVisible)}" readonly>` : ''}
                 <input type="${pesoEstanqueMt ? 'hidden' : 'text'}" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(datos.peso_informado_guia || '')}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
+                <small id="acd_saldo_guia" class="form-text text-muted" data-saldo="${escapeHtml(JSON.stringify(datos.saldo_peso_guia_sap || {}))}" data-unidad="${escapeHtml(unidadPeso)}"></small>
+                <div id="acd_saldo_guia_error" class="text-danger small" role="alert"></div>
                 <small class="form-text text-muted">${ayudaCantidad}</small>
             </div>
             ${datos.es_recepcion_sbh ? '' : `<div class="form-group">
@@ -8253,10 +8341,18 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         `;
     }
 
+    function validarSaldoGuiaEstanque() {
+        const info = $('#acd_saldo_guia');
+        const input = $('#recepcion_peso_informado_mt').length ? $('#recepcion_peso_informado_mt') : $('#recepcion_peso_informado');
+        return validarSaldoPesoGuiaCampo(input, JSON.parse(info.attr('data-saldo') || '{}'), info.attr('data-unidad'),
+            '#acd_saldo_guia', '#acd_saldo_guia_error');
+    }
+
     function actualizarEstadoGuardarRecepcion() {
         if (estanqueCamionTipo !== 'RECEPCION') {
             return;
         }
+        const saldoValido = validarSaldoGuiaEstanque();
         if (estanqueCamionEsRecepcionEstanqueSbh && estanqueCamionConfirmado) {
             $('#recepcion_documentos_revisados').prop('checked', true).prop('disabled', true);
             $('#btn_guardar_estanque').prop('disabled', true);
@@ -8276,7 +8372,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         const peso = normalizarTexto($('#recepcion_peso_informado').val());
         const pesoNumero = Number(String(peso).replace(',', '.'));
         const documentosOk = $('#recepcion_documentos_revisados').is(':checked');
-        const listo = puedeEditar && almacen && estanque && peso && Number.isFinite(pesoNumero) && pesoNumero > 0 && documentosOk;
+        const listo = puedeEditar && almacen && estanque && peso && Number.isFinite(pesoNumero) && pesoNumero > 0 && documentosOk && saldoValido;
         $('#btn_guardar_estanque').prop('disabled', !listo);
     }
 
@@ -8534,6 +8630,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         if (!estanqueCamionPersistido) return;
         actualizarEstadoSapRecepcionDraft(estanqueCamionPersistido.draft, true,
             estanqueCamionPuedeEditar, estanqueCamionPersistido.resultado);
+        if (!validarSaldoGuiaEstanque()) $('#btn_enviar_estanque, #btn_crear_borrador_sap_recepcion').prop('disabled', true);
     }
 
     function renderEstadoIngresoNewJersey(estado, respuesta) {
@@ -9370,6 +9467,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         }).done(function (response) {
             console.log('[Borrador SAP][Peso guia] Datos iniciales:', response);
             $('#borrador_sap_peso_guia').val(response.peso_informado_guia || '');
+            $('#borrador_saldo_guia').attr('data-saldo', JSON.stringify(response.saldo_peso_guia_sap || {})).attr('data-unidad', response.peso_unidad || 'kg');
             configurarDocumentosBorradorSap(response.documentos || []);
             const status = response.status || {};
             $('#borrador_sap_estado_actual').text(status.sent
@@ -9382,6 +9480,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             }
             mostrarAlertaBorradorSapGuia('', '');
             $('#btn_generar_borrador_sap_guia').prop('disabled', false);
+            validarSaldoGuiaBorrador();
         }).fail(function (xhr) {
             const response = xhr.responseJSON || {};
             mostrarAlertaBorradorSapGuia('danger', response.message || 'No fue posible cargar el formulario de borrador SAP.');
@@ -9393,7 +9492,20 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         $('#ModalBorradorSapGuia').modal('show');
     }
 
+    function validarSaldoGuiaBorrador() {
+        const info = $('#borrador_saldo_guia');
+        const valido = validarSaldoPesoGuiaCampo($('#borrador_sap_peso_guia'), JSON.parse(info.attr('data-saldo') || '{}'),
+            info.attr('data-unidad'), '#borrador_saldo_guia', '#borrador_saldo_guia_error');
+        if (!valido) $('#btn_generar_borrador_sap_guia, #btn_enviar_borrador_sap_guia').prop('disabled', true);
+        return valido;
+    }
+    $(document).on('input change', '#borrador_sap_peso_guia', function () {
+        $('#btn_generar_borrador_sap_guia').prop('disabled', !validarSaldoGuiaBorrador());
+        $('#btn_enviar_borrador_sap_guia').prop('disabled', true);
+    });
+
     function generarBorradorSapGuia() {
+        if (!validarSaldoGuiaBorrador()) return;
         const peso = String($('#borrador_sap_peso_guia').val() || '').trim();
         const pesoNumero = Number(peso);
         if (!peso || !Number.isFinite(pesoNumero) || pesoNumero <= 0) {
@@ -9437,15 +9549,18 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             error: function (xhr) {
                 const response = xhr.responseJSON || {};
                 console.error('[Borrador SAP][Peso guia] Error:', response);
+                if (response.saldo_peso_guia_sap) $('#borrador_saldo_guia').attr('data-saldo', JSON.stringify(response.saldo_peso_guia_sap));
                 mostrarAlertaBorradorSapGuia('danger', response.message || 'No fue posible generar el borrador SAP.');
             },
             complete: function () {
                 $('#btn_generar_borrador_sap_guia').prop('disabled', false).html('<i class="fas fa-file-code mr-1"></i> Generar borrador');
+                validarSaldoGuiaBorrador();
             }
         });
     }
 
     function ejecutarEnvioBorradorSapGuia(citacionId, confirmQuantityExceeds) {
+        if (!validarSaldoGuiaBorrador()) return;
         const endpoint = '/pla-citacion-borrador-sap-peso-guia/' + citacionId + '/enviar/';
         Swal.fire({
             title: 'Enviando a SAP QA',
@@ -9485,20 +9600,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             },
             error: function (xhr) {
                 const response = xhr.responseJSON || {};
-                if (response.confirmation_required && !confirmQuantityExceeds) {
-                    Swal.fire({
-                        icon: 'warning',
-                        title: 'Cantidad superior a la abierta',
-                        text: response.message || 'La cantidad supera el saldo abierto en SAP.',
-                        showCancelButton: true,
-                        confirmButtonText: 'Enviar de todas formas',
-                        cancelButtonText: 'Cancelar'
-                    }).then(function (result) {
-                        if (result.isConfirmed) {
-                            ejecutarEnvioBorradorSapGuia(citacionId, true);
-                        }
-                    });
-                    return;
+                if (response.saldo_peso_guia_sap) {
+                    $('#borrador_saldo_guia').attr('data-saldo', JSON.stringify(response.saldo_peso_guia_sap));
+                    validarSaldoGuiaBorrador();
                 }
                 $('#borrador_sap_estado_actual').text('Error al crear en SAP QA');
                 $('#borrador_sap_respuesta_json').val(JSON.stringify(response, null, 2));
@@ -10055,6 +10159,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     function guardarEstanqueCamion() {
+        if (estanqueCamionTipo === 'RECEPCION' && !validarSaldoGuiaEstanque()) return;
         if (cargaSbh.active()) {
             cargaSbh.save();
             return;
@@ -10349,6 +10454,11 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 error: function (xhr) {
                     const errorResponse = xhr.responseJSON || {};
                     const message = errorResponse.message || 'No fue posible guardar el estanque.';
+                    if (errorResponse.saldo_peso_guia_sap) {
+                        $('#acd_saldo_guia').attr('data-saldo', JSON.stringify(errorResponse.saldo_peso_guia_sap));
+                        actualizarEstadoGuardarRecepcion();
+                        actualizarContinuacionEstanqueRecepcion();
+                    }
                     const estanqueGuardado = estanqueCamionEsRecepcionEstanqueSbh && !!errorResponse.estanque_guardado;
                     if (estanqueCamionEsRecepcionEstanqueSbh && errorResponse.estanque_guardado) {
                         $('#btn_enviar_estanque').prop('disabled', true);
@@ -10415,6 +10525,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     function enviarEstanqueSiguienteEtapa() {
+        if (estanqueCamionTipo === 'RECEPCION' && !validarSaldoGuiaEstanque()) return;
         if (bloqueoMuestreoPatio) {
             Swal.fire({icon: 'warning', title: 'Muestreo en patio pendiente', text: bloqueoMuestreoPatio});
             return;
@@ -10537,6 +10648,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     const message = xhr.responseJSON && xhr.responseJSON.message
                         ? xhr.responseJSON.message
                         : 'No fue posible enviar la citación.';
+                    if (xhr.responseJSON?.saldo_peso_guia_sap) {
+                        $('#acd_saldo_guia').attr('data-saldo', JSON.stringify(xhr.responseJSON.saldo_peso_guia_sap));
+                        actualizarEstadoGuardarRecepcion();
+                        actualizarContinuacionEstanqueRecepcion();
+                        $('#btn_enviar_estanque').prop('disabled', true);
+                    }
                     const requiereReseleccion = Boolean(
                         xhr.responseJSON && xhr.responseJSON.requiere_reseleccion
                     );

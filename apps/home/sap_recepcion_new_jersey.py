@@ -338,6 +338,15 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
         or ""
     ).strip()
     base_line_guardada = str(getattr(operacion, "ONJ_CBASE_LINE", "") or "").strip()
+    from apps.home.services.saldo_peso_guia import linea_guardada
+    try:
+        linea_plan = linea_guardada(citacion, doc_entry, item_code)
+        if linea_plan is not None:
+            if base_line_guardada and int(base_line_guardada) != linea_plan:
+                raise ValueError('La línea de planificación no coincide con New Jersey.')
+            base_line_guardada = str(linea_plan)
+    except (ValueError, KeyError, TypeError) as exc:
+        errors.append(str(exc))
     peso_kg = technical._as_decimal(
         technical._dato_valor(citacion, technical.CAMPO_PESO_INFORMADO_GUIA)
     )

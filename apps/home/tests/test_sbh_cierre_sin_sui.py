@@ -268,6 +268,19 @@ class CierrePatioSinSuiTests(TransactionTestCase):
                 self.client_sap.post_json.assert_called_once()
                 self.assertTrue(any('"OPDN"' in c.args[0] for c in self.lecturas_hana.call_args_list))
 
+    def test_sal_22070_kg_supera_saldo_2173_mt_y_bloquea_cierre(self):
+        datos = json.loads(self.ticket.DO_CVALOR)
+        datos['peso_neto'] = 22070
+        self.ticket.DO_CVALOR = json.dumps(datos)
+        self.ticket.save(update_fields=['DO_CVALOR'])
+        with patch.object(s, '_linea_confirmada', return_value={'OpenQty': '21.73', 'unitMsr': 'MT'}):
+            respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('21.73', respuesta.json()['message'])
+        self._sin_confirmacion()
+        self.client_sap.patch_json.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+
     def test_con_apertura_sin_sui_bloquea_antes_de_contabilizar(self):
         self.detalle.CDO_BREQUIERE_APERTURA_LOTE = True
         self.detalle.save(update_fields=['CDO_BREQUIERE_APERTURA_LOTE'])

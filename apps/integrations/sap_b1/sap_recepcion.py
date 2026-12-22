@@ -919,7 +919,10 @@ def _line_item_code(line: Dict[str, Any]) -> str:
 
 
 def _line_open_quantity(line: Dict[str, Any]) -> Optional[Decimal]:
-    return _as_decimal(line.get("RemainingOpenQuantity") or line.get("OpenQuantity") or line.get("OpenQty"))
+    for campo in ("RemainingOpenQuantity", "OpenQuantity", "OpenQty"):
+        if line.get(campo) not in (None, ''):
+            return _as_decimal(line[campo])
+    return None
 
 
 def _line_num(line: Dict[str, Any]) -> Optional[int]:
@@ -933,6 +936,14 @@ def find_matching_purchase_order_line(
     lines = purchase_order.get("DocumentLines") or []
     if not isinstance(lines, list):
         return None, "PurchaseOrder sin DocumentLines validas"
+
+    if citation_data.get('line_num') is not None:
+        candidates = [line for line in lines
+                      if _line_num(line) == citation_data['line_num']
+                      and _line_item_code(line) == _clean_text(citation_data.get('item_code'))]
+        if len(candidates) != 1:
+            return None, 'La línea del pedido SAP vinculada a la citación ya no coincide.'
+        return candidates[0], 'Línea SAP encontrada por identidad de planificación'
 
     containers = [
         citation_data.get("detalle_bl"),
@@ -1168,10 +1179,16 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             }
             validations.append("Purchase Order consultada en SAP en modo lectura.")
 
+            from apps.home.services.saldo_peso_guia import linea_guardada
             citation_data = {
                 **source_data,
                 "cantidad_disponible": source_data["cantidad_disponible_planificada"],
             }
+            try:
+                citation_data['line_num'] = linea_guardada(citacion, doc_entry, source_data['item_code'])
+            except (ValueError, KeyError, TypeError) as exc:
+                errors.append(str(exc))
+                citation_data['line_num'] = -1
             selected_line, match_reason = find_matching_purchase_order_line(
                 purchase_order,
                 citation_data,
@@ -1953,6 +1970,12 @@ def build_goods_receipt_draft_preview(
                 "PurchaseOrder encontrada en SAP."
             )
 
+            from apps.home.services.saldo_peso_guia import linea_guardada
+            try:
+                source_data['line_num'] = linea_guardada(citacion, doc_entry, source_data['item_code'])
+            except (ValueError, KeyError, TypeError) as exc:
+                errors.append(str(exc))
+                source_data['line_num'] = -1
             selected_line, match_reason = (
                 find_matching_purchase_order_line(
                     purchase_order,
@@ -2137,8 +2160,8 @@ def build_goods_receipt_draft_preview(
                 )
 
         quantity_exceeds_remaining = bool(
-            quantity
-            and remaining
+            quantity is not None
+            and remaining is not None
             and quantity > remaining
         )
 

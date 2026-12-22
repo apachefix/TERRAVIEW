@@ -216,6 +216,7 @@ class NewJerseySinCalidadRevisionTests(SimpleTestCase):
                 return_value={'requiere_ruta_transportista': requiere_ruta},
             ))
             stack.enter_context(patch.object(views, 'obtener_detalle_operacional_citacion', return_value=None))
+            stack.enter_context(patch.object(views.saldo_peso_guia, 'identidad', return_value=None))
             stack.enter_context(patch.object(views, '_lote_contenedor_revision_new_jersey_p1', return_value=''))
             stack.enter_context(patch.object(views, 'obtener_datos_operacion_citacion', return_value=({}, [])))
             stack.enter_context(patch.object(views, 'obtener_almacen_planificacion', return_value='TK-06'))
