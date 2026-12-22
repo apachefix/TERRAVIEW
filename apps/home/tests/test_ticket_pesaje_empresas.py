@@ -24,13 +24,13 @@ from apps.home.services import ingreso_sap_sbh
 from apps.home.tests import test_camiones_patio_control_eventos as fixtures
 
 
-def escribir_ticket(carpeta, tipo, patente, fecha, folio, *, patente_pdf=None):
+def escribir_ticket(carpeta, tipo, patente, fecha, folio, *, patente_pdf=None, peso_neto='20.000'):
     archivo = carpeta / f'COM_{tipo}_{patente}_{fecha:%y_%m_%d_%H_%M}.pdf'
     linea_pesada = f'{fecha:%d-%m-%Y %H:%M} 15.000'
     lineas = [
         f'Patente: {patente_pdf or patente}', linea_pesada,
         *([f'Folio Nro: {folio}'] if folio else []),
-        *(['Peso Neto 20.000'] if tipo == 'SAL' else []),
+        *([f'Peso Neto {peso_neto}'] if tipo == 'SAL' else []),
     ]
     with PdfWriter() as writer:
         pagina = writer.add_blank_page(width=600, height=800)
@@ -440,7 +440,74 @@ class HistoricosPorEmpresaTests(TestCase):
             )
             self.generar(2, 'SAL', salida)
             self.confirmar(2, 'Pesaje Salida', historico=False)
+            dato_sal = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
+            metadata_sal = json.loads(dato_sal.DO_CVALOR)
+            ruta_sal = Path(metadata_sal['ruta_real_pdf'])
+            contenido_sal = ruta_sal.read_bytes()
+            reloj.return_value = salida + timedelta(hours=10)
+            # Mientras Pesaje Salida no se completa, se conserva la ventana de 8 horas.
+            self.assertFalse(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'))
+            self.finalizar(2, 'Pesaje Salida', False)
+            cierre_sal = salida + timedelta(minutes=1)
+            reloj.return_value = cierre_sal
             self.finalizar(2, 'Pesaje Salida', True)
+            log_sal = OPERACION_PLANTA_LOG.objects.get(CI_NID=citacion, OPL_CPASO='Pesaje Salida')
+            OPERACION_PLANTA_LOG.objects.filter(pk=log_sal.pk).update(OPL_FFECHAREGISTRO=cierre_sal)
+            reloj.return_value = salida + timedelta(hours=10)
+            self.assertFalse(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'))
+            self.assertTrue(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida', validar_en_cierre=True))
+            self.assertEqual(ingreso_sap_sbh.peso_efectivo_kg(citacion), 20000)
+
+            def consultar_sal():
+                respuesta = cliente.get(url_detalle, {'_empresa_id': 2})
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                return next(p for p in respuesta.context['pasos'] if p['nombre'] == 'Pesaje Salida')['ticket_pesaje']
+
+            sal = consultar_sal()
+            self.assertTrue(sal['download_url'])
+            self.assertFalse(sal['archivo_no_disponible'])
+            self.assertFalse(sal['historico_bloqueado'])
+            self.assertEqual(descargar(dato_sal), (200, contenido_sal))
+            descarga_otra_empresa = cliente.get(reverse('ajax_operacion_planta_descargar_ticket_pesaje'),
+                                                {'_empresa_id': 1, 'dato_id': dato_sal.pk})
+            self.assertEqual(descarga_otra_empresa.status_code, 404)
+            with patch.object(views, 'usuario_puede_leer_documento_operacion_planta', return_value=False), \
+                 patch.object(views, '_puede_leer_documento_desde_proforma', return_value=False):
+                self.assertEqual(descargar(dato_sal)[0], 403)
+            tipo_original = dato_sal.CAMP_NID.CA_CTIPO
+            CAMPO.objects.filter(pk=dato_sal.CAMP_NID_id).update(CA_CTIPO='ARCHIVO')
+            _, adjuntos = views.obtener_datos_operacion_citacion(citacion)
+            sal_adjuntos = [d for d in adjuntos if d.get('dato_operacion_id') == dato_sal.pk]
+            self.assertEqual(len(sal_adjuntos), 1)
+            self.assertIn(f'dato_id={dato_sal.pk}', sal_adjuntos[0]['download_url'])
+            CAMPO.objects.filter(pk=dato_sal.CAMP_NID_id).update(CA_CTIPO=tipo_original)
+
+            # El documento sigue disponible como evidencia si ya era inválido al cerrar.
+            OPERACION_PLANTA_LOG.objects.filter(pk=log_sal.pk).update(OPL_FFECHAREGISTRO=salida + timedelta(hours=9))
+            sal = consultar_sal()
+            self.assertTrue(sal['historico_bloqueado'])
+            self.assertFalse(sal['archivo_no_disponible'])
+            self.assertTrue(sal['download_url'])
+            with self.assertRaisesRegex(ValueError, 'Falta el ticket confirmado'):
+                ingreso_sap_sbh.peso_efectivo_kg(citacion)
+            OPERACION_PLANTA_LOG.objects.filter(pk=log_sal.pk).update(OPL_FFECHAREGISTRO=cierre_sal)
+
+            # No se ofrece como evidencia de esta citación un ticket con identidad ajena.
+            dato_sal.DO_CVALOR = json.dumps({**metadata_sal, 'citacion_id': self.camiones[1].CI_NID_id})
+            dato_sal.save(update_fields=['DO_CVALOR'])
+            self.assertFalse(consultar_sal()['download_url'])
+            self.assertFalse(views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida', validar_en_cierre=True))
+            dato_sal.DO_CVALOR = json.dumps(metadata_sal)
+            dato_sal.save(update_fields=['DO_CVALOR'])
+            respaldo_sal = ruta_sal.with_suffix('.tmp')
+            ruta_sal.rename(respaldo_sal)
+            try:
+                sal = consultar_sal()
+                self.assertTrue(sal['archivo_no_disponible'])
+                self.assertFalse(sal['download_url'])
+                self.assertEqual(descargar(dato_sal)[0], 404)
+            finally:
+                respaldo_sal.rename(ruta_sal)
             stack.enter_context(patch.object(ingreso_sap_sbh, 'registrar', side_effect=cierre_sap_simulado))
             stack.enter_context(patch.object(ingreso_sap_sbh, 'estado', return_value={
                 'estado': 'CONFIRMADO', 'docentry': 123456, 'advertencias_fechas': [],
@@ -461,6 +528,12 @@ class HistoricosPorEmpresaTests(TestCase):
             self.assertFalse(paso['ticket_pesaje']['historico_bloqueado'])
             self.assertNotContains(respuesta, 'class="alert alert-warning mb-2 ticket-entrada-warning"')
             self.assertEqual(descargar(dato), (200, contenido))
+            sal = consultar_sal()
+            self.assertTrue(sal['download_url'])
+            self.assertFalse(sal['historico_bloqueado'])
+            self.assertEqual(descargar(dato_sal), (200, contenido_sal))
+            _, adjuntos = views.obtener_datos_operacion_citacion(citacion)
+            self.assertEqual(len([d for d in adjuntos if d.get('dato_operacion_id') == dato_sal.pk]), 1)
 
     @override_settings(QA_PESAJE_TERRAMAR=True)
     def test_flags_de_historicos_no_activan_peso_neto_manual(self):

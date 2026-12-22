@@ -3027,6 +3027,9 @@
                                             {% elif paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.rechazo_validacion and not paso.ticket_pesaje.archivo_no_disponible %}
                                             <div class="alert alert-warning mb-2 ticket-entrada-warning">{{ paso.ticket_pesaje.rechazo_validacion }}</div>
                                             {% endif %}
+                                            {% if paso.tipo_ticket_pesaje == 'SAL' and paso.ticket_pesaje.rechazo_validacion and not paso.ticket_pesaje.archivo_no_disponible %}
+                                            <div class="alert alert-warning mb-2">{{ paso.ticket_pesaje.rechazo_validacion }}</div>
+                                            {% endif %}
                                             {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.archivo_no_disponible %}
                                             <div class="alert alert-warning mb-2 ticket-entrada-warning">El PDF del ticket asociado no está disponible. Reemplácelo antes de finalizar.</div>
                                             {% endif %}

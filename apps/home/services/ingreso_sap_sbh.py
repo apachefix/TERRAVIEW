@@ -67,7 +67,8 @@ def _registro_cierre(citacion):
 def peso_efectivo_kg(citacion, registro=None):
     """El ticket confirmado sigue siendo la fuente; QA puede probar otro valor SAP."""
     from apps.home import views
-    if not views._ticket_pesaje_obligatorio_guardado(citacion, 'Pesaje Salida'):
+    if not views._ticket_pesaje_obligatorio_guardado(
+            citacion, 'Pesaje Salida', validar_en_cierre=views._ticket_salida_completada_sbh(citacion)):
         raise ValueError('Falta el ticket confirmado de Pesaje Salida.')
     ticket = sap.get_exit_weight_from_citation(citacion)
     if ticket is None or ticket <= 0:
@@ -890,6 +891,84 @@ def _verificar_comerciales(documento, esperado, *, neto=True):
         raise ValueError('Valorización SAP distinta de la autorizada: ' + '; '.join(errores))
 
 
+@transaction.atomic
+def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
+    """Intervencion administrativa: reabre un intento sin contabilizar ni crear documentos SAP."""
+    from apps.home import views, sap_di_api
+
+    if not (usuario.is_active and usuario.is_superuser and views._usuario_tiene_acceso_empresa(usuario, 2)):
+        raise PermissionError('Solo un administrador de SBH puede habilitar un reintento conciliado.')
+    motivo = str(motivo or '').strip()
+    if not motivo:
+        raise ValueError('Indique el motivo de la conciliacion administrativa.')
+    EMPRESA.objects.select_for_update().get(pk=2)
+    c = CITACION.objects.select_for_update().get(pk=citacion.pk, EP_NID_id=2)
+    if not aplica(c) or c.CI_BARCHIVADO or not c.CI_BHABILITADO or c.CI_FFECHATERMINO:
+        raise ValueError('La citacion no esta vigente para cierre Estanque SBH.')
+    validar_cierre(c)
+    peso_efectivo_kg(c)
+    registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=c)
+    _validar_destino_registro(c, registro)
+    draft_id = registro.preparacion.get('borrador_docentry')
+    referencia = f'TerraView SBH ingreso {registro.clave}'
+    if (registro.estado != 'INCIERTO' or registro.docentry or not draft_id
+            or registro.payload.get('Comments') != referencia):
+        raise ValueError('No existe un intento incierto sin ingreso y con borrador asociado que se pueda reintentar.')
+    draft_id = int(draft_id)
+    client = SapServiceLayerClient(load_config(c.EP_NID_id))
+    try:
+        client.login()
+        consulta = client.get_json(
+            "PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'",
+            'Verificar ausencia de ingreso para reintento SBH')
+        ingresos = consulta.get('value')
+        if not isinstance(ingresos, list) or consulta.get('odata.nextLink') or consulta.get('@odata.nextLink'):
+            raise ValueError('No se pudo verificar la ausencia de ingreso por referencia.')
+        if ingresos:
+            raise ValueError('Existe un ingreso SAP con esa referencia. Concilie su DocEntry antes de reintentar.')
+        vinculados = sap_di_api._rows(
+            'SELECT "DocEntry", "draftKey", "Comments" FROM "OPDN" WHERE "draftKey" = ? OR "Comments" = ?',
+            [draft_id, referencia], empresa_id=2,
+        )
+        if not isinstance(vinculados, list):
+            raise ValueError('No se pudo verificar la ausencia de ingreso por borrador.')
+        if vinculados:
+            raise ValueError('Existe un ingreso vinculado al borrador. Concilie su DocEntry antes de continuar.')
+        draft = client.get_json(f'Drafts({draft_id})', 'Verificar borrador abierto para reintento SBH')
+        if (str(draft.get('DocEntry')) != str(draft_id) or draft.get('DocumentStatus') != 'bost_Open'
+                or str(draft.get('DocObjectCode')) not in ('20', 'oPurchaseDeliveryNotes')):
+            raise ValueError('El borrador asociado no esta abierto. Concilie antes de reintentar.')
+        if any(str(draft.get(campo) or '') != str(registro.payload.get(campo) or '')
+               for campo in ('CardCode', 'FolioPrefixString', 'FolioNumber')):
+            raise ValueError('El borrador no coincide con la guia y el proveedor del intento.')
+        lineas = draft.get('DocumentLines') or []
+        esperadas = registro.payload.get('DocumentLines') or []
+        if (len(lineas) != 1 or len(esperadas) != 1 or any(
+                lineas[0].get(campo) != esperadas[0].get(campo)
+                for campo in ('ItemCode', 'BaseType', 'BaseEntry', 'BaseLine', 'WarehouseCode'))):
+            raise ValueError('El borrador no coincide con la linea original del intento.')
+        # El viaje es la fuente del transportista. No se altera el POST historico.
+        sbh_transporte.verificar_borrador(draft, sbh_transporte.cabecera(c))
+    finally:
+        client.logout()
+    historial = list(registro.preparacion.get('historial_cierre') or [])
+    historial.append({
+        'fecha_iso': timezone.now().isoformat(), 'usuario_id': usuario.pk,
+        'uuid': str(registro.clave), 'borrador_docentry': draft_id,
+        'fase': 'conciliacion_manual_sin_ingreso', 'resultado': 'REINTENTO_HABILITADO',
+        'estado_anterior': registro.estado, 'error': registro.error, 'motivo': motivo,
+        'payload': deepcopy(registro.payload), 'docentry': None,
+        'evidencia': {'ingresos_por_referencia': [], 'ingresos_por_borrador': [],
+                      'estado_borrador': draft['DocumentStatus'],
+                      'transportista_verificado': draft.get('U_NXNombreTransporte')},
+    })
+    registro.preparacion['historial_cierre'] = historial
+    registro.estado = 'ERROR'
+    registro.error = 'Conciliacion sin ingreso confirmada. Reintento del mismo borrador habilitado.'
+    registro.save(update_fields=['estado', 'error', 'preparacion', 'actualizado'])
+    return {'intento_id': registro.pk, 'borrador_docentry': draft_id, 'estado': registro.estado}
+
+
 def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conciliar=False):
     if not aplica(citacion):
         return {'success': False, 'message': 'El ingreso no corresponde a recepción estanque SBH.'}
@@ -1042,8 +1121,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             borrador_actualizado = client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH')
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
             sbh_transporte.verificar_borrador(borrador_actualizado, intento.payload)
-            if intento.preparacion.get('borrador_diferencias_transporte'):
-                intento.preparacion.update(borrador_estado='CONFIRMADO', borrador_error='', borrador_respuesta=draft)
+            if (intento.preparacion.get('borrador_diferencias_transporte')
+                    or intento.preparacion.get('borrador_estado') != 'CONFIRMADO'):
+                intento.preparacion.update(borrador_estado='CONFIRMADO', borrador_error='', borrador_respuesta=borrador_actualizado)
                 intento.preparacion.pop('borrador_diferencias_transporte', None)
                 INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
             fase = 'conversion_borrador'

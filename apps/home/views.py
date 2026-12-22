@@ -12095,6 +12095,8 @@ def obtener_datos_operacion_citacion(citacion):
         codigo = campo.CA_CCODIGO or f'CAMPO_{campo.id}'
 
         if campo.CA_CTIPO.lower() == 'archivo':
+            if codigo == _codigo_campo_ticket_pesaje('SAL'):
+                continue
             valor_archivo = dato.DO_CVALOR or ''
             nombre_archivo = os.path.basename(valor_archivo) if valor_archivo else ''
             try:
@@ -12138,8 +12140,12 @@ def obtener_datos_operacion_citacion(citacion):
     for paso, etiqueta in (('Pesaje Salida', 'Ticket de Pesaje de Salida'),):
         dato_ticket = _dato_ticket_pesaje(citacion, paso)
         metadata_ticket = _leer_metadata_ticket_dato(dato_ticket)
-        if not dato_ticket or not metadata_ticket or not _ticket_pesaje_obligatorio_guardado(citacion, paso):
+        ticket = _payload_ticket_pesaje_guardado(citacion, paso, dato=dato_ticket) if dato_ticket and metadata_ticket else None
+        if not ticket or not ticket.get('download_url'):
             continue
+        ruta_ticket = _ruta_documento_operacion(dato_ticket.DO_CVALOR)
+        documentos = [doc for doc in documentos if doc.get('dato_operacion_id') != dato_ticket.id
+                      and (not ruta_ticket or _ruta_documento_operacion(doc.get('valor')) != ruta_ticket)]
         documentos.append({
             'id': dato_ticket.id,
             'dato_operacion_id': dato_ticket.id,
@@ -12153,12 +12159,10 @@ def obtener_datos_operacion_citacion(citacion):
                 metadata_ticket.get('nombre_archivo_pdf')
                 or os.path.basename(metadata_ticket.get('ruta_real_pdf') or '')
             ),
-            'download_url': (
-                f"{reverse('ajax_operacion_planta_descargar_ticket_pesaje')}?dato_id={dato_ticket.id}"
-            ),
+            'download_url': ticket['download_url'],
             'fecha_carga': timezone.localtime(dato_ticket.DO_FFECHAREGISTRO).strftime('%d/%m/%Y %H:%M') if dato_ticket.DO_FFECHAREGISTRO else '',
             'usuario': dato_ticket.US_NID.username if dato_ticket.US_NID_id else '',
-            'estado': 'Registrado',
+            'estado': 'Registrado. Revisar validación' if ticket.get('rechazo_validacion') else 'Registrado',
         })
     if es_despacho_sbh_operacion(citacion):
         for imagen in _documentos_sellos_despacho(citacion):
@@ -20465,6 +20469,17 @@ def _ticket_entrada_completada_estanque_sbh(citacion, paso='Pesaje Entrada'):
     )
 
 
+def _ticket_salida_completada_sbh(citacion, paso='Pesaje Salida'):
+    return (
+        paso == 'Pesaje Salida'
+        and citacion.EP_NID_id == ID_ACEITES_SBH
+        and OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, EP_NID_id=citacion.EP_NID_id, OPL_CPASO=paso,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).exists()
+    )
+
+
 def _ticket_entrada_historico_bloqueado(citacion, metadata):
     if not _es_pesaje_entrada_objetivo(citacion) or not metadata:
         return False
@@ -20630,7 +20645,7 @@ def _dato_ticket_pesaje(citacion, paso):
     if not tipo_ticket:
         return None
     return DATO_OPERACION.objects.filter(
-        CI_NID=citacion,
+        CI_NID=citacion, EP_NID_id=citacion.EP_NID_id,
         CAMP_NID__CA_CCODIGO=_codigo_campo_ticket_pesaje(tipo_ticket)
     ).select_related('CAMP_NID').order_by('-id').first()
 
@@ -20681,6 +20696,34 @@ def _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata):
     ])
 
 
+def _archivo_ticket_pesaje_disponible(metadata):
+    ruta = (metadata or {}).get('ruta_real_pdf')
+    return bool(ruta and os.path.isfile(ruta) and _ruta_ticket_permitida(ruta))
+
+
+def _ticket_pesaje_archivo_asociado_valido(citacion, paso, metadata, patente):
+    if not metadata or not patente or (
+        _normalizar_patente(metadata.get('patente')) != patente
+        or str(metadata.get('citacion_id') or '') != str(citacion.id)
+    ):
+        return False
+    if _es_pesaje_entrada_objetivo(citacion, paso):
+        return _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
+    patente_pdf = _normalizar_patente(metadata.get('patente_pdf'))
+    if patente_pdf and patente_pdf != patente:
+        return False
+    try:
+        peso_positivo = int(metadata.get('peso_neto') or 0) > 0
+    except (TypeError, ValueError):
+        peso_positivo = False
+    return all([
+        metadata.get('folio'), peso_positivo,
+        metadata.get('tipo_ticket') == _tipo_ticket_pesaje(paso),
+        metadata.get('paso_operacion') == paso,
+        _archivo_ticket_pesaje_disponible(metadata),
+    ])
+
+
 def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=False):
     tipo_ticket = _tipo_ticket_pesaje(paso)
     if not tipo_ticket:
@@ -20690,37 +20733,14 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=Fal
     if not metadata:
         return False
     patente = _normalizar_patente(obtener_patente_operacional_vigente(citacion))
-    if (
-        not patente
-        or _normalizar_patente(metadata.get('patente')) != patente
-        or str(metadata.get('citacion_id') or '') != str(citacion.id)
-    ):
-        return False
-    if _es_pesaje_entrada_objetivo(citacion, paso):
-        archivo_valido = _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
-    else:
-        ruta_pdf = metadata.get('ruta_real_pdf')
-        try:
-            peso_positivo = int(metadata.get('peso_neto') or 0) > 0
-        except (TypeError, ValueError):
-            peso_positivo = False
-        archivo_valido = all([
-            metadata.get('folio'),
-            peso_positivo,
-            metadata.get('tipo_ticket') == tipo_ticket,
-            metadata.get('paso_operacion') == paso,
-            ruta_pdf,
-            os.path.isfile(ruta_pdf),
-            _ruta_ticket_permitida(ruta_pdf),
-        ])
-    if not archivo_valido:
+    if not _ticket_pesaje_archivo_asociado_valido(citacion, paso, metadata, patente):
         return False
     ahora_validacion = timezone.now()
     if validar_en_cierre:
         # Un paso posterior consulta evidencia ya completada; no vuelve a
         # obtener un candidato. Su antigüedad se comprueba al cierre registrado.
         cierre = OPERACION_PLANTA_LOG.objects.filter(
-            CI_NID=citacion, OPL_CPASO=paso,
+            CI_NID=citacion, EP_NID_id=citacion.EP_NID_id, OPL_CPASO=paso,
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
         ).order_by('-OPL_FFECHAREGISTRO', '-id').first()
         instante_cierre = ticket_pesaje_service.instante_ticket(
@@ -20810,12 +20830,13 @@ def _ticket_salida_despacho_servicio_valido(citacion):
     return ticket_salida_valido_para_finalizar(citacion)[0]
 
 
-def _payload_ticket_pesaje_guardado(citacion, paso, request=None):
-    dato = _dato_ticket_pesaje(citacion, paso)
+def _payload_ticket_pesaje_guardado(citacion, paso, request=None, *, dato=None):
+    dato = dato if dato is not None else _dato_ticket_pesaje(citacion, paso)
     metadata = _leer_metadata_ticket_dato(dato)
     if not dato or not metadata:
         return None
-    validar_en_cierre = _ticket_entrada_completada_estanque_sbh(citacion, paso)
+    salida_historica = _ticket_salida_completada_sbh(citacion, paso)
+    validar_en_cierre = _ticket_entrada_completada_estanque_sbh(citacion, paso) or salida_historica
     ticket_valido = _ticket_pesaje_obligatorio_guardado(
         citacion, paso, validar_en_cierre=validar_en_cierre,
     )
@@ -20825,15 +20846,25 @@ def _payload_ticket_pesaje_guardado(citacion, paso, request=None):
             and _ticket_entrada_historico_bloqueado(citacion, metadata)
         )
     )
-    if not ticket_valido and not (
+    es_sal = _tipo_ticket_pesaje(paso) == 'SAL'
+    if not ticket_valido and not es_sal and not (
         historico_bloqueado
         and _ticket_entrada_objetivo_congelado_valido(citacion, paso, metadata)
     ):
         return None
-    download_url = reverse('ajax_operacion_planta_descargar_ticket_pesaje')
-    url = f'{download_url}?dato_id={dato.id}'
-    if request:
-        url = request.build_absolute_uri(url)
+    archivo_disponible = _archivo_ticket_pesaje_disponible(metadata) if es_sal else True
+    puede_descargar = ticket_valido or (salida_historica and archivo_disponible
+        and _ticket_pesaje_archivo_asociado_valido(citacion, paso, metadata,
+            _normalizar_patente(obtener_patente_operacional_vigente(citacion))))
+    url = ''
+    if puede_descargar or not es_sal:
+        url = f"{reverse('ajax_operacion_planta_descargar_ticket_pesaje')}?dato_id={dato.id}"
+        if request:
+            url = request.build_absolute_uri(url)
+    rechazo = _mensaje_ticket_pesaje_no_valido(citacion, paso) if historico_bloqueado else ''
+    if es_sal and not ticket_valido and archivo_disponible:
+        rechazo = ('El ticket SAL guardado no cumple las validaciones al cierre de Pesaje Salida.'
+                   if salida_historica else 'El ticket SAL no cumple las validaciones vigentes.')
     return {
         'dato_id': dato.id,
         'peso_neto': metadata.get('peso_neto') or dato.DO_NPESO,
@@ -20845,7 +20876,8 @@ def _payload_ticket_pesaje_guardado(citacion, paso, request=None):
         'nombre_archivo_pdf': metadata.get('nombre_archivo_pdf') or '',
         'tipo_ticket': metadata.get('tipo_ticket') or '',
         'historico_bloqueado': historico_bloqueado,
-        'rechazo_validacion': _mensaje_ticket_pesaje_no_valido(citacion, paso) if historico_bloqueado else '',
+        'archivo_no_disponible': not archivo_disponible,
+        'rechazo_validacion': rechazo,
     }
 
 
@@ -35017,6 +35049,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         bloqueo_finalizar_ticket_pesaje = bool(
             (ticket_pesaje or {}).get('historico_bloqueado')
             or (ticket_pesaje or {}).get('archivo_no_disponible')
+            or (nombre_paso == 'Pesaje Salida' and (ticket_pesaje or {}).get('rechazo_validacion'))
             or (
                 ticket_mop.get('requerido')
                 and (not ticket_pesaje or not ticket_mop.get('ok'))
@@ -41220,7 +41253,7 @@ def ajax_operacion_planta_descargar_ticket_pesaje(request):
         metadata = _leer_metadata_ticket_dato(dato)
         ruta_pdf = metadata.get('ruta_real_pdf') if metadata else ''
         nombre_descarga = os.path.basename(ruta_pdf) if ruta_pdf else ''
-        valido = bool(ruta_pdf and os.path.isfile(ruta_pdf) and _ruta_ticket_permitida(ruta_pdf))
+        valido = _archivo_ticket_pesaje_disponible(metadata)
 
     if not valido or not ruta_pdf:
         return JsonResponse({'valid': False, 'msg': 'El PDF congelado no existe o no esta permitido.'}, status=404)
