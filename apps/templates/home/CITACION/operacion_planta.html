@@ -2832,7 +2832,7 @@
                                     <thead><tr><th>Archivo</th><th>Tipo</th><th>Origen</th><th>Etapa</th><th class="text-right">Acción</th></tr></thead>
                                     <tbody>
                                     {% for documento in documentos_operacion %}
-                                        <tr>
+                                        <tr{% if documento.tipo_codigo == 'CONTROL_CARGUIO' %} data-control-carguio="true"{% endif %}>
                                             <td>
                                                 <div>{{ documento.nombre_archivo|default:"Sin archivo" }}</div>
                                                 {% if documento.fecha_carga or documento.usuario %}
@@ -5628,7 +5628,10 @@
                                     {% if paso.requiere_cierre_carga_despacho %}
                                     <div class="op-lab-panel op-result-dashboard-panel operacion-cierre-carga-despacho-box"
                                          data-paso="{{ paso.nombre }}"
-                                         data-nro-sellos-dato-id="{{ paso.cierre_carga_despacho.nro_sellos_dato_id }}">
+                                         data-nro-sellos-dato-id="{{ paso.cierre_carga_despacho.nro_sellos_dato_id }}"
+                                         data-control-carguio-requerido="{{ paso.cierre_carga_despacho.requiere_control_carguio|yesno:'true,false' }}"
+                                         data-control-carguio-guardado="{{ paso.cierre_carga_despacho.control_carguio.guardado|yesno:'true,false' }}"
+                                         data-control-carguio-pendiente="false">
                                         <div class="op-result-dashboard-section">
                                             <div class="op-lab-title"><i class="fas fa-clipboard-check"></i> Cierre Proceso de Carga</div>
                                             <div class="op-lab-subtitle">Responsable: ASISTENTE_C_D</div>
@@ -5654,11 +5657,32 @@
                                                         <span class="op-close-load-unit" aria-hidden="true">&deg;C</span>
                                                     </div>
                                                 </div>
+                                                {% if paso.cierre_carga_despacho.requiere_control_carguio %}
+                                                <div class="op-field-summary-card op-close-load-field" style="grid-column: 1 / -1;">
+                                                    <label class="op-field-summary-label" for="control-carguio-{{ paso.orden }}">Control de Cargu&iacute;o</label>
+                                                    <div class="control-carguio-confirmado {% if not paso.cierre_carga_despacho.control_carguio.guardado %}d-none{% endif %}">
+                                                        <i class="fas fa-check-circle text-success"></i> Archivo guardado:
+                                                        <a class="control-carguio-enlace" href="{{ paso.cierre_carga_despacho.control_carguio.download_url }}">{{ paso.cierre_carga_despacho.control_carguio.nombre_archivo }}</a>
+                                                        <div class="small text-muted control-carguio-info">{{ paso.cierre_carga_despacho.control_carguio.fecha_carga }} {{ paso.cierre_carga_despacho.control_carguio.usuario }}</div>
+                                                    </div>
+                                                    {% if paso.activo and paso.puede_editar %}
+                                                        <input type="file" id="control-carguio-{{ paso.orden }}" class="form-control control-carguio-archivo mt-2"
+                                                               accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx">
+                                                        <small class="form-text text-muted">PDF, im&aacute;genes o documentos Office. M&aacute;ximo 20 MB.</small>
+                                                        <button type="button" class="btn btn-outline-primary btn-sm mt-2 btn-guardar-control-carguio" disabled>Guardar Control de Cargu&iacute;o</button>
+                                                        <button type="button" class="btn btn-outline-secondary btn-sm mt-2 btn-descartar-control-carguio d-none">Quitar selecci&oacute;n</button>
+                                                        <div class="mt-2 small text-warning control-carguio-pendiente d-none" role="status">Archivo seleccionado, pendiente de guardar.</div>
+                                                        <div class="alert alert-warning mt-2 mb-0 control-carguio-aviso {% if paso.cierre_carga_despacho.control_carguio.guardado %}d-none{% endif %}" role="alert">Adjunta y guarda el Control de Cargu&iacute;o antes de cerrar la etapa</div>
+                                                    {% elif not paso.cierre_carga_despacho.control_carguio.guardado %}
+                                                        <div class="text-muted small">Sin archivo disponible.</div>
+                                                    {% endif %}
+                                                </div>
+                                                {% endif %}
                                             </div>
 
                                             {% if paso.activo and paso.puede_editar %}
                                                 <div class="op-close-load-actions">
-                                                    <button type="button" class="op-glass-button is-success btn-guardar-operacion" data-paso="{{ paso.nombre }}">
+                                                    <button type="button" class="op-glass-button is-success btn-guardar-operacion" data-paso="{{ paso.nombre }}" {% if paso.cierre_carga_despacho.requiere_control_carguio and not paso.cierre_carga_despacho.control_carguio.guardado %}disabled aria-disabled="true"{% endif %}>
                                                         <i class="op-glass-icon fas fa-check"></i>
                                                         Enviar siguiente etapa
                                                     </button>
@@ -9343,6 +9367,13 @@
         }
 
         if (cierreCargaBox.length) {
+            if (cierreCargaBox.attr('data-control-carguio-requerido') === 'true' &&
+                (cierreCargaBox.attr('data-control-carguio-guardado') !== 'true' ||
+                 cierreCargaBox.attr('data-control-carguio-pendiente') === 'true')) {
+                Swal.fire({ icon: 'warning', title: 'Control de Carguío obligatorio',
+                    text: 'Adjunta y guarda el Control de Carguío antes de cerrar la etapa' });
+                return;
+            }
             const nroSellos = $.trim(cierreCargaBox.find('.cierre-nro-sellos').val() || '');
             const temperatura = $.trim(cierreCargaBox.find('.cierre-temperatura').val() || '');
 
@@ -9422,6 +9453,96 @@
             }
         });
     }
+
+    function actualizarEstadoControlCarguio(box) {
+        const pendiente = Boolean(box.find('.control-carguio-archivo')[0].files.length);
+        const guardado = box.attr('data-control-carguio-guardado') === 'true';
+        box.attr('data-control-carguio-pendiente', String(pendiente));
+        box.find('.control-carguio-pendiente, .btn-descartar-control-carguio').toggleClass('d-none', !pendiente);
+        box.find('.btn-guardar-control-carguio').prop('disabled', !pendiente);
+        box.find('.control-carguio-aviso').toggleClass('d-none', guardado && !pendiente);
+        box.find('.btn-guardar-operacion').prop('disabled', !guardado || pendiente)
+            .attr('aria-disabled', String(!guardado || pendiente));
+    }
+
+    function actualizarAdjuntoControlCarguio(documento) {
+        const panel = $('.operacion-documentos-adjuntos');
+        let cuerpo = panel.find('tbody');
+        if (!cuerpo.length) {
+            panel.find('.operacion-doc-content').empty().append(
+                $('<div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Archivo</th><th>Tipo</th><th>Origen</th><th>Etapa</th><th class="text-right">Acci&oacute;n</th></tr></thead><tbody></tbody></table></div>'));
+            cuerpo = panel.find('tbody');
+        }
+        const fila = $('<tr>').attr('data-control-carguio', 'true');
+        fila.append($('<td>').append($('<div>').text(documento.nombre_archivo),
+            $('<small class="text-muted">').text(documento.fecha_carga + ' ' + documento.usuario)));
+        fila.append($('<td>').text('Control de Carguío'), $('<td>').text('Citación'), $('<td>').text(documento.etapa));
+        fila.append($('<td class="text-right">').append($('<a class="btn btn-primary btn-sm">')
+            .attr('href', documento.download_url).text('Descargar')));
+        const anterior = cuerpo.find('[data-control-carguio="true"]');
+        if (anterior.length) {
+            anterior.first().replaceWith(fila);
+            anterior.slice(1).remove();
+        } else {
+            cuerpo.append(fila);
+        }
+        panel.find('.operacion-doc-count').text(cuerpo.children('tr').length + ' archivo(s)');
+    }
+
+    $(document).on('change', '.control-carguio-archivo', function () {
+        actualizarEstadoControlCarguio($(this).closest('.operacion-cierre-carga-despacho-box'));
+    });
+
+    $(document).on('click', '.btn-descartar-control-carguio', function () {
+        const box = $(this).closest('.operacion-cierre-carga-despacho-box');
+        box.find('.control-carguio-archivo').val('');
+        actualizarEstadoControlCarguio(box);
+    });
+
+    $(document).on('click', '.btn-guardar-control-carguio', function () {
+        const boton = $(this);
+        const box = boton.closest('.operacion-cierre-carga-despacho-box');
+        const input = box.find('.control-carguio-archivo');
+        const archivo = input[0].files[0];
+        if (!archivo) return;
+        const datos = new FormData();
+        datos.append('control_carguio', archivo);
+        datos.append('_empresa_id', '2');
+        input.prop('disabled', true);
+        boton.prop('disabled', true).text('Guardando Control de Carguío...');
+        box.find('.btn-descartar-control-carguio').prop('disabled', true);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_guardar_control_carguio' citacion.id %}",
+            type: 'POST',
+            data: datos,
+            processData: false,
+            contentType: false,
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            success: function (respuesta) {
+                const documento = respuesta.control_carguio;
+                if (!respuesta.success || !documento || !documento.guardado) {
+                    Swal.fire({ icon: 'error', title: 'Control de Carguío pendiente', text: respuesta.message || 'No se pudo guardar el archivo.' });
+                    return;
+                }
+                box.attr('data-control-carguio-guardado', 'true');
+                box.find('.control-carguio-enlace').attr('href', documento.download_url).text(documento.nombre_archivo);
+                box.find('.control-carguio-info').text(documento.fecha_carga + ' ' + documento.usuario);
+                box.find('.control-carguio-confirmado').removeClass('d-none');
+                input.val('');
+                actualizarAdjuntoControlCarguio(documento);
+            },
+            error: function (xhr) {
+                const respuesta = xhr.responseJSON || {};
+                Swal.fire({ icon: 'error', title: 'Control de Carguío pendiente', text: respuesta.message || 'No se pudo guardar el archivo.' });
+            },
+            complete: function () {
+                input.prop('disabled', false);
+                boton.text('Guardar Control de Carguío');
+                box.find('.btn-descartar-control-carguio').prop('disabled', false);
+                actualizarEstadoControlCarguio(box);
+            }
+        });
+    });
 
     $(document).on('click', '.btn-guardar-operacion', function () {
         if (String($(this).data('requiere-proceso-finalizado')) === 'true') {

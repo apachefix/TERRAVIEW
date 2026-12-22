@@ -10382,6 +10382,14 @@ FLUJOS_DESPACHO_SBH_SAP_UPDATE = {
 }
 
 
+def es_despacho_desde_estanque_sbh(citacion):
+    return (
+        getattr(citacion, 'EP_NID_id', None) == 2
+        and str(citacion.CI_CTIPO or '').strip().upper() == 'DESPACHO'
+        and str(getattr(citacion.SC_NID, 'SE_CCODIGO', '') or '').strip().upper() == 'EST_SBH_CLIENTE'
+    )
+
+
 def es_despacho_sbh_operacion(citacion):
     secuencia_codigo = str(
         citacion.SC_NID.SE_CCODIGO if getattr(citacion, 'SC_NID', None) else ''
@@ -10567,6 +10575,8 @@ DESPACHO_ULTIMAS_CARGAS = 'DESPACHO_ULTIMAS_CARGAS'
 DESPACHO_SELLO_EXTENSIONES = {'.jpg', '.jpeg', '.png'}
 DESPACHO_SELLO_MIME = {'image/jpeg', 'image/png'}
 DESPACHO_SELLO_MAX_BYTES = 10 * 1024 * 1024
+CONTROL_CARGUIO_MAX_BYTES = 20 * 1024 * 1024
+CONTROL_CARGUIO_OBLIGATORIO = 'Adjunta y guarda el Control de Carguío antes de cerrar la etapa'
 
 
 def _documentos_sellos_despacho(citacion):
@@ -10591,6 +10601,45 @@ def _documentos_sellos_despacho(citacion):
     ]
 
 
+def _control_carguio_guardado(citacion):
+    return CITACION_DOCUMENTO.objects.select_related('US_SUBE_NID').filter(
+        CI_NID=citacion, EP_NID_id=2, CD_BACTIVO=True,
+        CD_CTIPO=CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO,
+        CD_CETAPA=PASO_CIERRE_CARGA,
+    ).order_by('-CD_FFECHASUBIDA', '-id').first()
+
+
+def _control_carguio_disponible(citacion, documento):
+    if (not documento or documento.CI_NID_id != citacion.pk
+            or documento.EP_NID_id != 2 or citacion.EP_NID_id != 2
+            or documento.CD_CETAPA != PASO_CIERRE_CARGA):
+        return False
+    ruta = _resolver_ruta_archivo_citacion(documento.CD_CRUTA_ARCHIVO)
+    raiz = os.path.join(EXPEDIENTE_CITACION_ROOT, f'CITACION_{citacion.id}')
+    try:
+        return bool(ruta and _ruta_dentro_de_raiz(ruta, raiz) and os.path.isfile(ruta)
+                    and os.path.getsize(ruta) > 0)
+    except OSError:
+        return False
+
+
+def _payload_control_carguio(citacion):
+    documento = _control_carguio_guardado(citacion)
+    disponible = _control_carguio_disponible(citacion, documento)
+    if not documento:
+        return {'guardado': False}
+    return {
+        'guardado': disponible,
+        'id': documento.id,
+        'nombre_archivo': documento.CD_CNOMBRE_ARCHIVO,
+        'fecha_carga': timezone.localtime(documento.CD_FFECHASUBIDA).strftime('%d/%m/%Y %H:%M'),
+        'usuario': documento.US_SUBE_NID.username if documento.US_SUBE_NID_id else '',
+        'download_url': (reverse('expediente_citacion_documento_descargar', args=[documento.id])
+                         + f'?{EMPRESA_ACTIVA_PARAM}=2') if disponible else '',
+        'etapa': PASO_CIERRE_CARGA,
+    }
+
+
 def _payload_cierre_carga_despacho(citacion, datos_operacion=None):
     datos_operacion = datos_operacion or {}
 
@@ -10599,8 +10648,11 @@ def _payload_cierre_carga_despacho(citacion, datos_operacion=None):
         return str(dato.DO_CVALOR or '').strip() if dato else ''
 
     dato_sellos = datos_operacion.get(DESPACHO_CIERRE_NRO_SELLOS)
+    requiere_control = es_despacho_desde_estanque_sbh(citacion)
 
     return {
+        'requiere_control_carguio': requiere_control,
+        'control_carguio': _payload_control_carguio(citacion) if requiere_control else {},
         'nro_sellos': valor_codigo(DESPACHO_CIERRE_NRO_SELLOS),
         'nro_sellos_dato_id': dato_sellos.id if dato_sellos else '',
         'temperatura': valor_codigo(DESPACHO_CIERRE_TEMPERATURA),
@@ -10653,6 +10705,9 @@ def guardar_cierre_carga_despacho(citacion, data, usuario):
     if not temperatura_decimal.is_finite():
         return False, 'La Temperatura debe ser un valor numerico valido.'
     temperatura = str(temperatura_decimal)
+
+    if es_despacho_desde_estanque_sbh(citacion) and not _control_carguio_disponible(citacion, _control_carguio_guardado(citacion)):
+        return False, CONTROL_CARGUIO_OBLIGATORIO
 
     dato_sellos = guardar_dato_operacion_codigo(
         citacion,
@@ -12265,6 +12320,10 @@ def documentos_revision_camion(
 
     documentos = []
     for documento in documentos_citacion:
+        es_control_carguio = documento.CD_CTIPO == CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO
+        download_url = reverse('expediente_citacion_documento_descargar', args=[documento.id])
+        if es_control_carguio:
+            download_url = download_url + f'?{EMPRESA_ACTIVA_PARAM}=2' if _control_carguio_disponible(citacion, documento) else ''
         documentos.append({
             'id': documento.id,
             'dato_operacion_id': documento.DO_NID_id,
@@ -12272,11 +12331,12 @@ def documentos_revision_camion(
             'origen_label': 'Citación',
             'tipo': documento.get_CD_CTIPO_display(),
             'label': documento.get_CD_CTIPO_display(),
-            'etapa': 'Expediente de citación',
+            'etapa': documento.CD_CETAPA if documento.CD_CTIPO == CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO else 'Expediente de citación',
+            'tipo_codigo': documento.CD_CTIPO,
             'valor': documento.CD_CRUTA_ARCHIVO,
             'ruta_archivo': documento.CD_CRUTA_ARCHIVO,
             'nombre_archivo': documento.CD_CNOMBRE_ARCHIVO or os.path.basename(documento.CD_CRUTA_ARCHIVO or ''),
-            'download_url': reverse('expediente_citacion_documento_descargar', args=[documento.id]),
+            'download_url': download_url,
             'fecha_carga': timezone.localtime(documento.CD_FFECHASUBIDA).strftime('%d/%m/%Y %H:%M') if documento.CD_FFECHASUBIDA else '',
             'usuario': documento.US_SUBE_NID.username if documento.US_SUBE_NID_id else '',
             'estado': 'Activo',
@@ -18430,11 +18490,7 @@ PASOS_DESPACHO_CARGA_ESTANQUE.insert(1, (PASO_APROBAR_INICIO_CARGA, ['ASISTENTE 
 
 
 def aplica_inspeccion_inicio_carga(citacion):
-    return (
-        getattr(citacion, 'EP_NID_id', None) == 2
-        and str(citacion.CI_CTIPO or '').strip().upper() == 'DESPACHO'
-        and str(getattr(citacion.SC_NID, 'SE_CCODIGO', '') or '').strip().upper() == 'EST_SBH_CLIENTE'
-    )
+    return es_despacho_desde_estanque_sbh(citacion)
 
 
 def leer_inspeccion_inicio_carga(citacion):
@@ -24822,7 +24878,8 @@ def guardar_archivo_expediente_citacion(citacion, tipo_documento, archivo):
     return file_path, nombre_archivo
 
 
-def registrar_documento_expediente(citacion, tipo_documento, ruta_archivo, nombre_archivo, usuario, dato_operacion=None):
+def registrar_documento_expediente(citacion, tipo_documento, ruta_archivo, nombre_archivo, usuario, dato_operacion=None,
+                                  *, origen_funcional='', etapa_funcional=''):
     fecha_modificacion = timezone.now()
     CITACION_DOCUMENTO.objects.filter(
         CI_NID=citacion,
@@ -24840,6 +24897,8 @@ def registrar_documento_expediente(citacion, tipo_documento, ruta_archivo, nombr
         EP_NID=citacion.EP_NID,
         DO_NID=dato_operacion,
         CD_CTIPO=tipo_documento,
+        CD_CORIGEN=origen_funcional,
+        CD_CETAPA=etapa_funcional,
         CD_CRUTA_ARCHIVO=ruta_archivo,
         CD_CNOMBRE_ARCHIVO=nombre_archivo,
         US_SUBE_NID=usuario,
@@ -36773,19 +36832,6 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
             if not ciclo_descarga.get('finalizada'):
                 return respuesta_error('Debe iniciar y finalizar la descarga desde el panel Ciclo Descarga.', status=400, citacion_obj=citacion)
 
-    if paso == PASO_CIERRE_CARGA and es_citacion_despacho(citacion):
-        ok_cierre, resultado_cierre = guardar_cierre_carga_despacho(
-            citacion,
-            request.POST,
-            request.user,
-        )
-        if not ok_cierre:
-            return respuesta_error(resultado_cierre, status=400, citacion_obj=citacion)
-        observacion = (
-            f'Nro. Sellos: {resultado_cierre.get("nro_sellos", "")} | '
-            f'Temperatura: {resultado_cierre.get("temperatura", "")}'
-        )
-
     if paso == PASO_BORRADOR_SAP:
         return respuesta_error('Debe generar y enviar el borrador SAP desde el panel Borrador SAP.', status=400, citacion_obj=citacion)
 
@@ -36874,6 +36920,18 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         observacion = observacion or ''
 
     with transaction.atomic():
+        if paso == PASO_CIERRE_CARGA and es_citacion_despacho(citacion):
+            if es_despacho_desde_estanque_sbh(citacion):
+                citacion = _recargar_citacion_bloqueada_operacion(citacion)
+                if operacion_planta_esta_terminada(citacion) or obtener_paso_activo_operacion(citacion)[0] != paso:
+                    return respuesta_error('Cierre Proceso de Carga ya no es la etapa activa.', status=409, citacion_obj=citacion)
+            ok_cierre, resultado_cierre = guardar_cierre_carga_despacho(citacion, request.POST, request.user)
+            if not ok_cierre:
+                return respuesta_error(resultado_cierre, status=400, citacion_obj=citacion)
+            observacion = (
+                f'Nro. Sellos: {resultado_cierre.get("nro_sellos", "")} | '
+                f'Temperatura: {resultado_cierre.get("temperatura", "")}'
+            )
         if paso == 'Pesaje Entrada' and sbh_ruta_calidad.estado(citacion)['aplica']:
             citacion = CITACION.objects.select_for_update().select_related('SC_NID','PL_NID').get(pk=citacion.pk)
             ruta_patio = sbh_ruta_calidad.estado(citacion)
@@ -37695,6 +37753,52 @@ def _obtener_citacion_operacion_planta_ajax(request, pk):
             'message': 'Operacion terminada: el historial esta disponible en modo solo lectura.',
         }, status=409)
     return citacion, None
+
+
+@require_POST
+def ajax_operacion_planta_guardar_control_carguio(request, pk):
+    citacion, error = _obtener_citacion_operacion_planta_ajax(request, pk)
+    if error:
+        return error
+    if not es_despacho_desde_estanque_sbh(citacion):
+        return JsonResponse({'success': False, 'message': 'Control de Carguío solo aplica a Despacho desde Estanque SBH.'}, status=404)
+    if (not request.user.is_active or not _usuario_tiene_acceso_empresa(request.user, 2)
+            or not usuario_puede_operar_operacion_planta(request.user, 2)
+            or not usuario_puede_paso_operacion(request.user, ['ASISTENTE C D'])):
+        return JsonResponse({'success': False, 'message': 'Solo Asistente C/D de SBH puede guardar el Control de Carguío.'}, status=403)
+    archivo = request.FILES.get('control_carguio')
+    try:
+        _validar_archivo_camion_patio(archivo)
+        if archivo.size <= 0 or archivo.size > CONTROL_CARGUIO_MAX_BYTES:
+            raise ValueError('El archivo debe tener contenido y pesar como máximo 20 MB.')
+    except ValueError as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+    ruta = None
+    try:
+        with transaction.atomic():
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            if (not es_despacho_desde_estanque_sbh(citacion) or not citacion_habilitada_operacion(citacion)
+                    or operacion_planta_esta_terminada(citacion)
+                    or obtener_paso_activo_operacion(citacion)[0] != PASO_CIERRE_CARGA):
+                return JsonResponse({'success': False, 'message': 'Cierre Proceso de Carga no es la etapa activa.'}, status=409)
+            tipo = CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO
+            ruta, _ = guardar_archivo_expediente_citacion(citacion, tipo, archivo)
+            documento = registrar_documento_expediente(
+                citacion, tipo, ruta, get_valid_filename(os.path.basename(archivo.name)), request.user,
+                origen_funcional='OPERACION_PLANTA', etapa_funcional=PASO_CIERRE_CARGA,
+            )
+            if not _control_carguio_disponible(citacion, documento):
+                raise OSError('No se pudo verificar el archivo guardado.')
+            resultado = _payload_control_carguio(citacion)
+    except Exception:
+        if ruta:
+            try:
+                os.remove(ruta)
+            except OSError:
+                logger.warning('No se pudo retirar el archivo de Control de Carguio tras un guardado fallido.', exc_info=True)
+        logger.exception('No se pudo guardar Control de Carguio de la citacion %s.', pk)
+        return JsonResponse({'success': False, 'message': 'No se pudo guardar el Control de Carguío. Intente nuevamente.'}, status=500)
+    return JsonResponse({'success': True, 'message': 'Control de Carguío guardado.', 'control_carguio': resultado})
 
 
 def _validar_citacion_terramar_etapa2(request, pk, responsables=None):
@@ -44397,6 +44501,9 @@ def EXPEDIENTE_CITACION_DOCUMENTO_REEMPLAZAR(request, pk):
         messages.error(request, 'No tiene permisos para reemplazar documentos')
         return redirect('expediente_citacion_detail', pk=documento.CI_NID_id)
     if request.method != 'POST':
+        return redirect('expediente_citacion_detail', pk=documento.CI_NID_id)
+    if documento.CD_CTIPO == CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO:
+        messages.error(request, 'El Control de Cargu?o se guarda desde Cierre Proceso de Carga.')
         return redirect('expediente_citacion_detail', pk=documento.CI_NID_id)
 
     archivo = request.FILES.get('archivo')

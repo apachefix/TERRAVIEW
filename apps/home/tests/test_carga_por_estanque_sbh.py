@@ -2,6 +2,8 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone as dt_timezone
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
 
@@ -16,7 +18,7 @@ from apps.home.models import (
     CITACION, DATO_OPERACION, OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO, USERS_EMPRESA,
     CITACION_DESPACHO_CARGA, CITACION_DESPACHO_ACUERDO_OPERACIONAL,
     CITACION_DESPACHO_ACUERDO_ESTANQUE, CITACION_DESPACHO_ACUERDO_LOTE,
-    CITACION_DESPACHO_DRAFT_SAP,
+    CITACION_DESPACHO_DRAFT_SAP, CITACION_DOCUMENTO,
 )
 from apps.home.tests import test_inspeccion_inicio_carga_sbh as fixture
 
@@ -30,6 +32,21 @@ class CargaEstanqueFixture:
         self.carga = CITACION_DESPACHO_CARGA.objects.create(CI_NID=self.citacion,
             US_NID=self.usuario, cantidad_total=Decimal('27.5'), zona_carga='Línea 1')
         self.acuerdo = self.nuevo_acuerdo(4092, '429', '27.5')
+
+    def preparar_control_carguio_guardado(self):
+        temporal = TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        parche = patch.object(views, 'EXPEDIENTE_CITACION_ROOT', temporal.name)
+        parche.start()
+        self.addCleanup(parche.stop)
+        carpeta = Path(temporal.name) / f'CITACION_{self.citacion.id}'
+        carpeta.mkdir()
+        ruta = carpeta / 'control.pdf'
+        ruta.write_bytes(b'%PDF-1.4 QA')
+        return CITACION_DOCUMENTO.objects.create(CI_NID=self.citacion, EP_NID=self.empresa,
+            CD_CTIPO=CITACION_DOCUMENTO.TIPO_CONTROL_CARGUIO, CD_CETAPA=views.PASO_CIERRE_CARGA,
+            CD_CORIGEN='OPERACION_PLANTA', CD_CRUTA_ARCHIVO=str(ruta), CD_CNOMBRE_ARCHIVO=ruta.name,
+            US_SUBE_NID=self.usuario)
 
     def nuevo_acuerdo(self, abs_id, numero, cantidad):
         return CITACION_DESPACHO_ACUERDO_OPERACIONAL.objects.create(carga=self.carga,
@@ -107,6 +124,7 @@ class CargaPorEstanqueTests(CargaEstanqueFixture, TestCase):
             views.PASO_CIERRE_CARGA,
         )
 
+        self.preparar_control_carguio_guardado()
         with patch.object(views, 'get_sap_despacho_update_status') as estado_sap, \
              patch.object(views, 'sap_despacho_actualizar_borrador') as actualizar_sap:
             response = self.request(
@@ -188,6 +206,7 @@ class CargaPorEstanqueTests(CargaEstanqueFixture, TestCase):
                 OPL_CPERFIL_RESPONSABLE=responsable,
                 OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
             )
+        self.preparar_control_carguio_guardado()
         guardado, _ = views.guardar_cierre_carga_despacho(
             self.citacion,
             {
@@ -241,6 +260,7 @@ class CargaPorEstanqueTests(CargaEstanqueFixture, TestCase):
         estanque_dos = self.estanque('TKMX01', (('LOTE-C', '7.5'),), acuerdo=otro_acuerdo)
         estanque_uno.lotes.filter(batch_number='LOTE-A').update(fecha_vencimiento=date(2027, 1, 15))
         estanque_dos.lotes.filter(batch_number='LOTE-C').update(fecha_vencimiento=date(2027, 2, 20))
+        self.preparar_control_carguio_guardado()
         views.guardar_cierre_carga_despacho(
             self.citacion,
             {

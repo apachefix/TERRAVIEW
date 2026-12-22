@@ -12,6 +12,11 @@ from apps.home import views
 class DespachoSbhSapCierreTests(SimpleTestCase):
     def setUp(self):
         self.usuario = SimpleNamespace(username='admin', is_superuser=True)
+        # Estas pruebas de sellos/temperatura parten de un control ya guardado.
+        for nombre, valor in (('_control_carguio_guardado', Mock()), ('_control_carguio_disponible', True)):
+            parche = patch.object(views, nombre, return_value=valor)
+            parche.start()
+            self.addCleanup(parche.stop)
 
     def _citacion(self, flujo='EST_SBH_CLIENTE', empresa_id=2, tipo='DESPACHO'):
         return SimpleNamespace(

@@ -421,6 +421,7 @@ urlpatterns = [
     path('operacion-planta/<int:pk>/sap-despacho-preview/', login_required(views.ajax_operacion_planta_preview_sap_despacho), name='ajax_operacion_planta_preview_sap_despacho'),
     path('operacion-planta/<int:pk>/sap-despacho-verificar-documentos/', login_required(views.ajax_operacion_planta_verificar_documentos_sap_despacho), name='ajax_operacion_planta_verificar_documentos_sap_despacho'),
     path('operacion-planta/<int:pk>/despacho-sbh/reabrir-cierre-carga/', login_required(views.ajax_operacion_planta_reabrir_cierre_carga_despacho_sbh), name='ajax_operacion_planta_reabrir_cierre_carga_despacho_sbh'),
+    path('operacion-planta/<int:pk>/despacho-sbh/control-carguio/', login_required(views.ajax_operacion_planta_guardar_control_carguio), name='ajax_operacion_planta_guardar_control_carguio'),
     path('operacion-planta/<int:pk>/sap-recepcion-preview-update/', login_required(views.ajax_operacion_planta_preview_update_sap_recepcion), name='ajax_operacion_planta_preview_update_sap_recepcion'),
     path('operacion-planta/<int:pk>/sap-recepcion-actualizar/', login_required(views.ajax_operacion_planta_actualizar_sap_recepcion), name='ajax_operacion_planta_actualizar_sap_recepcion'),
     path('operacion-planta/<int:pk>/calcular-peso-real-prosesa/', login_required(views.ajax_operacion_planta_calcular_peso_real_prosesa), name='ajax_operacion_planta_calcular_peso_real_prosesa'),
