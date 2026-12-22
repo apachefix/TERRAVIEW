@@ -67,8 +67,8 @@ class ControlCarguioDespachoSbhTests(CargaEstanqueFixture, TestCase):
         respuesta = self.client.get(url)
         self.assertEqual(respuesta.status_code, 200)
         self.assertIn('attachment;', respuesta['Content-Disposition'])
+        # El cliente de Django cierra el FileResponse al agotar streaming_content.
         self.assertEqual(b''.join(respuesta.streaming_content), self.contenido)
-        respuesta.close()
         return url
 
     def test_flujo_guardar_recargar_cerrar_y_descargar_historico(self):
