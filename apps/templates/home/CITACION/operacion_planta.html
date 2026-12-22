@@ -2621,7 +2621,7 @@
         {% endif %}
         {% if operacion_solo_lectura %}
         <div class="alert alert-info d-flex justify-content-between align-items-center mb-3">
-            <span><i class="fas fa-history mr-2"></i>{% if es_new_jersey_p2 and p2_calidad_pendiente %}<strong>Proceso operacional P2 completado. Pendiente decisión de Calidad.</strong>{% else %}<strong>Operación terminada.</strong> {% if calidad_paralela_pendiente %}La decisión de Calidad puede continuar pendiente.{% else %}Historial disponible en modo solo lectura.{% endif %}{% endif %}</span>
+            <span><i class="fas fa-history mr-2"></i>{% if cierre_administrativo %}<strong>Cierre administrativo.</strong> {{ citacion.CI_FFECHATERMINO|date:"d/m/Y H:i:s" }} · Historial disponible en modo solo lectura.{% elif es_new_jersey_p2 and p2_calidad_pendiente %}<strong>Proceso operacional P2 completado. Pendiente decisión de Calidad.</strong>{% else %}<strong>Operación terminada.</strong> {% if calidad_paralela_pendiente %}La decisión de Calidad puede continuar pendiente.{% else %}Historial disponible en modo solo lectura.{% endif %}{% endif %}</span>
             <a class="btn btn-sm btn-outline-info" href="{% url 'cit_listall_recepciones' %}?contexto={% if es_new_jersey_p2 and p2_calidad_pendiente %}operacion_planta{% else %}operacion_planta_terminadas{% endif %}&tipo={% if es_recepcion_servicio or es_despacho_servicio %}SERVICIO{% else %}{{ citacion.CI_CTIPO }}{% endif %}&empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}">Volver a operaciones {% if es_new_jersey_p2 and p2_calidad_pendiente %}activas{% else %}terminadas{% endif %}</a>
         </div>
         {% endif %}

@@ -19,7 +19,7 @@ from django.contrib.auth import update_session_auth_hash, authenticate, logout
 from django.contrib.auth.decorators import login_required
 from django.conf import settings
 from django.template.loader import render_to_string
-from django.db.models import Q, Subquery, OuterRef, Count, F, Value, Exists, CharField, Prefetch
+from django.db.models import Q, Subquery, OuterRef, Count, F, Value, Exists, CharField, Prefetch, Case, When
 from django.core.cache import cache
 from django.core import signing
 from django.db import connection, transaction, models, IntegrityError, DatabaseError
@@ -12846,6 +12846,12 @@ def obtener_valores_ingreso_camion(citacion):
 
 def obtener_patente_operacional_vigente(citacion, valores_ingreso=None):
     camion_patio = _camion_patio_asociado_citacion(citacion)
+    if not camion_patio and getattr(citacion, 'CI_BARCHIVADO', False) and operacion_planta_esta_terminada(citacion):
+        # El archivo puede cancelar el movimiento, pero conserva su vínculo histórico.
+        camion_patio = CAMION_PATIO.objects.filter(
+            CI_NID=citacion, EP_NID_id=citacion.EP_NID_id,
+            CPA_CESTADO__in=(CAMION_PATIO.ESTADO_CANCELADO, CAMION_PATIO.ESTADO_SALIDA_CONFIRMADA),
+        ).order_by('-CPA_FFECHAASOCIACION', '-id').first()
     if es_recepcion_new_jersey_p3(citacion):
         # P3 confirma su propio camión; nunca hereda la patente de P1/P2.
         return str(getattr(camion_patio, 'CPA_CPATENTE', '') or '').strip()
@@ -32695,6 +32701,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
         fecha_hasta = request.GET.get('fecha_hasta')
         secuencia_id = request.GET.getlist('secuencia')
         proveedor = request.GET.get('proveedor')
+        buscar = str(request.GET.get('buscar') or '').strip() if contexto_operacion_terminadas else ''
 
         if isinstance(fecha_desde, str):
             fecha_desde = parse_date(fecha_desde)
@@ -32715,8 +32722,9 @@ def CITACION_LISTALL_RECEPCIONES(request):
             filtro_tipo_base,
             EP_NID_id=Empresa,
             CI_BHABILITADO=True,
-            CI_BARCHIVADO=False,
         )
+        if not contexto_operacion_terminadas:
+            queryset = queryset.filter(CI_BARCHIVADO=False)
         if es_categoria_servicio:
             queryset = queryset.filter(
                 Q(CI_CTIPO__iexact=CIT_RECEPCION, SC_NID__SE_CCODIGO=rs.SECUENCIA_CODIGO)
@@ -32764,15 +32772,25 @@ def CITACION_LISTALL_RECEPCIONES(request):
                 RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
             ),
         )
+        traslado_completado = TRASLADO_BODEGA_DETALLE.objects.filter(
+            CI_NID_id=OuterRef('pk'), EP_NID_id=Empresa,
+            TBD_CESTADO=TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO,
+        )
+        cierre_normal = Exists(confirmacion_salida) | (Exists(proceso_p2_completado) & Exists(calidad_p2_final))
+        cierre_administrativo = (
+            Q(CI_CESTADO=CIT_TERMINADO, CI_FFECHATERMINO__isnull=False)
+            & ~Exists(confirmacion_salida) & ~Exists(proceso_p2_completado) & ~Exists(traslado_completado)
+        )
         queryset = queryset.annotate(
+            operacion_cierre_administrativo=cierre_administrativo,
             operacion_p3_habilitada=(
                 Exists(proceso_p3_activo) & Exists(camion_p3) & Exists(pesaje_tara_p3)
             ),
-            operacion_terminada=(
-                Exists(confirmacion_salida)
-                | (Exists(proceso_p2_completado) & Exists(calidad_p2_final))
+            operacion_terminada=cierre_normal | cierre_administrativo,
+            operacion_fecha_termino=Case(
+                When(operacion_cierre_administrativo=True, then=F('CI_FFECHATERMINO')),
+                default=Subquery(confirmacion_salida.values('OPL_FFECHAREGISTRO')[:1]),
             ),
-            operacion_fecha_termino=Subquery(confirmacion_salida.values('OPL_FFECHAREGISTRO')[:1]),
             operacion_usuario_termino=Subquery(
                 confirmacion_salida.values('US_NID__username')[:1],
                 output_field=CharField(),
@@ -32801,12 +32819,15 @@ def CITACION_LISTALL_RECEPCIONES(request):
             if es_categoria_servicio:
                 # Misma clasificación que Recepción Servicio; el contexto decide la bandeja.
                 filtro_servicio = 'COMPLETADOS' if contexto_operacion_terminadas else 'ACTIVOS'
-                queryset = queryset.filter(
-                    id__in=(
-                        [item['detalle'].CI_NID_id for item in rs.listar(Empresa, filtro_servicio)]
-                        + [item['detalle'].CI_NID_id for item in ds.listar(Empresa, filtro_servicio)]
-                    )
-                )
+                filtro_citaciones_servicio = Q(id__in=(
+                    [item['detalle'].CI_NID_id for item in rs.listar(Empresa, filtro_servicio)]
+                    + [item['detalle'].CI_NID_id for item in ds.listar(Empresa, filtro_servicio)]
+                ))
+                if contexto_operacion_terminadas:
+                    filtro_citaciones_servicio |= Q(operacion_cierre_administrativo=True)
+                queryset = queryset.filter(filtro_citaciones_servicio)
+                if not contexto_operacion_terminadas:
+                    queryset = queryset.filter(operacion_cierre_administrativo=False)
             else:
                 queryset = queryset.annotate(
                     operacion_p1_autorizada=Exists(autorizacion_p1),
@@ -32820,9 +32841,14 @@ def CITACION_LISTALL_RECEPCIONES(request):
                     )
                     | Q(id__in=procesos_p2)
                     | Q(operacion_p3_habilitada=True)
+                    | Q(operacion_cierre_administrativo=True)
                     | Q(SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES, EP_NID_id=2)
                 )
                 queryset = queryset.filter(operacion_terminada=contexto_operacion_terminadas)
+            if contexto_operacion_terminadas:
+                queryset = queryset.filter(Q(CI_BARCHIVADO=False) | Q(operacion_terminada=True))
+                if not acceso_operacion:
+                    queryset = queryset.filter(CI_BARCHIVADO=False, operacion_cierre_administrativo=False)
             if not request.user.is_superuser and not _usuario_tiene_acceso_empresa(request.user, Empresa):
                 queryset = queryset.none()
         elif acceso_operacion and not request.user.is_superuser and not guardia_ingreso:
@@ -32855,6 +32881,22 @@ def CITACION_LISTALL_RECEPCIONES(request):
 
         if proveedor:
             queryset = queryset.filter(PRO_NID=proveedor)
+        if buscar:
+            numero = buscar.lstrip('#').strip()
+            guias_operacionales = DATO_OPERACION.objects.filter(
+                CI_NID_id=OuterRef('pk'), EP_NID_id=Empresa,
+                CAMP_NID__CA_CCODIGO__in=CODIGOS_GUIA_SEGUIMIENTO,
+                DO_CVALOR__iexact=numero,
+            )
+            guias_patio = CAMION_PATIO.objects.filter(
+                CI_NID_id=OuterRef('pk'), EP_NID_id=Empresa, CPA_CNUMERO_GUIA__iexact=numero,
+            )
+            filtro_busqueda = (Q(CI_CNUMERODOCUMENTO__iexact=numero)
+                | Q(relacion_prosesa_retiro__CI_NID_ORIGEN__CI_CNUMERODOCUMENTO__iexact=numero)
+                | Exists(guias_operacionales) | Exists(guias_patio))
+            if numero.isdecimal() and len(numero) <= 18:
+                filtro_busqueda |= Q(pk=int(numero))
+            queryset = queryset.filter(filtro_busqueda)
 
         codigos_presentacion = set()
         if (
@@ -32936,7 +32978,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
             if contexto_operacion_planta else None
         )
         for citacion in object_list:
-            if es_recepcion_prosesa_piso_2(citacion):
+            if contexto_operacion_terminadas or es_recepcion_prosesa_piso_2(citacion):
                 citacion.numero_documento_listado = resolver_numero_guia_operacion(citacion)
             requiere_accion_operacion_planta(
                 citacion,
@@ -32950,7 +32992,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
             fecha_desde or
             fecha_hasta or
             secuencia_id or
-            proveedor
+            proveedor or buscar
         ) else 0
 
         ltsProveedores = SOCIONEGOCIO.objects.filter(
@@ -32962,7 +33004,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
         def url_tab_operacion(tipo_tab):
             params = request.GET.copy()
             for clave in list(params):
-                if clave not in {'fecha_desde', 'fecha_hasta', 'proveedor', 'secuencia'}:
+                if clave not in {'fecha_desde', 'fecha_hasta', 'proveedor', 'secuencia', 'buscar'}:
                     params.pop(clave)
             params['contexto'] = contexto_operacion_valor
             params['tipo'] = tipo_tab
@@ -33002,6 +33044,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
         ctx = {
             'object_list': object_list,
             'filtrado': filtrado,
+            'buscar': buscar,
             'secuencias': secuencias,
             'paises_telefono': country_options(),
             'fecha_desde': fecha_desde,
@@ -33040,7 +33083,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
         return redirect('/')
 
 
-def operacion_planta_esta_terminada(citacion):
+def _operacion_planta_cierre_normal(citacion):
     if tb.es_traslado(citacion):
         return citacion.detalle_traslado_bodega.TBD_CESTADO == TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO
     if es_recepcion_new_jersey_p2(citacion):
@@ -33054,6 +33097,22 @@ def operacion_planta_esta_terminada(citacion):
         OPL_CPASO=PASO_CONFIRMAR_SALIDA,
         OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
     ).exists()
+
+
+def operacion_planta_cierre_administrativo(citacion):
+    return bool(
+        getattr(citacion, 'CI_CESTADO', None) == CIT_TERMINADO
+        and getattr(citacion, 'CI_FFECHATERMINO', None)
+        and not _operacion_planta_cierre_normal(citacion)
+    )
+
+
+def operacion_planta_esta_terminada(citacion):
+    return bool(
+        (getattr(citacion, 'CI_CESTADO', None) == CIT_TERMINADO
+         and getattr(citacion, 'CI_FFECHATERMINO', None))
+        or _operacion_planta_cierre_normal(citacion)
+    )
 
 
 def construir_contexto_permisos_operacion_planta(usuario, empresa_id):
@@ -33233,8 +33292,11 @@ def requiere_accion_operacion_planta(
     citacion.paso_activo_usuario = False
     citacion.requiere_accion_usuario = False
 
+    if operacion_terminada and getattr(citacion, 'operacion_cierre_administrativo', False):
+        citacion.operacion_estado_visible = 'Cierre administrativo'
+        return False
     if getattr(citacion, 'CI_BARCHIVADO', False):
-        citacion.operacion_estado_visible = 'ARCHIVADA'
+        citacion.operacion_estado_visible = 'OPERACION TERMINADA' if operacion_terminada else 'ARCHIVADA'
         return False
 
     if int(getattr(citacion, 'EP_NID_id', 0) or 0) != int(empresa_id or 0):
@@ -33870,7 +33932,7 @@ def ajax_operacion_planta_documentacion_despacho_terramar_guia(request, pk):
 
 
 def ajax_operacion_planta_documentacion_despacho_terramar_guia_ver(request, pk):
-    citacion, error = _obtener_citacion_operacion_planta_ajax(request, pk)
+    citacion, error = _obtener_citacion_operacion_planta_ajax(request, pk, permitir_historial=True)
     if error or not es_documentacion_despacho_terramar(citacion) or not usuario_puede_leer_documento_operacion_planta(request.user, citacion.EP_NID_id):
         raise Http404
     guia, _ = _metadata_documentacion_despacho_terramar(citacion, CAMPO_DESP_TERR_GUIA_SALIDA)
@@ -34348,6 +34410,8 @@ def ajax_operacion_planta_ciclo_carga_terramar_documento_ver(request, pk, codigo
         CITACION.objects.select_related('EP_NID', 'SC_NID'),
         pk=pk, EP_NID_id=empresa, CI_BHABILITADO=True,
     )
+    if citacion.CI_BARCHIVADO and not usuario_puede_leer_documento_operacion_planta(request.user, empresa):
+        raise Http404
     if not es_citacion_despacho_terramar(citacion):
         raise Http404
     if codigo in DOCUMENTOS_CARGA_BODEGA_EXTERNA_RELLENO and not es_despacho_terramar_bodega_externa_con_relleno(citacion):
@@ -34798,17 +34862,20 @@ def OPERACION_PLANTA_CITACION(request, pk):
         EP_NID_id=Empresa,
         CI_BHABILITADO=True
     )
-    if citacion.CI_BARCHIVADO:
-        return JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
-
+    cierre_administrativo = operacion_planta_cierre_administrativo(citacion)
     operacion_terminada = operacion_planta_esta_terminada(citacion)
+    if cierre_administrativo and not puede_ver_terminadas:
+        return JsonResponse({'success': False, 'message': 'Sin permiso de consulta de operaciones terminadas.'}, status=403)
+    if citacion.CI_BARCHIVADO and not (operacion_terminada and puede_ver_terminadas):
+        return JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
+    historial_forzado = cierre_administrativo or citacion.CI_BARCHIVADO
     if not puede_ver_operacion and not operacion_terminada:
         return JsonResponse({
             'success': False,
             'message': 'El permiso de consulta solo permite revisar operaciones terminadas.',
         }, status=403)
 
-    if tb.es_traslado(citacion):
+    if tb.es_traslado(citacion) and not historial_forzado:
         return redirect(reverse('traslado_bodegas_operacion', args=[citacion.id]) + '?_empresa_id=1')
 
     if (
@@ -34821,7 +34888,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
     ):
         raise Http404
 
-    if not citacion_habilitada_operacion(citacion):
+    if not historial_forzado and not citacion_habilitada_operacion(citacion):
         if es_recepcion_new_jersey_p3(citacion):
             messages.error(request, (
                 'P3 requiere la autorización de ingreso de Guardia Portería antes del pesaje de tara.'
@@ -34833,7 +34900,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         return redirect('/cit_listall_despachos/' if citacion.CI_CTIPO == CIT_DESPACHO else '/cit_listall_recepciones/')
 
     if es_recepcion_new_jersey_p2(citacion):
-        return _render_operacion_new_jersey_p2(request, citacion, Empresa)
+        return _render_operacion_new_jersey_p2(request, citacion, Empresa, historial_forzado=historial_forzado, cierre_administrativo=cierre_administrativo)
 
     es_despacho = es_citacion_despacho(citacion)
     es_recepcion = str(getattr(citacion, 'CI_CTIPO', '') or '').upper() == CIT_RECEPCION
@@ -34844,7 +34911,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
     ).order_by('-OPL_FFECHAREGISTRO')
     paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
     operacion_solo_lectura = operacion_terminada
-    modo_consulta_operacion = not usuario_puede_operar_operacion_planta(request.user, Empresa)
+    modo_consulta_operacion = historial_forzado or not usuario_puede_operar_operacion_planta(request.user, Empresa)
     if not operacion_solo_lectura and not modo_consulta_operacion:
         if mp.reconocer_en_planta(citacion, request.user):
             paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
@@ -35338,7 +35405,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'es_calidad_manual_sbh': es_recepcion_estanque_sbh and nombre_paso == PASO_ANALISIS_CALIDAD,
             'es_calidad_manual': nombre_paso == PASO_ANALISIS_CALIDAD or calidad_paralela,
             'puede_decidir_calidad': (
-                (not operacion_solo_lectura or calidad_paralela)
+                not historial_forzado
+                and (not operacion_solo_lectura or calidad_paralela)
                 and resultado_calidad is not None
                 and resultado_calidad.get('estado') in {'PENDIENTE', 'RECHAZADO_PENDIENTE_REVISION'}
                 and usuario_puede_paso_operacion(request.user, ['CALIDAD'])
@@ -35544,6 +35612,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'peso_real_prosesa': contexto_peso_real_prosesa(citacion),
         'transferencia_sap_new_jersey_p3': contexto_transferencia_new_jersey_p3(citacion),
         'operacion_solo_lectura': operacion_solo_lectura,
+        'cierre_administrativo': cierre_administrativo,
         'modo_consulta_operacion': modo_consulta_operacion,
         'qa_habilitado': _qa_pesaje_habilitado(citacion.EP_NID_id),
         'snapshot_recepcion_sbh': snapshot_recepcion_sbh or {},
@@ -35567,7 +35636,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 and es_recepcion_prosesa_descarga_camion(citacion)
             )
         ),
-        'sap_recepcion_reintento_manual': contexto_reintento_manual_draft_sap_recepcion(
+        'sap_recepcion_reintento_manual': {} if historial_forzado else contexto_reintento_manual_draft_sap_recepcion(
             citacion,
             request.user,
         ),
@@ -37724,7 +37793,7 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
     })
 
 
-def _obtener_citacion_operacion_planta_ajax(request, pk):
+def _obtener_citacion_operacion_planta_ajax(request, pk, *, permitir_historial=False):
     Empresa = Verificar_empresa(request)
     if Empresa is None:
         if _pk_corresponde_recepcion_terramar(pk):
@@ -37743,9 +37812,12 @@ def _obtener_citacion_operacion_planta_ajax(request, pk):
         return None, JsonResponse({'success': False, 'message': 'Citacion no encontrada.'}, status=404)
     if sap_manual.es_manual(citacion):
         return None, JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
-    if citacion.CI_BARCHIVADO:
+    lectura_historica = (permitir_historial and request.method in ('GET', 'HEAD')
+        and operacion_planta_esta_terminada(citacion)
+        and usuario_puede_leer_documento_operacion_planta(request.user, Empresa))
+    if citacion.CI_BARCHIVADO and not lectura_historica:
         return None, JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
-    if not citacion_habilitada_operacion(citacion):
+    if not lectura_historica and not citacion_habilitada_operacion(citacion):
         return None, JsonResponse({'success': False, 'message': 'La citacion aun no esta habilitada para Operacion Planta.'}, status=400)
     if request.method == 'POST' and operacion_planta_esta_terminada(citacion):
         return None, JsonResponse({
@@ -41355,7 +41427,8 @@ def ajax_operacion_planta_descargar_ticket_pesaje(request):
     except DATO_OPERACION.DoesNotExist:
         return JsonResponse({'valid': False, 'msg': 'Ticket no encontrado.'}, status=404)
 
-    if es_recepcion_new_jersey_p3(dato.CI_NID) and not citacion_habilitada_operacion(dato.CI_NID):
+    if (es_recepcion_new_jersey_p3(dato.CI_NID) and not citacion_habilitada_operacion(dato.CI_NID)
+            and not operacion_planta_esta_terminada(dato.CI_NID)):
         return JsonResponse({'valid': False, 'msg': 'P3 requiere autorización de ingreso de Guardia Portería antes del pesaje.'}, status=409)
 
     if not (
@@ -55745,7 +55818,7 @@ def datos_para_calidad_new_jersey_p2(citacion, p1, operacion, snapshot=None):
     }
 
 
-def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
+def _render_operacion_new_jersey_p2(request, citacion, empresa_id, *, historial_forzado=False, cierre_administrativo=False):
     """Render P2 using the same Operation Plant shell as the other flows."""
     proceso = nj_p2.obtener_proceso_p2(citacion)
     operacion = proceso.ONJ_NID
@@ -55789,8 +55862,8 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
         CI_NID=citacion,
     ).order_by('-OPL_FFECHAREGISTRO', '-id'))
     acceso_empresa = request.user.is_superuser or _usuario_tiene_acceso_empresa(request.user, empresa_id)
-    puede_editar = acceso_empresa and usuario_puede_paso_operacion(request.user, [nj_p2.RESPONSABLE_P2])
-    puede_editar_calidad = acceso_empresa and usuario_puede_paso_operacion(request.user, ['CALIDAD'])
+    puede_editar = not historial_forzado and acceso_empresa and usuario_puede_paso_operacion(request.user, [nj_p2.RESPONSABLE_P2])
+    puede_editar_calidad = not historial_forzado and acceso_empresa and usuario_puede_paso_operacion(request.user, ['CALIDAD'])
     pasos = []
     for orden, nombre in enumerate(nj_p2.PASOS_P2, start=1):
         etapa_codigo = next(codigo for codigo, etiqueta in nj_p2.ETAPAS_P2 if etiqueta == nombre)
@@ -55801,7 +55874,7 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
         if nombre == nj_p2.PASO_DESCARGA:
             nombres_log.add('Descarga')
         completado = next((log for log in logs if log.OPL_CPASO in nombres_log), None)
-        activo = paso_actual == nombre
+        activo = not historial_forzado and paso_actual == nombre
         toma = nombre == nj_p2.PASO_TOMA
         calidad = nombre == nj_p2.PASO_CALIDAD
         descarga = nombre == nj_p2.PASO_DESCARGA
@@ -55892,8 +55965,9 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id):
         'new_jersey_p2_sap_destino_valido': destino_p2 in estanques_p2,
         'new_jersey_p2_tk_heredado': operacion.ONJ_CTK_DESTINO,
         'new_jersey_p2_estanques': estanques_p2,
-        'operacion_solo_lectura': paso_actual is None,
-        'modo_consulta_operacion': not usuario_puede_operar_operacion_planta(request.user, empresa_id),
+        'operacion_solo_lectura': historial_forzado or paso_actual is None,
+        'modo_consulta_operacion': historial_forzado or not usuario_puede_operar_operacion_planta(request.user, empresa_id),
+        'cierre_administrativo': cierre_administrativo,
         'puede_editar': puede_editar, 'logs': logs,
         'empresa_activa_id': empresa_id,
     })

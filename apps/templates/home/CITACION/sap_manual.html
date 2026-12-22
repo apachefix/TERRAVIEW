@@ -167,7 +167,7 @@
                             <h5>Etapa actual</h5>
                         </div>
                         <div class="card-body">
-                            <h6>{{ paso }}</h6>
+                            {% if cierre_administrativo %}<h6>Cierre administrativo</h6><p>Historial disponible en modo solo lectura. {{ citacion.CI_FFECHATERMINO|date:"d/m/Y H:i:s" }}</p>{% else %}<h6>{{ paso }}</h6>{% endif %}
                             <p class="mb-0"><strong>Responsable:</strong> {{ responsables|join:", " }}</p>
                         </div>
                         {% if form %}

@@ -52,7 +52,8 @@ def _citacion(request, pk):
 def operacion(request, pk):
     citacion = _citacion(request, pk)
     paso, responsables = manual.paso_actual(citacion)
-    editable = manual.puede_operar_etapa(request.user, paso, responsables) and not citacion.PL_NID.PL_BARCHIVADO
+    cierre_administrativo = views.operacion_planta_cierre_administrativo(citacion)
+    editable = not cierre_administrativo and manual.puede_operar_etapa(request.user, paso, responsables) and not citacion.PL_NID.PL_BARCHIVADO
     form = None
     status = 200
     if request.method == 'POST':
@@ -73,6 +74,7 @@ def operacion(request, pk):
     datos = m.DATO_OPERACION.objects.filter(CI_NID=citacion, EP_NID=citacion.EP_NID).exclude(CAMP_NID__CA_CCODIGO__startswith='MANUAL_HUELLA_').select_related('CAMP_NID', 'US_NID').order_by('pk')
     return render(request, 'home/CITACION/sap_manual.html', {
         'citacion': citacion, 'paso': 'Retorno a planta desde bodega externa' if paso == manual.REGRESO_BODEGA else views.nombre_visible_paso_operacion(citacion, paso), 'responsables': responsables, 'form': form,
+        'cierre_administrativo': cierre_administrativo,
         'datos': datos, 'documentos': citacion.documentos_expediente.filter(CD_BACTIVO=True),
         'historial': m.ETAPA_LOG.objects.filter(CI_NID=citacion, EL_FFECHAFIN__isnull=False).select_related('ET_NID', 'US_FIN_ID').order_by('EL_FFECHAFIN'),
     }, status=status)

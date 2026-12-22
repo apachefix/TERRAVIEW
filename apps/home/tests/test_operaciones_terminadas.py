@@ -3,6 +3,7 @@ import uuid
 from datetime import time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -11,7 +12,7 @@ from django.utils import timezone
 
 from apps.home import views
 from apps.home.models import (
-    CALENDARIO, CAMION_PATIO, CITACION, CITACION_DETALLE_OPERACIONAL, DETALLE_SECUENCIA, EMPRESA, ETAPA,
+    CALENDARIO, CAMION_PATIO, CITACION, CITACION_DOCUMENTO, CITACION_DETALLE_OPERACIONAL, DETALLE_SECUENCIA, EMPRESA, ETAPA,
     INGRESO_SAP_SBH,
     OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO, PLANIFICACION, SECUENCIA,
     SYSLOGGER, USERS_EMPRESA,
@@ -451,6 +452,150 @@ class OperacionesTerminadasTests(TestCase):
             registro.refresh_from_db()
             self.assertIsNone(registro.docentry)
             self.assertEqual(registro.preparacion['borrador_docentry'], 3593)
+
+    def test_cierres_administrativos_archivados_sbh_visibles_y_busqueda(self):
+        base = self.citaciones[(2, 'RECEPCION', 'activa')]
+        self.client.force_login(self.operador)
+        ahora = timezone.now()
+        cierre = ahora - timedelta(hours=1)
+        casos = []
+        for cupo, (pk, guia) in enumerate(((40185, '60204'), (40188, '60201'), (40150, '257790')), 30):
+            cita = self.crear_citacion(self.sbh, base.PL_NID, base.SC_NID, 'RECEPCION', cupo, citacion_id=pk)
+            cita.CI_CNUMERODOCUMENTO = guia
+            cita.CI_CTIPODOCUMENTO = 'GD'
+            cita.CI_BMUESTREO_PATIO = False
+            cita.CI_CESTADO = 'TERMINADO'
+            cita.CI_FFECHATERMINO = cierre - timedelta(minutes=cupo)
+            cita.CI_BARCHIVADO = True
+            cita.save()
+            CITACION_DETALLE_OPERACIONAL.objects.create(CI_NID=cita, EP_NID=self.sbh,
+                CDO_CORIGEN='planificacion', CDO_CALMACEN_DESTINO='SBH', CDO_CESTANQUE_DESTINO='TK05',
+                CDO_BREQUIERE_APERTURA_LOTE=True)
+            self.habilitar(cita)
+            for paso in ('Pesaje Entrada', 'Toma de muestra', 'Analisis y calidad', 'Resultado Calidad',
+                         'CALIDAD_AVANCE_MANUAL', 'Ciclo Descarga', 'Pesaje Salida'):
+                self.log(cita, paso, self.operador, cierre - timedelta(hours=1))
+            INGRESO_SAP_SBH.objects.create(CI_NID=cita, clave=uuid.uuid4(), estado='NUEVO', preparacion={})
+            casos.append(cita)
+        activa_archivada = self.crear_citacion(self.sbh, base.PL_NID, base.SC_NID, 'RECEPCION', 39)
+        self.habilitar(activa_archivada)
+        activa_archivada.CI_BARCHIVADO = True
+        activa_archivada.save(update_fields=['CI_BARCHIVADO'])
+        futuro = self.crear_citacion(self.sbh, base.PL_NID, base.SC_NID, 'RECEPCION', 40)
+        futuro.CI_CESTADO = 'TERMINADO'
+        futuro.CI_FFECHATERMINO = ahora
+        futuro.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
+        normal = self.citaciones[(2, 'RECEPCION', 'terminada')]
+        normal.CI_BARCHIVADO = True
+        normal.save(update_fields=['CI_BARCHIVADO'])
+        historial = self.url(self.sbh, 'RECEPCION', True)
+        vista = self.client.get(historial)
+        self.assertEqual(vista.status_code, 200)
+        filas = {c.pk: c for c in vista.context['object_list']}
+        self.assertNotIn(activa_archivada.pk, filas)
+        self.assertIn(futuro.pk, filas)
+        self.assertIn(normal.pk, filas)
+        self.assertFalse(filas[normal.pk].operacion_cierre_administrativo)
+        self.assertEqual(filas[normal.pk].operacion_usuario_termino, self.guardia.username)
+        self.assertEqual(next(iter(filas)), futuro.pk)
+        activas = self.ids(self.client.get(self.url(self.sbh, 'RECEPCION')))
+        self.assertFalse({c.pk for c in casos + [activa_archivada, futuro, normal]} & set(activas))
+        for cita in casos:
+            with self.subTest(citacion=cita.pk):
+                fila = filas[cita.pk]
+                self.assertEqual(fila.operacion_estado_visible, 'Cierre administrativo')
+                self.assertEqual(fila.operacion_fecha_termino, cita.CI_FFECHATERMINO)
+                self.assertFalse(fila.requiere_accion_usuario)
+                for criterio in (str(cita.pk), cita.CI_CNUMERODOCUMENTO):
+                    resultado = self.client.get(historial + '&buscar=' + criterio)
+                    self.assertEqual(self.ids(resultado), [cita.pk])
+                    self.assertContains(resultado, 'Cierre administrativo')
+                url = reverse('operacion_planta_citacion', args=[cita.pk]) + '?_empresa_id=2&modo=historial'
+                logs = OPERACION_PLANTA_LOG.objects.filter(CI_NID=cita).count()
+                detalle = self.client.get(url)
+                self.assertEqual(detalle.status_code, 200)
+                self.assertTrue(detalle.context['operacion_solo_lectura'])
+                self.assertTrue(detalle.context['cierre_administrativo'])
+                self.assertContains(detalle, 'Cierre administrativo')
+                self.assertFalse(any(p['activo'] or p['puede_editar'] for p in detalle.context['pasos']))
+                self.assertEqual(self.client.post(reverse('operacion_planta_guardar_paso', args=[cita.pk]) + '?_empresa_id=2',
+                                                  {'paso': 'Confirmar Salida'}).status_code, 409)
+                self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=cita).count(), logs)
+                self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(CI_NID=cita, OPL_CPASO='Confirmar Salida').exists())
+                self.assertEqual(INGRESO_SAP_SBH.objects.get(CI_NID=cita).estado, 'NUEVO')
+        self.assertEqual(self.ids(self.client.get(historial + '&buscar=60204&secuencia=' + str(base.SC_NID_id))), [40185])
+        self.assertEqual(self.ids(self.client.get(historial + '&buscar=60204&fecha_hasta=2000-01-01')), [])
+        self.assertEqual(self.client.get(reverse('operacion_planta_citacion', args=[activa_archivada.pk]) + '?_empresa_id=2').status_code, 409)
+        self.client.force_login(self.solo_terramar)
+        respuesta = self.client.get(historial + '&buscar=60204')
+        if respuesta.status_code == 200:
+            self.assertNotIn(40185, self.ids(respuesta))
+        else:
+            self.assertIn(respuesta.status_code, (302, 403))
+        self.assertNotEqual(self.client.get(reverse('operacion_planta_citacion', args=[40185]) + '?_empresa_id=1').status_code, 200)
+
+    def test_cierre_administrativo_otra_empresa_y_secuencia(self):
+        self.client.force_login(self.operador)
+        for empresa, tipo in ((self.terramar, 'RECEPCION'), (self.sbh, 'DESPACHO')):
+            cita = self.citaciones[(empresa.pk, tipo, 'activa')]
+            cita.CI_CESTADO = 'TERMINADO'
+            cita.CI_FFECHATERMINO = timezone.now()
+            # También puede existir cierre sin archivo global.
+            cita.CI_BARCHIVADO = empresa.pk == 1
+            cita.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO', 'CI_BARCHIVADO'])
+            historial = self.client.get(self.url(empresa, tipo, True) + f'&buscar={cita.pk}')
+            self.assertEqual(self.ids(historial), [cita.pk])
+            self.assertContains(historial, 'Cierre administrativo')
+            self.assertNotIn(cita.pk, self.ids(self.client.get(self.url(empresa, tipo))))
+            url = reverse('operacion_planta_citacion', args=[cita.pk]) + f'?_empresa_id={empresa.pk}'
+            detalle = self.client.get(url)
+            self.assertEqual(detalle.status_code, 200)
+            self.assertTrue(detalle.context['operacion_solo_lectura'])
+            self.assertContains(detalle, 'Cierre administrativo')
+            self.assertEqual(self.client.post(reverse('operacion_planta_guardar_paso', args=[cita.pk]) +
+                f'?_empresa_id={empresa.pk}', {'paso': 'Confirmar Salida'}).status_code, 409)
+
+    def test_documentos_y_ticket_de_cierre_administrativo(self):
+        from apps.home.tests.test_ticket_pesaje_empresas import escribir_ticket
+        cita = self.citaciones[(2, 'RECEPCION', 'activa')]
+        cierre = timezone.now() - timedelta(days=2)
+        patente = 'QA4015'
+        CAMION_PATIO.objects.create(EP_NID=self.sbh, CI_NID=cita, CPA_CPATENTE=patente,
+            CPA_CESTADO=CAMION_PATIO.ESTADO_CANCELADO, US_GUARDIA_ID=self.guardia)
+        self.log(cita, 'Pesaje Salida', self.operador, cierre)
+        cita.CI_CESTADO = 'TERMINADO'
+        cita.CI_FFECHATERMINO = cierre
+        cita.CI_BARCHIVADO = True
+        cita.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO', 'CI_BARCHIVADO'])
+        self.client.force_login(self.operador)
+        with TemporaryDirectory() as temp, patch.object(views, 'TICKET_PESAJE_LOCAL_PATH', temp):
+            carpeta = Path(temp) / f'citacion_{cita.pk}'
+            carpeta.mkdir()
+            fecha = cierre - timedelta(minutes=2)
+            archivo = escribir_ticket(carpeta, 'SAL', patente, fecha, '356000')
+            dato = views.guardar_dato_operacion_codigo(cita, views._codigo_campo_ticket_pesaje('SAL'), json.dumps({
+                'citacion_id': cita.pk, 'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida',
+                'patente': patente, 'patente_pdf': patente, 'folio': '356000', 'peso_neto': 20000,
+                'fecha_hora_ticket': fecha.replace(tzinfo=None).isoformat(), 'timestamp_origen': 'PDF',
+                'ruta_real_pdf': str(archivo), 'nombre_archivo_pdf': archivo.name,
+            }), self.operador)
+            guia = carpeta / 'guia.pdf'
+            guia.write_bytes(b'%PDF-1.4 Guia QA')
+            doc = CITACION_DOCUMENTO.objects.create(CI_NID=cita, EP_NID=self.sbh, US_SUBE_NID=self.operador,
+                CD_CTIPO=CITACION_DOCUMENTO.TIPO_GUIA, CD_CNOMBRE_ARCHIVO=guia.name, CD_CRUTA_ARCHIVO=str(guia))
+            detalle = self.client.get(reverse('operacion_planta_citacion', args=[cita.pk]) + '?_empresa_id=2')
+            self.assertEqual(detalle.status_code, 200)
+            self.assertContains(detalle, 'guia.pdf')
+            self.assertContains(detalle, f'dato_id={dato.pk}')
+            urls = [reverse('expediente_citacion_documento_descargar', args=[doc.pk]) + '?_empresa_id=2',
+                    reverse('ajax_operacion_planta_descargar_ticket_pesaje') + f'?dato_id={dato.pk}&_empresa_id=2']
+            for url, ruta in zip(urls, (guia, archivo)):
+                respuesta = self.client.get(url)
+                self.assertEqual(respuesta.status_code, 200)
+                self.assertEqual(b''.join(respuesta.streaming_content), ruta.read_bytes())
+            self.client.force_login(self.solo_terramar)
+            for url in urls:
+                self.assertNotEqual(self.client.get(url.replace('_empresa_id=2', '_empresa_id=1')).status_code, 200)
 
     def test_detalle_terminado_es_solo_lectura_y_backend_rechaza_post(self):
         self.client.force_login(self.operador)

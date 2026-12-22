@@ -243,6 +243,14 @@
                                 <input type="hidden" name="empresa_id" value="{{ empresa_activa_id }}">
                                 <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
                             {% endif %}
+                            {% if contexto_operacion_terminadas %}
+                            <div class="form-row mr-5">
+                                <div class="col-md-6">
+                                    <label class="ml-2 my-2" for="buscar">Buscar por citación o guía</label>
+                                    <input type="search" class="form-control" id="buscar" name="buscar" value="{{ buscar }}" placeholder="Número de citación o guía">
+                                </div>
+                            </div>
+                            {% endif %}
                             <div class="form-row mr-5">
                                 <div class="col-md-6">
                                     <label class="ml-2 my-2 me-2" for="secuencia">Secuencia</label>
@@ -378,7 +386,7 @@
                                             <tr>
                                                 <td>
                                                     {% if contexto_operacion_terminadas %}
-                                                    <a class="btn btn-info" href="{% url 'operacion_planta_citacion' object.pk %}?empresa_id={{ empresa_activa_id }}&modo=historial" title="Ver historial operacional">
+                                                    <a class="btn btn-info" href="{% url 'operacion_planta_citacion' object.pk %}?empresa_id={{ empresa_activa_id }}&_empresa_id={{ empresa_activa_id }}&modo=historial" title="Ver historial operacional">
                                                         <i class="fas fa-history"></i> Ver historial
                                                     </a>
                                                     {% elif contexto_operacion_planta and object.operacion_planta_habilitada %}
@@ -648,9 +656,11 @@
             const fecha_hasta = document.getElementById('fecha_hasta').value;
             const secuencia = document.getElementById('secuencia').value;
             const proveedor = document.getElementById('proveedor').value;
+            const campoBuscar = document.getElementById('buscar');
+            const buscar = campoBuscar ? campoBuscar.value.trim() : '';
 
             // Verificar que al menos un filtro esté aplicado
-            if (!fecha_desde && !fecha_hasta && !secuencia && !proveedor) {
+            if (!fecha_desde && !fecha_hasta && !secuencia && !proveedor && !buscar) {
                 Swal.fire('¡Atención!', 'Debes aplicar al menos un filtro', 'error');
                 return false;
             }

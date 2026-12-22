@@ -126,9 +126,30 @@ class CitacionArchivadaMiddleware:
             rutas_lectura = {'cit_listone', 'operacion_planta_citacion', 'pla_citacion_resumen'}
             if request.method != 'GET' or request.resolver_match.url_name not in rutas_lectura:
                 return JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
-        if citacion_id and CITACION.objects.filter(pk=citacion_id, CI_BARCHIVADO=True).exists():
+        archivada = citacion_id and CITACION.objects.filter(pk=citacion_id, CI_BARCHIVADO=True).exists()
+        if archivada:
+            if (request.method in ('GET', 'HEAD')
+                    and request.resolver_match.url_name in {
+                        'operacion_planta_citacion',
+                        'ajax_operacion_planta_documentacion_despacho_terramar_guia_ver',
+                        'ajax_operacion_planta_ciclo_carga_terramar_documento_ver',
+                    }):
+                from apps.home.views import operacion_planta_esta_terminada
+                citacion = CITACION.objects.select_related('SC_NID').get(pk=citacion_id)
+                if operacion_planta_esta_terminada(citacion):
+                    # La vista comprueba empresa y permisos de historial.
+                    return None
             return JsonResponse({
                 'success': False,
                 'message': 'La citación está archivada y no admite operaciones.',
             }, status=409)
+        if citacion_id and request.method not in ('GET', 'HEAD', 'OPTIONS', 'TRACE'):
+            from apps.home.vars import CIT_TERMINADO
+            citacion = CITACION.objects.select_related('SC_NID').filter(
+                pk=citacion_id, CI_CESTADO=CIT_TERMINADO, CI_FFECHATERMINO__isnull=False,
+            ).first()
+            if citacion:
+                from apps.home.views import operacion_planta_cierre_administrativo
+                if operacion_planta_cierre_administrativo(citacion):
+                    return JsonResponse({'success': False, 'message': 'La citación tiene cierre administrativo y solo admite consulta.'}, status=409)
         return None
