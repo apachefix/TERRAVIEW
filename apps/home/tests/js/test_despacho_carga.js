@@ -21,8 +21,10 @@ function harness(stockRows) {
     };
     const $ = input => typeof input === 'string' ? node(input) : input;
     const product = {linea_acuerdo:'1', item_code:'P', item_name:'Producto', unidad_medida:'Ton'};
-    $.getJSON = async () => ({success:true, productos:[product], stocks:{P:stockRows}});
     let submitted = null;
+    $.getJSON = async (url, data) => data?.catalogo_acuerdo == null
+        ? {carga_operacional:{...submitted, guardado:true, puede_avanzar:true}}
+        : {success:true, productos:[product], stocks:{P:stockRows}};
     $.ajax = async opts => {
         submitted = JSON.parse(opts.data.carga_operacional);
         return {success:true, datos_guardados:true, puede_avanzar:true,
@@ -166,8 +168,8 @@ test('doble click queda bloqueado durante el envío SAP', async () => {
     assert.equal(h.api.beginSend(),true);
     assert.equal(h.api.beginSend(),false);
     assert.equal(h.node('#btn_enviar_estanque').properties.disabled,true);
-    assert.equal(h.node('#btn_enviar_estanque').message,'Enviando a SAP...');
-    h.api.endSend();
+    assert.equal(h.node('#btn_enviar_estanque').message,'Procesando en SAP...');
+    await h.api.endSend();
     assert.equal(h.node('#btn_enviar_estanque').properties.disabled,false);
 });
 test('reintento SAP habilitado aunque la distribución quede bloqueada para edición', async () => {

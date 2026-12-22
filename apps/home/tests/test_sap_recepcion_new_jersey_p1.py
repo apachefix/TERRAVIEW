@@ -99,6 +99,7 @@ class DatosIngresoMercaderiaSbhTests(SimpleTestCase):
 class NewJerseyP1BuilderTests(SimpleTestCase):
     def setUp(self):
         self.citacion = citation()
+        self.linea_planificacion = ''
         self.detail = SimpleNamespace(
             CDO_CDOCENTRY="6880", CDO_CCODIGO_SAP="950105",
             CDO_CESTANQUE_DESTINO="TK08",
@@ -160,7 +161,10 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
              patch.object(nj.technical, "_latest_detail", return_value=self.detail), \
              patch.object(nj.technical, "resolver_datos_ingreso_mercaderia_sbh",
                           return_value=self.ingreso), \
-             patch.object(nj.technical, "_dato_valor", return_value="24000"), \
+             patch.object(nj.technical, "_dato_valor", side_effect=lambda citacion, codigo: (
+                 self.linea_planificacion if codigo == views.saldo_peso_guia.CAMPO_LINEA_PEDIDO
+                 else "24000" if codigo == nj.technical.CAMPO_PESO_INFORMADO_GUIA else ""
+             )), \
              patch.object(nj.technical, "get_folio_from_citation",
                           return_value=("GD", 65688, [])), \
              patch.object(nj, "load_config",
@@ -327,6 +331,21 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
         self.assertEqual(result["selected_line"]["BaseLine"], 1)
         self.assertEqual(result["selected_line"]["ItemCode"], "950105")
         self.assertEqual(result["payload"]["DocumentLines"][0]["BaseLine"], 1)
+        self.client.post_purchase_delivery_note.assert_not_called()
+
+    def test_linea_planificacion_se_respeta_y_detecta_conflicto_con_new_jersey(self):
+        self.order["DocumentLines"].insert(0, {
+            "LineNum": 0, "ItemCode": "950105", "UoMCode": "MT",
+            "LineStatus": "bost_Open", "RemainingOpenQuantity": 19.28,
+        })
+        self.linea_planificacion = json.dumps({'docentry': '6880', 'item_code': '950105', 'line_num': 1})
+        resultado, _ = self.build()
+        self.assertTrue(resultado['ready_for_post'], resultado['errors'])
+        self.assertEqual(resultado['payload']['DocumentLines'][0]['BaseLine'], 1)
+        self.operation.ONJ_CBASE_LINE = '0'
+        resultado, _ = self.build()
+        self.assertFalse(resultado['ready_for_post'])
+        self.assertIn('La línea de planificación no coincide con New Jersey.', resultado['errors'])
         self.client.post_purchase_delivery_note.assert_not_called()
 
     def test_base_line_cero_se_respeta_aunque_haya_otro_item_igual(self):
@@ -566,6 +585,10 @@ class NewJerseyP1EndpointTests(TestCase):
         patch.object(reservas, 'codigos_hana', return_value={'OBTN': set(), 'ODBN': set()}).start()
         patch.object(nombres, 'correlativo', return_value=768).start()
         patch.object(comun, 'validar_catalogo_sernapesca', return_value={'44799': 'Producto'}).start()
+        patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6880, 'LineNum': 1, 'ItemCode': '950105', 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': '16388.348', 'unitMsr': 'MT',
+        }).start()
 
     def request(self, method="post", data=None):
         factory = RequestFactory()
