@@ -302,6 +302,35 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.client_sap.post_json.assert_called_once()
         self.client_sap.post_draft.assert_not_called()
 
+    def test_nombre_transportista_reducido_bloquea_cierre_y_conserva_borrador(self):
+        nombre = 'Transportes QA ' + 'X' * 36
+        self.assertEqual(len(nombre), 51)
+        self.truck.CPA_CTRANSPORTISTA_DECLARADO = nombre
+        self.truck.save(update_fields=['CPA_CTRANSPORTISTA_DECLARADO'])
+        self.assertEqual(sbh_transporte.cabecera(self.citacion)['U_NXNombreTransporte'], nombre)
+        self.original['U_NXNombreTransporte'] = nombre
+        self.registro.preparacion['borrador_payload'] = copy.deepcopy(self.original)
+        self.registro.save(update_fields=['preparacion'])
+        self.borrador['U_NXNombreTransporte'] = nombre[:40]
+
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('Concilie antes de avanzar', respuesta.json()['message'])
+        self._sin_confirmacion()
+        self.assertEqual(self.registro.estado, 'ERROR')
+        self.assertEqual(self.registro.preparacion['borrador_docentry'], self.borrador_id)
+        self.assertEqual(self.registro.preparacion['borrador_respuesta']['U_NXNombreTransporte'], nombre[:40])
+        self.client_sap.patch_json.assert_not_called()
+        self.client_sap.post_json.assert_not_called()
+        self.client_sap.post_draft.assert_not_called()
+
+        self.borrador['U_NXNombreTransporte'] = nombre
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self._confirmado()
+        self.client_sap.post_json.assert_called_once()
+        self.client_sap.post_draft.assert_not_called()
+
     def test_nombre_se_pierde_en_patch_bloquea_antes_de_convertir(self):
         def parche_con_perdida(*args, **kwargs):
             respuesta = self._parchear(*args, **kwargs)

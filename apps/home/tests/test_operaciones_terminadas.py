@@ -394,6 +394,64 @@ class OperacionesTerminadasTests(TestCase):
             citacion.refresh_from_db()
             self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
 
+    def test_get_estanque_pendiente_autorizacion_con_sal_no_disponible(self):
+        from apps.home.services import ingreso_sap_sbh
+
+        asistente = get_user_model().objects.create_user('Asistente_Recepcion_cierre_qa')
+        perfil = PERFIL.objects.create(
+            US_NID=asistente, PR_CCODIGO='ASISTENTE_RECEPCION_CIERRE_QA',
+            PR_CNOMBRE='ASISTENTE RECEPCION', PR_BHABILITADO=True,
+        )
+        PERFIL_USUARIO.objects.create(US_NID=asistente, PR_NID=perfil)
+        USERS_EMPRESA.objects.create(US_NID=asistente, EP_NID=self.sbh)
+        citacion = self.citaciones[(2, 'RECEPCION', 'activa')]
+        citacion.CI_BMUESTREO_PATIO = False
+        citacion.CI_CTIPODOCUMENTO = 'GD'
+        citacion.save(update_fields=['CI_BMUESTREO_PATIO', 'CI_CTIPODOCUMENTO'])
+        CITACION_DETALLE_OPERACIONAL.objects.create(
+            CI_NID=citacion, EP_NID=self.sbh, CDO_CORIGEN='planificacion',
+            CDO_CALMACEN_DESTINO='SBH', CDO_CESTANQUE_DESTINO='TK05',
+            CDO_BREQUIERE_APERTURA_LOTE=False,
+        )
+        CAMION_PATIO.objects.create(
+            EP_NID=self.sbh, CI_NID=citacion, CPA_CPATENTE='QA4014',
+            CPA_CESTADO=CAMION_PATIO.ESTADO_ASOCIADO_CITACION, US_GUARDIA_ID=self.guardia,
+        )
+        for paso, _ in views.obtener_pasos_operacion_citacion(citacion)[1]:
+            if paso == views.PASO_AUTORIZAR_SALIDA:
+                break
+            self.log(citacion, paso, self.operador)
+        registro = INGRESO_SAP_SBH.objects.create(
+            CI_NID=citacion, clave=uuid.uuid4(), estado='NUEVO',
+            preparacion={'borrador_docentry': 3593, 'borrador_estado': 'CONFIRMADO'},
+        )
+        self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], views.PASO_AUTORIZAR_SALIDA)
+        with TemporaryDirectory() as carpeta:
+            nombre = 'COM_SAL_QA4014_26_12_21_20_20.pdf'
+            views.guardar_dato_operacion_codigo(citacion, views._codigo_campo_ticket_pesaje('SAL'), json.dumps({
+                'citacion_id': citacion.pk, 'patente': 'QA4014', 'tipo_ticket': 'SAL',
+                'paso_operacion': 'Pesaje Salida', 'folio': 'QA-40146', 'peso_neto': 27410,
+                'nombre_archivo_pdf': nombre, 'ruta_real_pdf': str(Path(carpeta) / nombre),
+            }), self.operador)
+            with self.assertRaisesRegex(ValueError, 'Falta el ticket confirmado'):
+                ingreso_sap_sbh.peso_efectivo_kg(citacion, registro)
+            cantidad_logs = OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion).count()
+            self.client.force_login(asistente)
+            respuesta = self.client.get(reverse('operacion_planta_citacion', args=[citacion.pk]),
+                                        {'empresa_id': 2, '_empresa_id': 2})
+            self.assertEqual(respuesta.status_code, 200)
+            paso = next(p for p in respuesta.context['pasos'] if p['nombre'] == views.PASO_AUTORIZAR_SALIDA)
+            self.assertTrue(paso['activo'])
+            self.assertTrue(paso['puede_editar'])
+            preparacion = paso['ingreso_sbh_preparacion_cierre']
+            self.assertEqual(preparacion['peso_ticket_kg'], '27410')
+            self.assertEqual(preparacion['peso_efectivo_kg'], '')
+            self.assertContains(respuesta, 'Falta el ticket confirmado de Pesaje Salida.')
+            self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion).count(), cantidad_logs)
+            registro.refresh_from_db()
+            self.assertIsNone(registro.docentry)
+            self.assertEqual(registro.preparacion['borrador_docentry'], 3593)
+
     def test_detalle_terminado_es_solo_lectura_y_backend_rechaza_post(self):
         self.client.force_login(self.operador)
         citacion = self.citaciones[(1, 'RECEPCION', 'terminada')]
