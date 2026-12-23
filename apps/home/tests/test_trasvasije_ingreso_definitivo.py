@@ -1,4 +1,5 @@
 import json
+import uuid
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
@@ -7,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import connection, IntegrityError
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse, resolve
@@ -15,7 +17,7 @@ from django.template import Context, Template
 from requests import HTTPError, Response
 
 from apps.home import views
-from apps.home.models import CITACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG, SYSLOGGER
+from apps.home.models import CAMION_PATIO, CITACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG, PERFIL, PERFIL_USUARIO, SYSLOGGER, USERS_EMPRESA
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.home.services import ingreso_sap_sbh as ingreso
 from apps.home.tests.test_recepcion_borrador_sbh import RecepcionBorradorSbhTests, SapSimulado
@@ -32,6 +34,9 @@ class SapConversionSimulado(SapSimulado):
         self.perder_conversion = False
         self.perder_conversion_sin_ingreso = False
         self.perder_patch = False
+        self.rechazar_vencimiento = False
+        self.omitir_vencimiento_patch = False
+        self.omitir_udf_vencimiento_patch = False
         self.reservados = set()
         self.materializados = set()
         self.bodega_sl = {'WarehouseCode': 'CISTER18', 'WarehouseName': 'CISTERNA JK3681'}
@@ -54,6 +59,10 @@ class SapConversionSimulado(SapSimulado):
         assert kwargs['headers']['B1S-ReplaceCollectionsOnPatch'] == 'true'
         self.patches.append((self.docentry, deepcopy(payload)))
         self.draft.update(deepcopy(payload))
+        if self.omitir_vencimiento_patch:
+            self.draft['DocumentLines'][0]['BatchNumbers'][0]['ExpiryDate'] = None
+        if self.omitir_udf_vencimiento_patch:
+            self.draft['DocumentLines'][0]['U_NXFlote'] = None
         self.calcular_neto()
         self.reservados.update(b['BatchNumber'] for b in self.draft['DocumentLines'][0]['BatchNumbers'])
         if self.perder_patch:
@@ -65,6 +74,12 @@ class SapConversionSimulado(SapSimulado):
         assert path == 'DraftsService_SaveDraftToDocument'
         assert payload == {'Document': {'DocEntry': self.docentry}}
         self.conversiones.append(deepcopy(payload))
+        linea = self.draft['DocumentLines'][0]
+        if self.rechazar_vencimiento or not linea.get('U_NXFlote') or not linea['BatchNumbers'][0].get('ExpiryDate'):
+            respuesta = Response()
+            respuesta.status_code = 400
+            respuesta._content = b'{"error":{"code":4401,"message":{"value":"Falta fecha de vencimiento"}}}'
+            raise HTTPError('Error SAP 4401', response=respuesta)
         if self.rechazar_conversion:
             respuesta = Response()
             respuesta.status_code = 400
@@ -123,6 +138,9 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
 
     def iniciar(self, unidad='MT'):
         self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', unidad=unidad)
+        self.citacion.CI_CFECHAVENCIMIENTOPRODUCTO = '15052027'
+        self.citacion.save(update_fields=['CI_CFECHAVENCIMIENTOPRODUCTO'])
+        CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(CPA_CFECHAVENCIMIENTOPRODUCTO='15052027')
         preparacion = self.guardar_descarga()
         self.assertEqual(preparacion.status_code, 200, preparacion.content)
         self.log(views.PASO_CICLO_DESCARGA)
@@ -154,6 +172,8 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         self.assertEqual((linea['ItemCode'], linea['BaseEntry'], linea['BaseLine']), ('980047', 6866, 0))
         self.assertEqual(len(linea['BatchNumbers']), 1)
         self.assertEqual(linea['BatchNumbers'][0]['Quantity'], cantidad)
+        self.assertEqual(linea['U_NXFlote'], '2027-05-15T00:00:00')
+        self.assertEqual(linea['BatchNumbers'][0]['ExpiryDate'], '2027-05-15')
         self.assertEqual(linea['BatchNumbers'][0]['BatchNumber'], registro.preparacion['lote_automatico_cierre']['batch_number'])
         self.assertEqual(registro.preparacion['borrador_docentry'], 3577)
         self.assertEqual(registro.preparacion['sal_confirmado']['folio'], '356086')
@@ -323,6 +343,9 @@ class TrasvasijePostAutorizarTests(TransactionTestCase):
         self.enterContext(override_settings(MEDIA_ROOT=media.name))
         RecepcionBorradorSbhTests.setUpTestData.__func__(type(self))
         self.preparar('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT', simular_empresa=False)
+        self.citacion.CI_CFECHAVENCIMIENTOPRODUCTO = '15052027'
+        self.citacion.save(update_fields=['CI_CFECHAVENCIMIENTOPRODUCTO'])
+        CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(CPA_CFECHAVENCIMIENTOPRODUCTO='15052027')
         self.client.force_login(self.user)
         self.url = reverse('ajax_operacion_planta_autorizar_salida', args=[40295])
         self.assertIn('default', resolve(self.url).func._non_atomic_requests)
@@ -391,6 +414,141 @@ class TrasvasijePostAutorizarTests(TransactionTestCase):
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists())
         self.assertFalse(views._payload_autorizar_salida(self.citacion)['registrada'])
         self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_AUTORIZAR_SALIDA)
+
+    def sembrar_intento_50(self):
+        """Reproduce la reserva persistida tras el rechazo SAP 4401 de #40295."""
+        clave = uuid.uuid4()
+        original = sap.get_goods_receipt_draft_guide_status(self.citacion)['request_json']
+        payload = deepcopy(original)
+        linea = payload['DocumentLines'][0]
+        lote = 'LOTE-MP-980047-12-01-01'
+        linea['Quantity'] = 26.83
+        linea['BatchNumbers'] = [{'BatchNumber': lote, 'Quantity': 26.83, 'BaseLineNumber': 0}]
+        payload['Comments'] = f'TerraView SBH ingreso {clave}'
+        self.remote.draft.update(deepcopy(payload))
+        self.remote.calcular_neto()
+        self.remote.reservados.add(lote)
+        registro = INGRESO_SAP_SBH.objects.create(
+            id=50, CI_NID=self.citacion, clave=clave, estado='ERROR', payload=payload,
+            error='(4401) Falta fecha de vencimiento', preparacion={
+                'flujo_cierre': ingreso.FLUJO_CIERRE_TRASVASIJE, 'destino_sap': ingreso.sap_destination(2),
+                'borrador_docentry': 3577, 'borrador_payload': original, 'borrador_estado': 'CONFIRMADO',
+                'borrador_respuesta': deepcopy(self.remote.draft),
+                'sal_confirmado': ingreso.borrador_sbh.sal_confirmado(self.citacion),
+                'lote_automatico_cierre': {'batch_number': lote, 'cantidad': '26.83',
+                    'identidad': {'borrador_docentry': 3577, 'LineNum': 0, 'ItemCode': '980047',
+                                  'BaseEntry': 6866, 'BaseLine': 0, 'WarehouseCode': 'CISTER18'},
+                    'batch_numbers': deepcopy(linea['BatchNumbers']), 'usuario_id': self.user.pk},
+                'historial_cierre': [{'resultado': 'RECHAZADO', 'codigo_sap': 4401, 'fase': 'conversion_borrador'}],
+            })
+        return registro
+
+    def quitar_fecha_documental(self):
+        self.citacion.CI_CFECHAVENCIMIENTOPRODUCTO = ''
+        self.citacion.save(update_fields=['CI_CFECHAVENCIMIENTOPRODUCTO'])
+        CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(CPA_CFECHAVENCIMIENTOPRODUCTO='')
+        self.detalle.CDO_CFECHA_VENCIMIENTO = ''
+        self.detalle.save(update_fields=['CDO_CFECHA_VENCIMIENTO'])
+
+    def test_post_intento_50_recupera_vencimiento_y_mismo_lote(self):
+        intento = self.sembrar_intento_50()
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assert_confirmado(26.83, 'MT')
+        registro = self.estado()
+        self.assertEqual(registro.pk, 50)
+        self.assertEqual(registro.clave, intento.clave)
+        self.assertEqual(registro.preparacion['lote_automatico_cierre']['batch_number'], 'LOTE-MP-980047-12-01-01')
+        self.assertEqual(registro.preparacion['vencimiento_trasvasije']['fuente'], 'CAMION_PATIO.CPA_CFECHAVENCIMIENTOPRODUCTO')
+        verificacion = registro.preparacion['verificacion_vencimiento_borrador']
+        self.assertEqual((verificacion['fecha'], verificacion['docentry']), ('2027-05-15', 3577))
+        linea = registro.preparacion['borrador_respuesta']['DocumentLines'][0]
+        self.assertEqual(linea['U_NXFlote'], '2027-05-15T00:00:00')
+        self.assertEqual(linea['BatchNumbers'][0]['ExpiryDate'], '2027-05-15')
+        self.assertEqual(len(self.remote.patches), 1)
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_post_falta_vencimiento_confirma_fecha_real_y_conserva_reserva(self):
+        self.sembrar_intento_50()
+        self.quitar_fecha_documental()
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('Falta fecha de vencimiento válida', respuesta.json()['message'])
+        self.assert_pendiente()
+        self.assertFalse(self.remote.patches)
+        self.assertFalse(self.remote.conversiones)
+        self.assertTrue(ingreso.presentacion_trasvasije(self.citacion)['vencimiento']['pendiente'])
+        invalida = self.client.post(self.url, {'accion': 'guardar_vencimiento_trasvasije', 'fecha_vencimiento': '2027-02-30'})
+        self.assertEqual(invalida.status_code, 409)
+        respuesta = self.client.post(self.url, {'accion': 'guardar_vencimiento_trasvasije', 'fecha_vencimiento': '2027-05-15'})
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        confirmacion = self.estado().preparacion['vencimiento_confirmado_trasvasije']
+        self.assertEqual((confirmacion['fecha'], confirmacion['usuario_id']), ('2027-05-15', self.user.pk))
+        self.assertFalse(self.remote.patches)
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(self.estado().preparacion['lote_automatico_cierre']['batch_number'], 'LOTE-MP-980047-12-01-01')
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_post_captura_fecha_sin_intento_previo_exige_perfil_asistente(self):
+        self.quitar_fecha_documental()
+        guardia = get_user_model().objects.create_user('guardia_sim')
+        perfil = PERFIL.objects.create(US_NID=self.user, PR_CCODIGO='GUARDIA PORTERIA', PR_CNOMBRE='GUARDIA PORTERIA')
+        PERFIL_USUARIO.objects.create(US_NID=guardia, PR_NID=perfil)
+        USERS_EMPRESA.objects.create(US_NID=guardia, EP_NID=self.empresa)
+        datos = {'accion': 'guardar_vencimiento_trasvasije', 'fecha_vencimiento': '2027-05-15'}
+        self.client.force_login(guardia)
+        self.assertEqual(self.client.post(self.url, datos).status_code, 403)
+        self.assertFalse(INGRESO_SAP_SBH.objects.filter(CI_NID=self.citacion).exists())
+        asistente = get_user_model().objects.create_user('asistente_sim')
+        perfil = PERFIL.objects.create(US_NID=self.user, PR_CCODIGO='ASISTENTE RECEPCION', PR_CNOMBRE='ASISTENTE RECEPCION')
+        PERFIL_USUARIO.objects.create(US_NID=asistente, PR_NID=perfil)
+        USERS_EMPRESA.objects.create(US_NID=asistente, EP_NID=self.empresa)
+        self.client.force_login(asistente)
+        respuesta = self.client.post(self.url, datos)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(self.estado().preparacion['vencimiento_confirmado_trasvasije']['usuario_id'], asistente.pk)
+        self.client.force_login(self.user)
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_post_verifica_vencimiento_del_borrador_antes_de_convertir(self):
+        self.sembrar_intento_50()
+        self.remote.omitir_vencimiento_patch = True
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('ExpiryDate', respuesta.json()['message'])
+        self.assertFalse(self.remote.conversiones)
+        self.assert_pendiente()
+        self.remote.omitir_vencimiento_patch = False
+        self.remote.omitir_udf_vencimiento_patch = True
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('U_NXFlote', respuesta.json()['message'])
+        self.assertFalse(self.remote.conversiones)
+        self.remote.omitir_udf_vencimiento_patch = False
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.conversiones), 1)
+        self.assertEqual(self.estado().preparacion['lote_automatico_cierre']['batch_number'], 'LOTE-MP-980047-12-01-01')
+
+    def test_post_rechazo_4401_preserva_fecha_lote_y_borrador(self):
+        self.sembrar_intento_50()
+        self.remote.rechazar_vencimiento = True
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('Falta fecha de vencimiento', respuesta.json()['message'])
+        self.assertEqual(self.estado().estado, 'ERROR')
+        self.assertEqual(self.remote.draft['DocumentStatus'], 'bost_Open')
+        self.assert_pendiente()
+        self.remote.rechazar_vencimiento = False
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.patches), 1)
+        self.assertEqual(len(self.remote.conversiones), 2)
+        self.assertEqual(self.estado().preparacion['lote_automatico_cierre']['batch_number'], 'LOTE-MP-980047-12-01-01')
 
     def test_post_40295_confirma_una_vez_y_habilita_guardia(self):
         respuesta = self.autorizar()

@@ -162,6 +162,27 @@ def main():
                 self.assertEqual(len(self.remote.patches), 1)
                 print('Chrome', self.driver.capabilities['browserVersion'], '#40295: 1 POST, indicador visible, DocEntry 924072, 26.830 MT, CISTER18')
 
+            def test_chrome_falta_vencimiento_intento_50(self):
+                self.sembrar_intento_50()
+                self.quitar_fecha_documental()
+                self.abrir_chrome()
+                selector = '.btn-autorizar-salida-terramar[data-sap-trasvasije="true"]'
+                boton = self.wait.until(lambda d: d.find_element(By.CSS_SELECTOR, selector))
+                self.assertFalse(boton.is_enabled())
+                self.assertIn('Falta fecha de vencimiento válida', self.driver.find_element(By.TAG_NAME, 'body').text)
+                fecha = self.driver.find_element(By.CSS_SELECTOR, '.fecha-vencimiento-trasvasije')
+                self.driver.execute_script("arguments[0].value = '2027-05-15'", fecha)
+                confirmar = self.driver.find_element(By.CSS_SELECTOR, '.btn-confirmar-vencimiento-trasvasije')
+                self.driver.execute_script('arguments[0].scrollIntoView({block:"center"})', confirmar)
+                confirmar.click()
+                self.boton().click()
+                self.assert_exito_chrome()
+                self.assertEqual(self.estado().pk, 50)
+                self.assertEqual(self.estado().preparacion['lote_automatico_cierre']['batch_number'], 'LOTE-MP-980047-12-01-01')
+                self.assertEqual(len(self.remote.patches), 1)
+                self.assertEqual(len(self.remote.conversiones), 1)
+                print('Chrome: fecha ausente bloqueada, confirmación documental y reintento del lote reservado #50')
+
             def test_chrome_destino_distinto_del_borrador(self):
                 self.remote.draft['DocumentLines'][0]['WarehouseCode'] = 'CISTER19'
                 self.abrir_chrome()
@@ -218,7 +239,7 @@ def main():
         setup_test_environment()
         try:
             resultado = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(Navegador(nombre) for nombre in (
-                'test_chrome_40295_doble_clic_y_espera', 'test_chrome_destino_distinto_del_borrador',
+                'test_chrome_40295_doble_clic_y_espera', 'test_chrome_falta_vencimiento_intento_50', 'test_chrome_destino_distinto_del_borrador',
                 'test_chrome_rechazo_y_reintento', 'test_chrome_incierto_y_conciliacion')))
             return not resultado.wasSuccessful()
         finally:

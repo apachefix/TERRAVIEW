@@ -5078,6 +5078,17 @@
                                                     <div class="sap-update-result-line">Peso de romana: <strong>{{ paso.trasvasije_cierre.peso_kg|default:'Pendiente' }} kg</strong> | SAL: <strong>{{ paso.trasvasije_cierre.folio_sal|default:'-' }}</strong></div>
                                                     <div class="sap-update-result-line">Cantidad SAP: <strong>{{ paso.trasvasije_cierre.cantidad|default:'-' }} {{ paso.trasvasije_cierre.unidad|default:'' }}</strong></div>
                                                     <div class="sap-update-result-line">Lote autom&aacute;tico: <strong>{{ paso.trasvasije_cierre.lote|default:'Se reservará al autorizar' }}</strong></div>
+                                                    <div class="sap-update-result-line">Fecha de vencimiento: <strong>{{ paso.trasvasije_cierre.vencimiento.fecha|default:'Pendiente' }}</strong>{% if paso.trasvasije_cierre.vencimiento.fuente %} · {{ paso.trasvasije_cierre.vencimiento.fuente }}{% endif %}</div>
+                                                    {% if paso.trasvasije_cierre.vencimiento.pendiente %}
+                                                    <div class="alert alert-warning mt-2 mb-2" role="alert">{{ paso.trasvasije_cierre.vencimiento.error }}</div>
+                                                    {% if paso.activo and paso.puede_editar %}
+                                                    <div class="form-group trasvasije-vencimiento">
+                                                        <label for="trasvasije-vencimiento-{{ paso.orden }}">Fecha de vencimiento según documentación</label>
+                                                        <input type="date" class="form-control fecha-vencimiento-trasvasije" id="trasvasije-vencimiento-{{ paso.orden }}" required>
+                                                        <button type="button" class="btn btn-primary btn-confirmar-vencimiento-trasvasije mt-2">Confirmar fecha de vencimiento</button>
+                                                    </div>
+                                                    {% endif %}
+                                                    {% endif %}
                                                     <div class="sap-update-result-line">DocEntry definitivo: <strong>{{ paso.trasvasije_cierre.docentry|default:'Pendiente' }}</strong>{% if paso.trasvasije_cierre.verificado %} · Verificado{% endif %}</div>
                                                     {% if paso.trasvasije_cierre.error %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.error }}</div>{% endif %}
                                                     {% if paso.trasvasije_cierre.aviso_saldo %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.aviso_saldo }}</div>{% endif %}
@@ -5966,7 +5977,7 @@
                                         {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
                                         {% if paso.activo and paso.puede_editar and not transferencia_sbh_v2 %}
                                         <div class="form-group"><label>Observación de autorización</label><textarea class="form-control autorizar-terramar-observacion" rows="3"></textarea></div>
-                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.trasvasije_cierre %} data-sap-trasvasije="true"{% elif paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido or paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion %}disabled{% endif %}><i class="fas fa-check-circle"></i> {% if paso.trasvasije_cierre.estado == 'INCIERTO' or paso.trasvasije_cierre.estado == 'ENVIANDO' %}Conciliar ingreso SAP{% else %}Autorizar salida{% endif %}</button>
+                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.trasvasije_cierre %} data-sap-trasvasije="true"{% elif paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido or paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion or paso.trasvasije_cierre.vencimiento.pendiente %}disabled{% endif %}><i class="fas fa-check-circle"></i> {% if paso.trasvasije_cierre.estado == 'INCIERTO' or paso.trasvasije_cierre.estado == 'ENVIANDO' %}Conciliar ingreso SAP{% else %}Autorizar salida{% endif %}</button>
                                         {% if paso.requiere_autorizar_salida_prosesa_piso_2 %}
                                         <span class="prosesa-piso2-transferencia-progreso ml-2 text-primary font-weight-bold" role="status" aria-live="polite" hidden><i class="fas fa-spinner fa-spin mr-1" aria-hidden="true"></i> Procesando transferencia en SAP&hellip;</span>
                                         {% endif %}
@@ -7222,6 +7233,22 @@
                 : mensaje || 'La citacion avanzo a Confirmar Salida.',
         });
     }
+
+    $(document).on('click', '.btn-confirmar-vencimiento-trasvasije', function () {
+        const boton = $(this), fecha = boton.closest('.trasvasije-vencimiento').find('.fecha-vencimiento-trasvasije');
+        if (!fecha.val()) { fecha[0].reportValidity(); return; }
+        boton.prop('disabled', true);
+        $.ajax({
+            url: "{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}", type: 'POST',
+            headers: {'X-CSRFToken': getCookie('csrftoken')},
+            data: {accion: 'guardar_vencimiento_trasvasije', fecha_vencimiento: fecha.val(), _empresa_id: OPERACION_PLANTA_EMPRESA_ID},
+            success: function () { location.reload(); },
+            error: function (xhr) {
+                boton.prop('disabled', false);
+                Swal.fire('No se pudo confirmar la fecha', (xhr.responseJSON || {}).message || 'Revise la fecha de vencimiento.', 'error');
+            }
+        });
+    });
 
     $(document).on('click', '.btn-autorizar-salida-terramar', function () {
         const boton = $(this);

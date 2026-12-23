@@ -502,6 +502,72 @@ def _lote_automatico(citacion, linea):
     _validar_lote_automatico(linea)
 
 
+def resolver_vencimiento_trasvasije(citacion, draft, registro=None):
+    """Recupera una fecha documental o la confirmación explícita del responsable."""
+    confirmacion = (registro.preparacion.get('vencimiento_confirmado_trasvasije') or {}) if registro else {}
+    if confirmacion.get('fecha') and str(confirmacion.get('borrador_docentry')) == str(draft.get('docentry')):
+        normalizada = sap.normalizar_fecha_documental_sap(confirmacion['fecha'])
+        if normalizada:
+            return {'fecha': normalizada[:10], 'valor_sap': normalizada,
+                    'fuente': 'Confirmación documental de Asistente Recepción', 'error': ''}
+    datos = sap.resolver_datos_documentales_recepcion(citacion)
+    candidatos = [
+        (datos.get('fecha_vencimiento'), datos['fuentes'].get('fecha_vencimiento')),
+        (CAMION_PATIO.objects.filter(pk=datos.get('camion_patio_id')).values_list(
+            'CPA_CFECHAVENCIMIENTOPRODUCTO', flat=True).first(), 'CAMION_PATIO.CPA_CFECHAVENCIMIENTOPRODUCTO'),
+        (citacion.CI_CFECHAVENCIMIENTOPRODUCTO, 'CITACION.CI_CFECHAVENCIMIENTOPRODUCTO'),
+    ]
+    for campo in ('request_json', 'response_json'):
+        lineas = (draft.get(campo) or {}).get('DocumentLines') or []
+        if len(lineas) == 1:
+            candidatos.append((lineas[0].get('U_NXFlote'), f'Borrador original {campo}.U_NXFlote'))
+            lotes = lineas[0].get('BatchNumbers') or []
+            if len(lotes) == 1:
+                candidatos.append((lotes[0].get('ExpiryDate'), f'Borrador original {campo}.BatchNumbers.ExpiryDate'))
+    fechas = [(normalizada, fuente) for valor, fuente in candidatos
+              if (normalizada := sap.normalizar_fecha_documental_sap(valor))]
+    if not fechas:
+        return {'fecha': '', 'valor_sap': '', 'fuente': '',
+                'error': 'Falta fecha de vencimiento válida. Revise los documentos y confirme la fecha real antes de autorizar.'}
+    if len({fecha for fecha, _ in fechas}) > 1:
+        return {'fecha': '', 'valor_sap': '', 'fuente': '',
+                'error': 'Las fechas de vencimiento registradas difieren. Revise los documentos y confirme la fecha real.'}
+    fecha, fuente = fechas[0]
+    return {'fecha': fecha[:10], 'valor_sap': fecha, 'fuente': fuente, 'error': ''}
+
+
+@transaction.atomic
+def guardar_vencimiento_trasvasije(citacion, usuario, valor):
+    from apps.home import views
+    from apps.home.services.archivo_citacion import citacion_operable
+    c = CITACION.objects.select_for_update().get(pk=citacion.pk)
+    if (not aplica_trasvasije(c) or not citacion_operable(c)
+            or c.CI_FFECHATERMINO or views.obtener_paso_activo_operacion(c)[0] != views.PASO_AUTORIZAR_SALIDA):
+        raise ValueError('La fecha solo puede confirmarse durante Autorizar Salida de Trasvasije sin apertura.')
+    if not (usuario.is_superuser or views.usuario_es_asistente_recepcion(usuario)):
+        raise PermissionError('Solo Asistente Recepción puede confirmar la fecha de vencimiento.')
+    fecha = sap.normalizar_fecha_documental_sap(valor)
+    if not fecha:
+        raise ValueError('Ingrese una fecha de vencimiento válida según la documentación.')
+    registro, _ = INGRESO_SAP_SBH.objects.select_for_update().get_or_create(CI_NID=c, defaults={'clave': uuid.uuid4()})
+    if registro.docentry or registro.estado not in ('NUEVO', 'ERROR'):
+        raise ValueError('El ingreso está confirmado o pendiente de conciliación. No modifique la fecha.')
+    draft = sap.get_goods_receipt_draft_guide_status(c)
+    validate_citation_destination(c)
+    _validar_destino_registro(c, registro)
+    draft_id, _ = borrador_sbh.referencia(c, draft)
+    if registro.preparacion.get('borrador_docentry') and int(registro.preparacion['borrador_docentry']) != draft_id:
+        raise ValueError('El borrador asociado cambió. Concilie antes de confirmar la fecha.')
+    vencimiento = resolver_vencimiento_trasvasije(c, draft, registro)
+    if not vencimiento['error']:
+        raise ValueError('Ya existe una fecha de vencimiento válida para esta recepción.')
+    confirmacion = {'fecha': fecha[:10], 'usuario_id': usuario.pk, 'usuario': usuario.username,
+                    'fecha_iso': timezone.now().isoformat(), 'borrador_docentry': draft['docentry']}
+    registro.preparacion['vencimiento_confirmado_trasvasije'] = confirmacion
+    registro.save(update_fields=['preparacion', 'actualizado'])
+    return confirmacion
+
+
 def _construir_trasvasije(citacion, registro, draft, client):
     """Conserva la línea y los datos del borrador, con cantidad y valoración de romana."""
     from apps.home import views
@@ -512,6 +578,9 @@ def _construir_trasvasije(citacion, registro, draft, client):
     if (not estado['confirmado'] or estado['destino'] != identidad['WarehouseCode']
             or estado['eta3'] and estado['eta3'] != estado['destino']):
         raise ValueError('El destino de descarga no coincide con la bodega del borrador. Concilie antes del cierre.')
+    vencimiento = resolver_vencimiento_trasvasije(citacion, draft, registro)
+    if vencimiento['error']:
+        raise ValueError(vencimiento['error'])
     borrador_sbh.verificar_destino_descarga(citacion, estado['destino'])
     # referencia() resuelve la misma bodega de planificación que la creación del Draft.
     # OWHS confirma su vigencia en la sociedad SAP sin depender de la proyección Service Layer.
@@ -539,6 +608,7 @@ def _construir_trasvasije(citacion, registro, draft, client):
         raise ValueError('No se pudo verificar la cantidad, unidad o saldo de la línea SAP.')
     esperado = valorizacion.condiciones(pedido, linea, cantidad, citacion.EP_NID_id)
     original.update(identidad, Quantity=sap._json_safe(cantidad), **valorizacion.campos_linea(esperado))
+    original['U_NXFlote'] = vencimiento['valor_sap']
     original.pop('LineTotal', None)
     payload.update(DocCurrency=esperado['moneda'], DiscountPercent=float(esperado['descuento_documento']))
     for campo in ('DocObjectCode', 'Series'):
@@ -550,7 +620,7 @@ def _construir_trasvasije(citacion, registro, draft, client):
     if cantidad > saldo:
         aviso = (f'El peso de romana supera el saldo abierto del pedido en {(cantidad - saldo) / factor:f} kg '
                  f'({cantidad - saldo:f} {unidad}). SAP decidirá si acepta el ingreso.')
-    registro.preparacion.update(sal_confirmado=sal, aviso_saldo_cierre=aviso)
+    registro.preparacion.update(sal_confirmado=sal, aviso_saldo_cierre=aviso, vencimiento_trasvasije=vencimiento)
     return payload
 
 
@@ -580,6 +650,9 @@ def _errores_documento_trasvasije(documento, intento, *, borrador=False):
         errores.append('El documento debe contener exactamente un lote automático.')
     elif lineas[0].get('LineNum') != intento.payload['DocumentLines'][0].get('LineNum'):
         errores.append('El número de línea del documento cambió.')
+    fecha = intento.payload['DocumentLines'][0].get('U_NXFlote')
+    if fecha and (len(lineas) != 1 or str(lineas[0].get('U_NXFlote') or '')[:10] != str(fecha)[:10]):
+        errores.append('Línea: U_NXFlote (fecha de vencimiento)')
     if documento.get('Comments') != intento.payload['Comments']:
         errores.append('La referencia del intento no coincide.')
     if borrador and (sap._clean_int(documento.get('DocEntry')) != int(intento.preparacion['borrador_docentry'])
@@ -635,7 +708,9 @@ def presentacion_trasvasije(citacion):
     if estado == 'CONFIRMADO' and not verificado:
         estado = 'CONCILIAR'
         error = 'El ingreso definitivo registrado no coincide con el SAL o destino actual. Concilie antes de autorizar.'
-    return {'borrador': draft.get('docentry'), 'bodega': destino['destino'],
+    vencimiento = (preparacion.get('vencimiento_trasvasije') if verificado else None) or resolver_vencimiento_trasvasije(citacion, draft, registro)
+    vencimiento = {**vencimiento, 'pendiente': bool(vencimiento.get('error')) and estado in ('PENDIENTE', 'NUEVO', 'ERROR')}
+    return {'borrador': draft.get('docentry'), 'bodega': destino['destino'], 'vencimiento': vencimiento,
             'peso_kg': sal.get('peso_kg'), 'folio_sal': sal.get('folio'), 'cantidad': sap._json_safe(cantidad),
             'unidad': linea.get('UoMCode'), 'lote': (preparacion.get('lote_automatico_cierre') or {}).get('batch_number'),
             'estado': estado, 'docentry': registro.docentry if registro else None,
@@ -1465,7 +1540,13 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     raise ValueError('Borrador pendiente de conciliación: ' + '; '.join(errores))
                 if borrador_sbh.sal_confirmado(citacion) != intento.preparacion['sal_confirmado']:
                     raise ValueError('Cambió el SAL durante la actualización. Concilie antes de convertir.')
-            if (intento.preparacion.get('borrador_diferencias_transporte')
+                vencimiento = resolver_vencimiento_trasvasije(
+                    CITACION.objects.get(pk=citacion.pk), sap.get_goods_receipt_draft_guide_status(citacion), intento)
+                if vencimiento.get('valor_sap') != linea_final.get('U_NXFlote') or vencimiento.get('error'):
+                    raise ValueError('Cambió la fecha de vencimiento durante la actualización. Concilie antes de convertir.')
+                intento.preparacion['verificacion_vencimiento_borrador'] = {
+                    'fecha': vencimiento['fecha'], 'docentry': draft_id, 'fecha_iso': timezone.now().isoformat()}
+            if (trasvasije or intento.preparacion.get('borrador_diferencias_transporte')
                     or intento.preparacion.get('borrador_estado') != 'CONFIRMADO'):
                 intento.preparacion.update(borrador_estado='CONFIRMADO', borrador_error='', borrador_respuesta=borrador_actualizado)
                 intento.preparacion.pop('borrador_diferencias_transporte', None)

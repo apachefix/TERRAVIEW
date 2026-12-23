@@ -39511,6 +39511,14 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     if es_recepcion_new_jersey_p3(citacion):
         return _autorizar_salida_new_jersey_p3(request, citacion)
     accion = str(request.POST.get('accion') or '').strip()
+    if accion == 'guardar_vencimiento_trasvasije':
+        try:
+            metadata = ingreso_sbh.guardar_vencimiento_trasvasije(citacion, request.user, request.POST.get('fecha_vencimiento'))
+        except PermissionError as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=403)
+        except (ValueError, SapConfigError) as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=409)
+        return JsonResponse({'success': True, 'message': 'Fecha de vencimiento confirmada.', 'vencimiento': metadata})
     if es_documentacion_despacho_terramar(citacion) and accion == 'guardar_conformidad':
         return ajax_operacion_planta_documentacion_despacho_terramar_completar(request, pk)
     if es_documentacion_despacho_terramar(citacion) and accion != 'guardar_conformidad':
