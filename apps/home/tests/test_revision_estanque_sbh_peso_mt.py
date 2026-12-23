@@ -317,7 +317,7 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
         self.assertFalse(views.es_flujo_recepcion_estanque_sbh(self.citacion))
         self.assertEqual(views.unidad_peso_guia_revision_recepcion(self.citacion), '')
 
-    def test_sap_recibe_unidad_de_linea_y_ajuste_usa_cantidad_original(self):
+    def test_sap_recibe_unidad_de_linea_y_ajuste_usa_total_declarado(self):
         views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '20500', self.ar)
         fixture = fixture_sap.DraftRecepcionEstanqueSbhUdfTests()
         fixture.setUp()
@@ -344,6 +344,7 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
                 with patch.object(views, 'obtener_peso_informado_guia', return_value='99999'):
                     ajuste = ingreso_sap_sbh._ajuste_lotes_cierre(self.citacion, registro, detalle, final, unidad)
                 self.assertEqual(Decimal(ajuste['peso_original']), cantidad)
-                self.assertEqual(Decimal(ajuste['diferencia']), final - cantidad)
+                self.assertEqual(Decimal(ajuste['diferencia']), sum(Decimal(lote) for lote in lotes) - final)
+                self.assertEqual(Decimal(ajuste['diferencia_borrador']), final - cantidad)
                 self.assertEqual(Decimal(ajuste['total_ajustado']), final)
                 self.assertEqual(detalle, original)

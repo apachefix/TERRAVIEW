@@ -73,7 +73,8 @@ def preparar_cierre(request, pk, accion):
                 return JsonResponse({'success': False, 'message': 'El peso manual solo está disponible en QA.'}, status=403)
             resultado = ingreso.guardar_peso_prueba(citacion, request.user, request.POST.get('peso_neto_sap_kg'))
         else:
-            resultado = ingreso.preparar_lotes_cierre(citacion, request.user)
+            resultado = ingreso.preparar_lotes_cierre(
+                citacion, request.user, token_confirmacion=request.POST.get('token_confirmacion', ''))
         return JsonResponse({'success': True, 'preparacion': resultado})
     except CITACION.DoesNotExist:
         return JsonResponse({'success': False, 'message': 'Citación no disponible.'}, status=404)

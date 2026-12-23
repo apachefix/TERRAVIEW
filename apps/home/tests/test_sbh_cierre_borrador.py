@@ -87,12 +87,12 @@ class CierreBorradorTests(TransactionTestCase):
         self.assertFalse(datos['preparacion_vigente'])
         self.assertEqual(datos['ajuste']['peso_original'], '20')
         self.assertEqual(Decimal(datos['ajuste']['neto_final']), Decimal('22'))
-        self.assertEqual(Decimal(datos['ajuste']['diferencia']), Decimal('2'))
-        self.assertEqual(Decimal(datos['ajuste']['ultimo_ajustado']), Decimal('8'))
-        self.assertTrue(datos['ajuste']['pendiente'])
-        self.assertIn('Excedente', ' '.join(datos['ajuste']['motivos']))
+        self.assertEqual(Decimal(datos['ajuste']['diferencia']), Decimal('-2'))
+        self.assertEqual(Decimal(datos['ajuste']['ultimo_ajustado']), Decimal('10'))
+        self.assertFalse(datos['ajuste']['pendiente'])
+        self.assertIn('2000 kg de saldo insuficiente', datos['error_saldo'])
 
-    def test_excedente_bloquea_preparacion_y_autorizacion_sin_escribir_sap(self):
+    def test_excedente_sin_confirmacion_bloquea_autorizacion_sin_escribir_sap(self):
         self.citacion.CI_CNUMERODOCUMENTO = '123'
         registro = INGRESO_SAP_SBH.objects.create(CI_NID=self.citacion, clave=uuid.uuid4(), preparacion={'destino_sap': sap_destination(2),
             'borrador_docentry': 700,
@@ -110,8 +110,6 @@ class CierreBorradorTests(TransactionTestCase):
              patch.object(s, 'peso_efectivo_kg', return_value=Decimal('22000')), \
              patch.object(s, '_cantidad_validada', return_value=(Decimal('22'), 'MT')), \
              patch.object(s.sap, 'build_goods_receipt_draft_preview', return_value={'payload': preview}):
-            with self.assertRaisesRegex(ValueError, 'Excedente de 2 MT'):
-                s.preparar_lotes_cierre(self.citacion, self.cd)
             resultado = s.registrar(self.citacion, self.cd, cierre=True)
         self.assertFalse(resultado['success'])
         registro.refresh_from_db()
@@ -836,14 +834,14 @@ class AjusteLotesCierreTests(SimpleTestCase):
     def test_negativa_cero_positiva_y_descuento_igual_o_mayor_al_ultimo(self):
         original = copy.deepcopy(self.detalle)
         for neto, ultimo, pendiente in (('18', '6', False), ('20', '8', False),
-                                       ('22', '8', True), ('12', '0', True), ('10', '-2', True)):
+                                       ('22', '10', False), ('12', '0', True), ('10', '-2', True)):
             with self.subTest(neto=neto):
                 ajuste = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal(neto), 'MT')
                 self.assertEqual([Decimal(c) for c in ajuste['cantidades']],
                                  [Decimal('5'), Decimal('7'), Decimal(ultimo)])
-                self.assertEqual(Decimal(ajuste['diferencia']), Decimal(neto) - Decimal('20'))
+                self.assertEqual(Decimal(ajuste['diferencia']), Decimal('20') - Decimal(neto))
                 self.assertEqual(ajuste['pendiente'], pendiente)
-                self.assertEqual(ajuste['tiene_excedente'], Decimal(neto) > 20)
+                self.assertEqual(ajuste['tiene_excedente'], Decimal(neto) < 20)
                 if Decimal(neto) <= 12:
                     self.assertIn('cero o negativo', ' '.join(ajuste['motivos']))
                 self.assertEqual(self.detalle, original)
@@ -851,21 +849,23 @@ class AjusteLotesCierreTests(SimpleTestCase):
         repetido = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal('18'), 'MT')
         self.assertEqual(Decimal(repetido['ultimo_ajustado']), Decimal('6'))
 
-    def test_no_oculta_desajustes_previos_ni_con_diferencia_cero(self):
+    def test_ajusta_desde_lotes_aunque_difieran_del_borrador(self):
         self.detalle['grupos'][-1]['filas'][0]['cantidad'] = '7000'
-        for neto, ultimo in (('18', '5'), ('20', '7')):
+        for neto, ultimo in (('18', '6'), ('19', '7'), ('20', '8')):
             with self.subTest(neto=neto):
                 ajuste = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal(neto), 'MT')
-                self.assertTrue(ajuste['pendiente'])
+                self.assertFalse(ajuste['pendiente'])
                 self.assertEqual(Decimal(ajuste['ultimo_ajustado']), Decimal(ultimo))
-                self.assertIn('difieren del peso original', ' '.join(ajuste['motivos']))
+                self.assertEqual(Decimal(ajuste['diferencia']), Decimal('19') - Decimal(neto))
+                self.assertEqual(Decimal(ajuste['total_ajustado']), Decimal(neto))
 
     def test_excedente_con_total_original_igual_al_ingreso_no_agrega_cantidad(self):
         self.detalle['grupos'][-1]['filas'][0]['cantidad'] = '10000'
         ajuste = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal('22'), 'MT')
         self.assertFalse(ajuste['pendiente'])
         self.assertEqual(Decimal(ajuste['ultimo_ajustado']), Decimal('10'))
-        self.assertEqual(Decimal(ajuste['excedente']), Decimal('2'))
+        self.assertEqual(Decimal(ajuste['diferencia']), Decimal('0'))
+        self.assertEqual(Decimal(ajuste['diferencia_borrador']), Decimal('2'))
 
     def test_convierte_original_y_lotes_a_kg_o_mt_antes_de_comparar(self):
         for unidad, neto, original, ultimo in (('MT', '18', '20', '6'), ('KG', '18000', '20000', '6000')):
@@ -876,7 +876,7 @@ class AjusteLotesCierreTests(SimpleTestCase):
                 self.assertEqual(Decimal(ajuste['ultimo_ajustado']), Decimal(ultimo))
         self.registro.preparacion['borrador_payload']['DocumentLines'][0].update(Quantity=20000, UoMCode='KG')
         ajuste = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal('18'), 'MT')
-        self.assertEqual(Decimal(ajuste['diferencia']), Decimal('-2'))
+        self.assertEqual(Decimal(ajuste['diferencia']), Decimal('2'))
 
     def test_panel_muestra_calculo_y_bloqueo_sin_lotes_preparados(self):
         from pathlib import Path
@@ -886,11 +886,11 @@ class AjusteLotesCierreTests(SimpleTestCase):
         start = source.index('{% with ajuste=paso.ingreso_sbh_preparacion_cierre.ajuste %}')
         end = source.index('{% endwith %}', start) + len('{% endwith %}')
         template = Template(source[start:end])
-        for neto, excedente in (('22', True), ('20', False), ('10', False)):
+        for neto in ('22', '20', '10'):
             with self.subTest(neto=neto):
                 ajuste = s._ajuste_lotes_cierre(None, self.registro, self.detalle, Decimal(neto), 'MT')
                 rendered = template.render(Context({'paso': {'ingreso_sbh_preparacion_cierre': {'ajuste': ajuste}}}))
-                for label in ('Peso original del borrador:', 'Neto final para SAP:', 'Diferencia (neto final', 'Último lote según orden guardado:'):
+                for label in ('Peso informado original del borrador SAP:', 'Neto final para SAP según romana:', 'Diferencia (total declarado − romana)', 'Último lote según orden guardado:'):
                     self.assertIn(label, rendered)
-                self.assertEqual('Excedente: <strong>' in rendered, excedente)
+                self.assertIn('Propuesta SAP', rendered)
                 self.assertEqual('Preparación pendiente.' in rendered, ajuste['pendiente'])

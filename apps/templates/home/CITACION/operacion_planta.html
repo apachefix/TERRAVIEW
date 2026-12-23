@@ -5019,7 +5019,7 @@
                                                 {% endif %}
                                                 <div class="op-lab-title">Peso y lotes para ingreso SAP</div>
                                                 {% if paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg %}
-                                                <div>Ticket SAL {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}registrado{% else %}confirmado{% endif %}: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>
+                                                <div>Ticket SAL {{ paso.ingreso_sbh_preparacion_cierre.ticket_folio }} {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}registrado{% else %}confirmado{% endif %}: <strong>{{ paso.ingreso_sbh_preparacion_cierre.peso_ticket_kg }} kg</strong>
                                                     {% if paso.ingreso_sbh_preparacion_cierre.ticket_nombre %}({{ paso.ingreso_sbh_preparacion_cierre.ticket_nombre }}){% endif %}</div>
                                                 {% if paso.ingreso_sbh_preparacion_cierre.error_peso %}
                                                 <div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.ingreso_sbh_preparacion_cierre.error_peso }}</div>
@@ -5037,22 +5037,27 @@
                                                 {% if paso.ingreso_sbh_preparacion_cierre.requiere_apertura %}
                                                 {% with ajuste=paso.ingreso_sbh_preparacion_cierre.ajuste %}
                                                 {% if ajuste.peso_original %}
-                                                <div class="mt-2">Peso original del borrador: <strong>{{ ajuste.peso_original }} {{ ajuste.unidad }}</strong></div>
-                                                <div>Neto final para SAP: <strong>{{ ajuste.neto_final }} {{ ajuste.unidad }}</strong></div>
-                                                <div>Diferencia (neto final − original): <strong>{{ ajuste.diferencia }} {{ ajuste.unidad }}</strong></div>
+                                                <div class="mt-2">Total declarado en lotes Sernapesca: <strong>{{ ajuste.total_original }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Neto final para SAP según romana: <strong>{{ ajuste.neto_final }} {{ ajuste.unidad }}</strong></div>
+                                                <div>Diferencia (total declarado − romana): <strong>{{ ajuste.diferencia }} {{ ajuste.unidad }}</strong></div>
                                                 <div>Último lote según orden guardado: {{ ajuste.ultimo_original }} → <strong>{{ ajuste.ultimo_ajustado }} {{ ajuste.unidad }}</strong></div>
-                                                <div>Total original de lotes: {{ ajuste.total_original }} {{ ajuste.unidad }} · Total ajustado: {{ ajuste.total_ajustado }} {{ ajuste.unidad }}</div>
-                                                {% if ajuste.tiene_excedente %}<div class="alert alert-warning mt-2">Excedente: <strong>{{ ajuste.excedente }} {{ ajuste.unidad }}</strong>. No se agrega automáticamente a los lotes.</div>{% endif %}
+                                                <div>Total ajustado SAP: {{ ajuste.total_ajustado }} {{ ajuste.unidad }}</div>
+                                                <div class="small text-muted">Peso informado original del borrador SAP: {{ ajuste.peso_original }} {{ ajuste.unidad }} · Diferencia romana − borrador: {{ ajuste.diferencia_borrador }} {{ ajuste.unidad }}</div>
+                                                <div class="table-responsive mt-2"><table class="table table-sm"><thead><tr><th>Lote</th><th>Fila</th><th>Cantidad guardada</th><th>Propuesta SAP</th></tr></thead><tbody>
+                                                {% for fila in paso.ingreso_sbh_preparacion_cierre.propuesta %}<tr><td>{{ fila.lote }}</td><td>{{ fila.fila }}</td><td>{{ fila.original }} {{ fila.unidad_original }}</td><td>{{ fila.ajustada }} {{ ajuste.unidad }}</td></tr>{% endfor %}
+                                                </tbody></table></div>
                                                 {% endif %}
                                                 {% if ajuste.pendiente %}<div class="alert alert-warning mt-2 mb-0">Preparación pendiente.{% for motivo in ajuste.motivos %}<div>{{ motivo }}</div>{% endfor %}</div>{% endif %}
                                                 {% endwith %}
-                                                {% if paso.activo and paso.puede_editar %}<button type="button" class="btn btn-outline-primary btn-sm mt-2 btn-sbh-preparar-lotes">Preparar lotes SAP</button>{% endif %}
+                                                {% if paso.activo and paso.puede_editar %}
+                                                <button type="button" class="btn btn-outline-primary btn-sm mt-2 btn-sbh-preparar-lotes" data-token-confirmacion="{{ paso.ingreso_sbh_preparacion_cierre.token_confirmacion }}" {% if paso.ingreso_sbh_preparacion_cierre.ajuste.pendiente or not paso.ingreso_sbh_preparacion_cierre.token_confirmacion %}disabled{% endif %}>{% if paso.ingreso_sbh_preparacion_cierre.preparacion_vigente %}Volver a confirmar peso de romana y lotes SAP{% else %}Confirmar uso del peso de romana para el ingreso SAP{% endif %}</button>{% endif %}
                                                 {% if paso.ingreso_sbh_preparacion_cierre.preparacion_vigente %}
-                                                <div class="small mt-2">Preparados por {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.usuario }} · {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.fecha_iso }} · Total {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.cantidad }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</div>
+                                                <div class="alert alert-success mt-2">Peso de romana confirmado por {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.usuario }} · {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.fecha_iso }} · SAL {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.folio_sal }} · Total {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.cantidad }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</div>
                                                 <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Código SAP</th><th>Original</th><th>Ajustada</th><th>Elaboración</th><th>Vencimiento</th><th>U_SUI</th><th>U_ItemSerna</th></tr></thead><tbody>
                                                 {% for fila in paso.ingreso_sbh_preparacion_cierre.lotes_preparados.filas %}<tr><td>{{ fila.codigo }}</td><td>{{ fila.original }} {{ fila.unidad_original|default:paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.ajustada }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.elaboracion }}</td><td>{{ fila.vencimiento }}</td><td>{{ fila.sui }}</td><td>{{ fila.item_serna }}</td></tr>{% endfor %}
                                                 </tbody></table></div>
-                                                {% else %}<div class="alert alert-warning mt-2 mb-0">Prepare o recalcule los lotes SAP antes de autorizar la salida.</div>{% endif %}
+                                                {% else %}<div class="alert alert-warning mt-2 mb-0">Confirme el uso del peso de romana y la distribución propuesta antes de autorizar la salida.</div>{% endif %}
+                                                {% if paso.ingreso_sbh_preparacion_cierre.error_saldo %}<div class="alert alert-danger mt-2" role="alert">{{ paso.ingreso_sbh_preparacion_cierre.error_saldo }}</div>{% endif %}
                                                 {% endif %}
                                                 {% endif %}
                                                 {% else %}
@@ -5937,7 +5942,7 @@
                                         {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
                                         {% if paso.activo and paso.puede_editar and not transferencia_sbh_v2 %}
                                         <div class="form-group"><label>Observación de autorización</label><textarea class="form-control autorizar-terramar-observacion" rows="3"></textarea></div>
-                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
+                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido or paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
                                         {% if paso.requiere_autorizar_salida_prosesa_piso_2 %}
                                         <span class="prosesa-piso2-transferencia-progreso ml-2 text-primary font-weight-bold" role="status" aria-live="polite" hidden><i class="fas fa-spinner fa-spin mr-1" aria-hidden="true"></i> Procesando transferencia en SAP&hellip;</span>
                                         {% endif %}
@@ -8265,13 +8270,13 @@
                 : "{% url 'ingreso_sbh_preparar_cierre' citacion.id 'lotes' %}",
             type: 'POST',
             data: esPeso ? { peso_neto_sap_kg: box.find('.op-sbh-peso-neto-sap').val(), _empresa_id: OPERACION_PLANTA_EMPRESA_ID }
-                         : { _empresa_id: OPERACION_PLANTA_EMPRESA_ID },
+                         : { token_confirmacion: boton.attr('data-token-confirmacion'), _empresa_id: OPERACION_PLANTA_EMPRESA_ID },
             headers: { 'X-CSRFToken': getCookie('csrftoken') },
             success: function () { location.reload(); },
             error: function (xhr) {
                 boton.prop('disabled', false);
                 const respuesta = xhr.responseJSON || {};
-                Swal.fire({ icon: 'error', title: esPeso ? 'Peso no guardado' : 'Lotes no preparados', text: respuesta.message || 'Revise los datos del cierre.' });
+                Swal.fire({ icon: 'error', title: esPeso ? 'Peso no guardado' : 'Peso de romana no confirmado', text: respuesta.message || 'Revise los datos del cierre.' });
             }
         });
     });

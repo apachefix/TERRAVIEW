@@ -65,7 +65,7 @@ def _registro_cierre(citacion):
 
 
 def peso_efectivo_kg(citacion, registro=None):
-    """El ticket confirmado sigue siendo la fuente; QA puede probar otro valor SAP."""
+    """La apertura usa el SAL confirmado; QA admite peso manual sin apertura."""
     from apps.home import views
     if not views._ticket_pesaje_obligatorio_guardado(
             citacion, 'Pesaje Salida', validar_en_cierre=views._ticket_salida_completada_sbh(citacion)):
@@ -75,7 +75,8 @@ def peso_efectivo_kg(citacion, registro=None):
         raise ValueError('Falta el peso neto del ticket confirmado.')
     registro = registro or INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
     manual = (registro.preparacion.get('peso_prueba_sap') or {}) if registro else {}
-    if qa_peso_manual_habilitado() and manual.get('kg'):
+    if (qa_peso_manual_habilitado() and manual.get('kg')
+            and apertura.requisito(citacion, solo_planificacion=True) is not True):
         dato = views._dato_ticket_pesaje(citacion, 'Pesaje Salida')
         if (manual.get('ticket_dato_id') == dato.id
                 and manual.get('ticket_huella') == huella(views._leer_metadata_ticket_dato(dato))):
@@ -84,7 +85,7 @@ def peso_efectivo_kg(citacion, registro=None):
 
 
 def _linea_confirmada(citacion, registro=None):
-    """Saldo y unidad actuales de la línea base del borrador, leídos en HANA QA."""
+    """Saldo y unidad actuales de la línea base del borrador, leídos en HANA."""
     from apps.home import sap_di_api
     registro = registro or _registro_cierre(citacion)
     lineas = _payload_creacion_borrador(citacion, registro).get('DocumentLines') or []
@@ -122,7 +123,7 @@ def _payload_creacion_borrador(citacion, registro):
 
 
 def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
-    """Recalcula desde Apertura y el POST original, en una sola unidad SAP."""
+    """Ajusta lo declarado en Apertura al SAL y conserva la referencia del borrador."""
     lineas = _payload_creacion_borrador(citacion, registro).get('DocumentLines') or []
     if len(lineas) != 1:
         raise ValueError('El registro de creación del borrador debe tener una línea SAP.')
@@ -142,23 +143,21 @@ def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
     cantidades = apertura.cantidades_en_unidad_sap(filas, detalle.get('unidad'), unidad)
     if not cantidades:
         raise ValueError('Debe guardar al menos un lote antes de ajustar el pesaje.')
+    if any(not c.is_finite() or c <= 0 for c in cantidades):
+        raise ValueError('Todas las cantidades originales de los lotes deben ser positivas.')
     total_original = sum(cantidades, Decimal(0))
     ultimo_original = cantidades[-1]
-    diferencia = cantidad - original
-    if diferencia < 0:
-        cantidades[-1] += diferencia
+    diferencia = total_original - cantidad
+    cantidades[-1] -= diferencia
     total_ajustado = sum(cantidades, Decimal(0))
     motivos = []
     if cantidades[-1] <= 0:
-        motivos.append('El ajuste de pesaje deja el último lote en cero o negativo.')
+        motivos.append(f'El descuento de {diferencia} {unidad} deja el último lote ({ultimo_original} {unidad}) en cero o negativo.')
     if total_ajustado != cantidad:
         motivos.append(f'El total ajustado de lotes ({total_ajustado} {unidad}) no coincide con la cantidad del ingreso ({cantidad} {unidad}).')
-        if diferencia > 0:
-            motivos.append(f'Excedente de {diferencia} {unidad} pendiente de definir; no se agrega automáticamente a ningún lote.')
-        elif total_original != original:
-            motivos.append(f'Las cantidades originales ({total_original} {unidad}) difieren del peso original del borrador ({original} {unidad}). Revise lo declarado y lo guardado.')
     return {
         'peso_original': str(original), 'neto_final': str(cantidad), 'unidad': unidad,
+        'diferencia_borrador': str(cantidad - original),
         'diferencia': str(diferencia), 'excedente': str(max(diferencia, Decimal(0))),
         'tiene_excedente': diferencia > 0,
         'total_original': str(total_original), 'total_ajustado': str(total_ajustado),
@@ -169,13 +168,16 @@ def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
 
 def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True):
     linea = _linea_confirmada(citacion, registro)
-    cantidad, _ = sap.convertir_peso_guia_kg_a_unidad_linea_sap(
+    cantidad, factor = sap.convertir_peso_guia_kg_a_unidad_linea_sap(
         peso_kg, linea.get('unitMsr'))
     if cantidad is None:
         raise ValueError('La unidad de la línea SAP no permite convertir el peso en kg.')
     saldo = Decimal(str(linea.get('OpenQty') or 0))
-    if cantidad <= 0 or (validar_saldo and (saldo <= 0 or cantidad > saldo)):
-        raise ValueError(f'La cantidad {cantidad} supera el saldo SAP {saldo} o no es positiva.')
+    if cantidad <= 0:
+        raise ValueError('La cantidad SAP debe ser positiva.')
+    if validar_saldo and (saldo <= 0 or cantidad > saldo):
+        faltante = (cantidad - saldo) / factor
+        raise ValueError(f'La cantidad {cantidad} {linea["unitMsr"]} supera el saldo SAP {saldo} {linea["unitMsr"]}. El pedido tiene {format(faltante.normalize(), "f")} kg de saldo insuficiente.')
     if cantidad.as_tuple().exponent < -6:
         raise ValueError('La cantidad SAP no puede tener más de seis decimales.')
     return cantidad, str(linea['unitMsr'])
@@ -190,10 +192,10 @@ def _fuentes_cierre(citacion, registro=None):
         'ticket_metadata': views._leer_metadata_ticket_dato(dato),
         'peso_efectivo_kg': str(peso_efectivo_kg(citacion, registro)),
         'apertura_requerida': apertura.requisito(citacion, solo_planificacion=True),
-        'apertura': apertura.cargar(citacion),
+        'apertura': apertura.detalle_con_sui_comun(citacion, apertura.cargar(citacion)),
         'borrador_docentry': registro.preparacion.get('borrador_docentry'),
         'creacion_borrador': _payload_creacion_borrador(citacion, registro),
-        'regla_ajuste_lotes': 2,
+        'regla_ajuste_lotes': 4,
     })
 
 
@@ -219,17 +221,35 @@ def presentacion_cierre(citacion):
             error_peso = str(exc)
     ajuste = {}
     vigente = False
+    propuesta = []
+    token = ''
+    error_saldo = ''
     if requisito is True and peso_efectivo is not None and registro:
         try:
             cantidad, unidad = _cantidad_validada(citacion, peso_efectivo, registro,
                                                  validar_saldo=False)
-            ajuste = _ajuste_lotes_cierre(citacion, registro, apertura.cargar(citacion), cantidad, unidad)
-            vigente = bool(lotes and not ajuste['pendiente']
-                           and lotes.get('fuentes') == _fuentes_cierre(citacion, registro))
+            detalle = apertura.cargar(citacion)
+            ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
+            fuentes = _fuentes_cierre(citacion, registro)
+            token = huella({'fuentes': fuentes, 'ajuste': ajuste})
+            vigente = bool(lotes.get('confirmacion_peso') and not ajuste['pendiente']
+                           and lotes.get('fuentes') == fuentes
+                           and lotes.get('token') == token)
+            filas = [(grupo.get('referencia') or apertura.referencia(i), j, fila)
+                     for i, grupo in enumerate(detalle['grupos'], 1)
+                     for j, fila in enumerate(grupo['filas'], 1)]
+            propuesta = [dict(lote=nombre, fila=numero, original=fila['cantidad'],
+                              unidad_original=detalle['unidad'], ajustada=ajustada)
+                         for (nombre, numero, fila), ajustada in zip(filas, ajuste['cantidades'])]
+            try:
+                _cantidad_validada(citacion, peso_efectivo, registro)
+            except Exception as exc:
+                error_saldo = str(exc)
         except Exception as exc:
             ajuste = {'pendiente': True, 'motivos': exc.messages if isinstance(exc, ValidationError) else [str(exc)]}
+            vigente = False
     return {
-        'qa_manual': qa_peso_manual_habilitado(),
+        'qa_manual': qa_peso_manual_habilitado() and requisito is not True,
         'peso_ticket_kg': str(ticket or ''),
         'peso_efectivo_kg': str(peso_efectivo) if peso_efectivo is not None else '',
         'error_peso': error_peso,
@@ -237,7 +257,13 @@ def presentacion_cierre(citacion):
         'requiere_apertura': requisito,
         'lotes_preparados': lotes if vigente else {},
         'preparacion_vigente': vigente,
+        'propuesta': propuesta,
+        'token_confirmacion': token,
+        'error_saldo': error_saldo,
+        'bloquea_autorizacion': (requisito is True and (not vigente or bool(error_saldo))
+                                 and (not registro or registro.estado in ('NUEVO', 'ERROR') and not registro.docentry)),
         'ajuste': ajuste,
+        'ticket_folio': metadata.get('folio', ''),
         'ticket_nombre': metadata.get('nombre_archivo_pdf', '') if ticket else '',
     }
 
@@ -246,6 +272,8 @@ def presentacion_cierre(citacion):
 def guardar_peso_prueba(citacion, usuario, valor):
     if not qa_peso_manual_habilitado():
         raise ValueError('El peso manual solo está permitido con QA_PESAJE en TerraView QA.')
+    if apertura.requisito(citacion, solo_planificacion=True) is True:
+        raise ValueError('El ingreso con Apertura de lotes utiliza el peso del ticket SAL confirmado.')
     validar_cierre(citacion)
     try:
         peso = Decimal(str(valor).strip().replace(',', '.'))
@@ -273,7 +301,9 @@ def guardar_peso_prueba(citacion, usuario, valor):
 
 
 @transaction.atomic
-def preparar_lotes_cierre(citacion, usuario):
+def preparar_lotes_cierre(citacion, usuario, *, token_confirmacion=None):
+    from apps.home import views
+    citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
     validar_cierre(citacion)
     requisito = apertura.requisito(citacion, solo_planificacion=True)
     if requisito is None:
@@ -283,24 +313,34 @@ def preparar_lotes_cierre(citacion, usuario):
     registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
     if registro.estado not in ('NUEVO', 'ERROR'):
         raise ValueError('El ingreso ya fue enviado o requiere conciliación.')
-    cantidad, unidad = _cantidad_validada(citacion, peso_efectivo_kg(citacion, registro), registro)
-    payload = construir(citacion, final=True, requiere_apertura=requisito)
+    peso_kg = peso_efectivo_kg(citacion, registro)
+    cantidad, unidad = _cantidad_validada(citacion, peso_kg, registro, validar_saldo=False)
+    detalle = apertura.cargar(citacion)
+    ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
+    if ajuste['pendiente']:
+        raise ValueError(' '.join(ajuste['motivos']))
+    fuentes = _fuentes_cierre(citacion, registro)
+    token = huella({'fuentes': fuentes, 'ajuste': ajuste})
+    if token_confirmacion is not None and token_confirmacion != token:
+        raise ValueError('El ticket o la distribución cambió. Recargue y confirme nuevamente el peso de romana.')
+    payload = construir(citacion, final=True, requiere_apertura=requisito, validar_saldo=False)
     linea = payload['DocumentLines'][0]
     if Decimal(str(linea['Quantity'])) != cantidad:
         raise ValueError('El total de lotes no coincide con el peso efectivo.')
     lotes = linea['BatchNumbers']
     if sum((Decimal(str(b['Quantity'])) for b in lotes), Decimal(0)) != cantidad:
         raise ValueError('La suma de lotes no coincide con el peso efectivo.')
-    detalle = apertura.cargar(citacion)
-    ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
-    if ajuste['pendiente']:
-        raise ValueError(' '.join(ajuste['motivos']))
+    if ([Decimal(str(b['Quantity'])) for b in lotes] != [Decimal(c) for c in ajuste['cantidades']]
+            or fuentes != _fuentes_cierre(citacion, registro)):
+        raise ValueError('El ticket o la distribución cambió. Confirme nuevamente el peso de romana.')
     filas = [fila for grupo in detalle['grupos'] for fila in grupo['filas']]
     if len(filas) != len(lotes):
         raise ValueError('El detalle de Apertura cambió durante la preparación.')
     prep = dict(registro.preparacion)
     prep['lotes_cierre'] = {
-        'fuentes': _fuentes_cierre(citacion, registro),
+        'fuentes': fuentes, 'token': token, 'confirmacion_peso': True,
+        'folio_sal': (views._leer_metadata_ticket_dato(views._dato_ticket_pesaje(citacion, 'Pesaje Salida')) or {}).get('folio', ''),
+        'peso_ticket_kg': str(peso_kg),
         'cantidad': str(cantidad), 'unidad': unidad,
         'ajuste': ajuste,
         'batch_numbers': lotes,
@@ -312,6 +352,8 @@ def preparar_lotes_cierre(citacion, usuario):
         'usuario_id': usuario.id, 'usuario': usuario.username,
         'fecha_iso': timezone.now().isoformat(),
     }
+    prep['historial_confirmacion_peso'] = [*prep.get('historial_confirmacion_peso', []),
+                                          deepcopy(prep['lotes_cierre'])]
     registro.preparacion = prep
     registro.save(update_fields=['preparacion', 'actualizado'])
     return presentacion_cierre(citacion)
@@ -437,12 +479,15 @@ def _lote_automatico(citacion, linea):
     _validar_lote_automatico(linea)
 
 
-def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=...):
+def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True):
     if requiere_apertura is ...:
         requiere_apertura = apertura.requisito(citacion, solo_planificacion=final)
     if requiere_apertura is None:
         raise ValueError('Planificación debe indicar si requiere apertura de lote.')
     peso_final = peso_efectivo_kg(citacion) if final else None
+    unidad_confirmada = ''
+    if final:
+        cantidad_validada, unidad_confirmada = _cantidad_validada(citacion, peso_final, validar_saldo=validar_saldo)
     preview = sap.build_goods_receipt_draft_preview(citacion, origen_cantidad=sap.ORIGEN_CANTIDAD_PESO_GUIA,
                                                    cantidad_informada=peso_final,
                                                    lotes_locales=requiere_apertura is True)
@@ -453,9 +498,7 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
     # La serie de Drafts no identifica necesariamente una serie válida de OPDN.
     payload.pop('Series', None)
     linea = payload['DocumentLines'][0]
-    unidad_confirmada = ''
     if final:
-        cantidad_validada, unidad_confirmada = _cantidad_validada(citacion, peso_final)
         if Decimal(str(linea['Quantity'])) != cantidad_validada:
             raise ValueError('La cantidad SAP no coincide con el peso neto efectivo.')
     if requiere_apertura:
@@ -1096,9 +1139,14 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 if intento.preparacion.get('lote_automatico_cierre') and not lote_automatico_sin_apertura(c, requisito):
                     raise ValueError('La variante del cierre con lote automático cambió. Concilie antes de continuar.')
                 if requisito is True:
+                    detalle = apertura.detalle_con_sui_comun(c, apertura.cargar(c), obligatorio=True)
                     preparada = intento.preparacion.get('lotes_cierre') or {}
-                    if not preparada or preparada.get('fuentes') != _fuentes_cierre(c, intento):
-                        raise ValueError('Prepare nuevamente los lotes SAP con el peso y detalle vigentes.')
+                    if not preparada.get('confirmacion_peso') or preparada.get('fuentes') != _fuentes_cierre(c, intento):
+                        raise ValueError('Prepare nuevamente los lotes SAP y confirme el uso del peso de romana con el ticket y detalle vigentes.')
+                    cantidad, unidad = _cantidad_validada(c, peso_efectivo_kg(c, intento), intento, validar_saldo=False)
+                    ajuste = _ajuste_lotes_cierre(c, intento, detalle, cantidad, unidad)
+                    if ajuste['pendiente'] or preparada.get('token') != huella({'fuentes': preparada['fuentes'], 'ajuste': ajuste}):
+                        raise ValueError('La distribución cambió. Confirme nuevamente el peso de romana.')
                     codigos = [lote['BatchNumber'] for lote in preparada['batch_numbers']]
                     intento.payload = construir(c, codigos_candidatos=codigos, final=True, requiere_apertura=requisito)
                     if intento.payload['DocumentLines'][0].get('BatchNumbers') != preparada['batch_numbers']:

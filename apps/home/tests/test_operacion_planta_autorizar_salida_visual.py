@@ -342,16 +342,34 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         bloque = Template(inicio + self.source.split(inicio, 1)[1].split(fin, 1)[0])
         for requiere in (False, True):
             with self.subTest(requiere_apertura=requiere):
+                peso_efectivo = '20000' if requiere else '18000'
                 html = bloque.render(Context({'paso': {
                     'activo': True, 'puede_editar': True,
                     'ingreso_sbh_preparacion_cierre': {
-                        'peso_ticket_kg': '20000', 'peso_efectivo_kg': '18000',
+                        'peso_ticket_kg': '20000', 'peso_efectivo_kg': peso_efectivo,
                         'requiere_apertura': requiere,
                     },
                 }}))
-                self.assertIn('Peso efectivo para SAP: <strong>18000 kg</strong>', html)
-                self.assertEqual('Preparar lotes SAP' in html, requiere)
-                self.assertEqual('Prepare o recalcule los lotes SAP' in html, requiere)
+                self.assertIn(f'Peso efectivo para SAP: <strong>{peso_efectivo} kg</strong>', html)
+                self.assertEqual('Confirmar uso del peso de romana para el ingreso SAP' in html, requiere)
+                self.assertEqual('Confirme el uso del peso de romana y la distribución propuesta' in html, requiere)
+
+    def test_romana_confirmada_y_saldo_insuficiente_visibles(self):
+        inicio = '{% if paso.ingreso_sbh_preparacion_cierre %}'
+        fin = '{% if paso.requiere_update_sap_recepcion %}'
+        bloque = Template(inicio + self.source.split(inicio, 1)[1].split(fin, 1)[0])
+        paso = {'activo': True, 'puede_editar': True, 'ingreso_sbh_preparacion_cierre': {
+            'peso_ticket_kg': '22050', 'peso_efectivo_kg': '22050', 'ticket_folio': '356076',
+            'requiere_apertura': True, 'preparacion_vigente': True, 'bloquea_autorizacion': True,
+            'lotes_preparados': {'usuario': 'recepcion', 'folio_sal': '356076', 'cantidad': '22.050', 'unidad': 'MT'},
+            'error_saldo': 'El pedido tiene 50 kg de saldo insuficiente.',
+        }}
+        html = bloque.render(Context({'paso': paso}))
+        self.assertIn('Peso de romana confirmado por recepcion', html)
+        self.assertIn('SAL 356076', html)
+        self.assertIn('50 kg de saldo insuficiente', html)
+        boton = next(linea for linea in self.source.splitlines() if 'btn-autorizar-salida-terramar"' in linea)
+        self.assertIn('paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion', boton)
 
     def test_handlers_sin_doble_submit_permanecen(self):
         self.assertEqual(
