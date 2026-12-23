@@ -513,6 +513,11 @@ def _construir_trasvasije(citacion, registro, draft, client):
             or estado['eta3'] and estado['eta3'] != estado['destino']):
         raise ValueError('El destino de descarga no coincide con la bodega del borrador. Concilie antes del cierre.')
     borrador_sbh.verificar_destino_descarga(citacion, estado['destino'])
+    # referencia() resuelve la misma bodega de planificación que la creación del Draft.
+    # OWHS confirma su vigencia en la sociedad SAP sin depender de la proyección Service Layer.
+    from apps.home.sap_di_api import bodega_sap_activa
+    if not bodega_sap_activa(identidad['WarehouseCode'], empresa_id=citacion.EP_NID_id):
+        raise ValueError('No existe una correspondencia SAP activa para el estanque confirmado: ' + identidad['WarehouseCode'])
     sal = borrador_sbh.sal_confirmado(citacion)
     pedido = client.get_json(f'PurchaseOrders({identidad["BaseEntry"]})', 'Pedido base del cierre Trasvasije SBH')
     if sap._clean_int(pedido.get('DocEntry')) != identidad['BaseEntry']:
@@ -1390,7 +1395,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     elif intento.preparacion.get('lote_automatico_cierre'):
                         raise ValueError('La gestión de lotes del artículo cambió. Concilie el lote reservado antes de continuar.')
                 intento.payload['Comments'] = f'TerraView SBH ingreso {intento.clave}'
-                validar_destino(c, intento.payload)
+                if not trasvasije:
+                    validar_destino(c, intento.payload)
                 intento.estado, intento.error = 'ENVIANDO', ''
                 intento.save()
         envio_iniciado = nuevo

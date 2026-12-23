@@ -5072,7 +5072,7 @@
                                                 <div class="sap-update-result-card {% if paso.trasvasije_cierre.verificado %}is-ok{% elif paso.trasvasije_cierre.estado == 'ERROR' %}is-error{% endif %}">
                                                     <div class="sap-update-result-title">
                                                         <span>Ingreso definitivo SAP</span>
-                                                        <span class="sap-update-result-badge">{{ paso.trasvasije_cierre.estado }}</span>
+                                                        <span class="sap-update-result-badge">{% if paso.trasvasije_cierre.estado == 'INCIERTO' or paso.trasvasije_cierre.estado == 'ENVIANDO' %}Pendiente de conciliación{% else %}{{ paso.trasvasije_cierre.estado }}{% endif %}</span>
                                                     </div>
                                                     <div class="sap-update-result-line">Borrador: <strong>{{ paso.trasvasije_cierre.borrador|default:'Pendiente' }}</strong> | Bodega: <strong>{{ paso.trasvasije_cierre.bodega|default:'Pendiente' }}</strong></div>
                                                     <div class="sap-update-result-line">Peso de romana: <strong>{{ paso.trasvasije_cierre.peso_kg|default:'Pendiente' }} kg</strong> | SAL: <strong>{{ paso.trasvasije_cierre.folio_sal|default:'-' }}</strong></div>
@@ -5966,7 +5966,7 @@
                                         {% include 'home/CITACION/documentos_timbrados_recepcion.html' %}
                                         {% if paso.activo and paso.puede_editar and not transferencia_sbh_v2 %}
                                         <div class="form-group"><label>Observación de autorización</label><textarea class="form-control autorizar-terramar-observacion" rows="3"></textarea></div>
-                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido or paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion %}disabled{% endif %}><i class="fas fa-check-circle"></i> Autorizar salida</button>
+                                        <button type="button" class="btn btn-primary btn-autorizar-salida-terramar"{% if paso.trasvasije_cierre %} data-sap-trasvasije="true"{% elif paso.requiere_autorizar_salida_prosesa_piso_2 %} data-prosesa-piso2="true"{% elif paso.es_new_jersey_p3 %} data-new-jersey-p3="true"{% elif citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %} data-estanque-sbh="true"{% endif %} {% if not paso.documentacion_terramar.timbrado_completo or paso.requiere_autorizar_salida_prosesa_piso_2 and not peso_real_prosesa.resultado_valido or paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion %}disabled{% endif %}><i class="fas fa-check-circle"></i> {% if paso.trasvasije_cierre.estado == 'INCIERTO' or paso.trasvasije_cierre.estado == 'ENVIANDO' %}Conciliar ingreso SAP{% else %}Autorizar salida{% endif %}</button>
                                         {% if paso.requiere_autorizar_salida_prosesa_piso_2 %}
                                         <span class="prosesa-piso2-transferencia-progreso ml-2 text-primary font-weight-bold" role="status" aria-live="polite" hidden><i class="fas fa-spinner fa-spin mr-1" aria-hidden="true"></i> Procesando transferencia en SAP&hellip;</span>
                                         {% endif %}
@@ -7204,7 +7204,8 @@
         });
     });
 
-    function mostrarConfirmacionSalida(response) {
+    function mostrarConfirmacionSalida(response, mostrarDocEntry) {
+        const mensaje = [response.message, mostrarDocEntry && response.docentry ? `DocEntry definitivo SAP: ${response.docentry}` : ''].filter(Boolean).join('\n');
         const diferencias = response.advertencias_fechas || [];
         const detalle = diferencias.map(d => d.grabada
             ? `Lote ${d.lote}: enviada ${d.enviada}; grabada en SAP ${d.grabada}.`
@@ -7212,19 +7213,27 @@
         const advertir = diferencias.length && response.fechas_sap_informativas !== true;
         if (response.aviso_saldo) {
             return Swal.fire({icon: 'warning', title: 'Salida autorizada con aviso de saldo',
-                text: [response.message, response.aviso_saldo, advertir ? detalle : ''].filter(Boolean).join('\n')});
+                text: [mensaje, response.aviso_saldo, advertir ? detalle : ''].filter(Boolean).join('\n')});
         }
         return Swal.fire({ icon: advertir ? 'warning' : 'success',
             title: advertir ? 'Salida autorizada con advertencias de fechas' : 'Salida autorizada',
-            text: advertir ? `${response.message}\n${detalle}` : response.fechas_sap_informativas === true
+            text: advertir ? `${mensaje}\n${detalle}` : response.fechas_sap_informativas === true && !mostrarDocEntry
                 ? 'La citación avanzó a Confirmar Salida.'
-                : response.message || 'La citacion avanzo a Confirmar Salida.',
+                : mensaje || 'La citacion avanzo a Confirmar Salida.',
         });
     }
 
     $(document).on('click', '.btn-autorizar-salida-terramar', function () {
         const boton = $(this);
         const box = boton.closest('.operacion-autorizar-terramar');
+        if (boton.attr('data-sap-trasvasije') === 'true') {
+            const cierre = box.closest('.tab-pane').find('.operacion-autorizar-salida-box[data-sap-trasvasije="true"]').first();
+            if (!cierre.length) { Swal.fire('No se puede autorizar', 'No se encontró el cierre de Trasvasije.', 'error'); return; }
+            cierre.data('nj-observacion-final', box.find('.autorizar-terramar-observacion').val() || '');
+            const conforme = cierre.attr('data-recepcion-conforme') || '';
+            autorizarSalidaOperacion(cierre, conforme, boton, true);
+            return;
+        }
         if (boton.attr('data-prosesa-piso2') === 'true') {
             autorizarSalidaProsesaPiso2(boton, box);
             return;
@@ -7816,14 +7825,15 @@
         };
     }
 
-    function iniciarEsperaSap(box, control) {
+    function iniciarEsperaSap(box, control, mensaje) {
         box.attr('data-autorizacion-enviando', 'true').attr('aria-busy', 'true');
         const controles = control.add(box.find('.btn-autorizar-salida-operacion, .btn-conciliar-transferencia-new-jersey-p3'));
         const anteriores = [];
         controles.each(function () { anteriores.push({elemento: this, disabled: this.disabled}); this.disabled = true; });
         const original = control.html();
         control.addClass('is-loading').html('<i class="fas fa-spinner fa-spin mr-1" aria-hidden="true"></i> Procesando...');
-        const indicador = $('<div class="alert alert-info mt-3 op-sap-authorization-progress" role="status" aria-live="polite"><i class="fas fa-spinner fa-spin mr-2" aria-hidden="true"></i>Procesando en SAP. Esto puede tomar unos segundos.</div>');
+        const indicador = $('<div class="alert alert-info mt-3 op-sap-authorization-progress" role="status" aria-live="polite"><i class="fas fa-spinner fa-spin mr-2" aria-hidden="true"></i></div>');
+        indicador.append(document.createTextNode(mensaje || 'Procesando en SAP. Esto puede tomar unos segundos.'));
         control.after(indicador);
         let terminado = false;
         return function () {
@@ -7939,7 +7949,7 @@
             },
             headers: {'X-CSRFToken': getCookie('csrftoken')},
             beforeSend: function () {
-                if (procesaSap) finalizarEspera = iniciarEsperaSap(box, control);
+                if (procesaSap) finalizarEspera = iniciarEsperaSap(box, control, esTrasvasije ? 'Validando y enviando a SAP…' : undefined);
                 else { box.find('.op-conforme-option').addClass('disabled'); box.find('.op-conforme-toggle input[type="radio"]').prop('disabled', true); control.addClass('active is-loading'); }
             },
             success: function (response) {
@@ -7953,7 +7963,7 @@
                     mostrarErrorAutorizacionSap({message: response.message || 'Falta confirmación de SAP o de la autorización guardada.'}, true);
                     return;
                 }
-                mostrarConfirmacionSalida(response).then(function () { location.reload(); });
+                mostrarConfirmacionSalida(response, esTrasvasije).then(function () { location.reload(); });
             },
             error: function (xhr, textStatus) {
                 finalizarEspera();

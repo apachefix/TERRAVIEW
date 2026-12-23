@@ -133,6 +133,19 @@ def _rows(sql, params=None, *, empresa_id=None):
             conn.close()
 
 
+def bodega_sap_activa(codigo, *, empresa_id):
+    """Confirma el código exacto en el maestro de bodegas de la sociedad activa."""
+    sociedad = get_sap_company_db(empresa_id)
+    if not HANA_IDENTIFIER_RE.fullmatch(sociedad):
+        raise SapDiApiError('La sociedad SAP tiene un formato no válido.')
+    filas = _rows(
+        f'SELECT "WhsCode", "Inactive" FROM "{sociedad}"."OWHS" WHERE "WhsCode" = ?',
+        [codigo], empresa_id=empresa_id,
+    )
+    return (len(filas) == 1 and filas[0].get('WhsCode') == codigo
+            and filas[0].get('Inactive') == 'N')
+
+
 def consultar_catalogo_sernapesca(codigos):
     """Lee los códigos exactos del catálogo de la sociedad SBH configurada."""
     if not codigos:

@@ -34,6 +34,8 @@ class SapConversionSimulado(SapSimulado):
         self.perder_patch = False
         self.reservados = set()
         self.materializados = set()
+        self.bodega_sl = {'WarehouseCode': 'CISTER18', 'WarehouseName': 'CISTERNA JK3681'}
+        self.bodega_hana = {'WhsCode': 'CISTER18', 'Inactive': 'N'}
 
     def get_json(self, path, context):
         if path.startswith('PurchaseDeliveryNotes?'):
@@ -43,7 +45,8 @@ class SapConversionSimulado(SapSimulado):
             self.lecturas.append(path)
             return deepcopy(self.documento)
         if path == "Warehouses('CISTER18')":
-            return {'WarehouseCode': 'CISTER18', 'Inactive': 'tNO'}
+            self.lecturas.append(path)
+            return deepcopy(self.bodega_sl)
         return super().get_json(path, context)
 
     def patch_json(self, path, payload, *args, **kwargs):
@@ -97,6 +100,11 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         RecepcionBorradorSbhTests.setUpTestData.__func__(type(self))
 
     def _hana(self, sql, params, **kwargs):
+        if '."OWHS"' in sql:
+            self.assertIn('"SBO_TST_SBH_USD"."OWHS"', sql)
+            self.assertEqual(kwargs.get('empresa_id'), 2)
+            self.assertEqual(params, ['CISTER18'])
+            return [deepcopy(self.remote.bodega_hana)] if self.remote.bodega_hana else []
         if 'FROM "OPDN"' in sql:
             if not self.remote.documento or not self.remote.visible:
                 return []
@@ -392,11 +400,30 @@ class TrasvasijePostAutorizarTests(TransactionTestCase):
         self.assertEqual(self.autorizar().status_code, 200)
         self.assertEqual(len(self.remote.conversiones), 1)
         self.assertEqual(len(self.remote.patches), 1)
+        self.assertNotIn("Warehouses('CISTER18')", self.remote.lecturas)
         self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion, OPL_CPASO=views.PASO_AUTORIZAR_SALIDA).count(), 1)
         respuesta = self.client.post(reverse('operacion_planta_guardar_paso', args=[40295]), {'paso': views.PASO_CONFIRMAR_SALIDA})
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self.citacion.refresh_from_db()
         self.assertEqual(self.citacion.CI_CESTADO, views.CIT_TERMINADO)
+
+    def test_post_bodega_inexistente_inactiva_o_distinta_en_sociedad_activa(self):
+        for bodega in (None, {'WhsCode': 'CISTER18', 'Inactive': 'Y'},
+                       {'WhsCode': 'CISTER19', 'Inactive': 'N'}):
+            with self.subTest(bodega=bodega):
+                self.remote.bodega_hana = bodega
+                respuesta = self.autorizar()
+                self.assertEqual(respuesta.status_code, 409, respuesta.content)
+                self.assertIn('No existe una correspondencia SAP activa para el estanque confirmado: CISTER18',
+                              respuesta.json()['message'])
+                self.assert_pendiente()
+                self.assertFalse(self.remote.patches)
+                self.assertFalse(self.remote.conversiones)
+        self.remote.bodega_hana = {'WhsCode': 'CISTER18', 'Inactive': 'N'}
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertNotIn("Warehouses('CISTER18')", self.remote.lecturas)
+        self.assertEqual(len(self.remote.conversiones), 1)
 
     def test_post_rechazo_conserva_intento_y_reserva(self):
         self.remote.rechazar_conversion = True
