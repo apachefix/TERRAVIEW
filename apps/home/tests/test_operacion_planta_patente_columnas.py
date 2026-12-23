@@ -46,7 +46,7 @@ class PatentePrimeraOperacionPlantaTests(SimpleTestCase):
             'object_list': [objeto], 'empresa_activa_id': empresa,
             'contexto_operacion_planta': operacional,
             'contexto_operacion_terminadas': False,
-            'listado_operacional_estanque_sbh': especializado,
+            'listado_operacional_sbh': especializado,
             'tipo_citacion_actual': tipo,
             'ocultar_cliente_operacion_recepcion': tipo == 'RECEPCION',
             'guardia_ingreso': False, 'acceso_operacion_planta': False,
@@ -73,11 +73,14 @@ class PatentePrimeraOperacionPlantaTests(SimpleTestCase):
                     _, _, sin_patente = self.render_tabla(empresa, tipo, patente='')
                     self.assertIn('Sin información', sin_patente[1])
 
-    def test_tabla_especializada_sbh_patente_segunda_sin_planificacion(self):
-        _, encabezados, celdas = self.render_tabla(2, 'RECEPCION', especializado=True)
-        self.assertEqual(encabezados[:4], ['ACCIONES', 'PATENTE', 'NÚMERO CITACIÓN', 'INGREDIENTE'])
-        self.assertEqual(encabezados.count('PATENTE'), 1)
-        self.assertIn('BDDS10', celdas[1])
+    def test_tabla_sbh_orden_solicitado_sin_planificacion(self):
+        for tipo in ('RECEPCION', 'DESPACHO'):
+            _, encabezados, celdas = self.render_tabla(2, tipo, especializado=True)
+            self.assertEqual(encabezados, ['ACCIONES', 'FECHA CITACIÓN', 'CLIENTE', 'INGREDIENTE', 'N° GUÍA', 'PATENTE',
+                'NOMBRE CONDUCTOR', 'ESTANQUE DESTINO', 'ESTADO / ETAPA ACTUAL', 'NÚMERO CITACIÓN'])
+            self.assertEqual(len(celdas), len(encabezados))
+            self.assertIn('BDDS10', celdas[5])
+            self.assertIn('btn-operacion-alerta', celdas[0])
 
     def test_servicio_ambas_empresas_patente_segunda_y_listado_normal_intacto(self):
         for empresa in (1, 2):

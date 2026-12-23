@@ -17,37 +17,40 @@
         #basic-btn td {
             text-align: center;
         }
-        .tabla-operacion-estanque-sbh th,
-        .tabla-operacion-estanque-sbh td {
+        .tabla-operacion-sbh th,
+        .tabla-operacion-sbh td {
             vertical-align: middle !important;
         }
-        .tabla-operacion-estanque-sbh .col-acciones {
+        .tabla-operacion-sbh .col-acciones {
             width: 105px;
             min-width: 95px;
             white-space: nowrap;
         }
-        .tabla-operacion-estanque-sbh .col-citacion,
-        .tabla-operacion-estanque-sbh .col-patente {
+        .tabla-operacion-sbh .col-citacion,
+        .tabla-operacion-sbh .col-patente,
+        .tabla-operacion-sbh .col-guia {
             width: 110px;
             min-width: 100px;
             white-space: nowrap;
         }
-        .tabla-operacion-estanque-sbh .col-ingrediente {
+        .tabla-operacion-sbh .col-ingrediente,
+        .tabla-operacion-sbh .col-cliente,
+        .tabla-operacion-sbh .col-conductor {
             min-width: 210px;
             white-space: normal;
             text-align: left;
         }
-        .tabla-operacion-estanque-sbh .col-estanque {
+        .tabla-operacion-sbh .col-estanque {
             width: 140px;
             min-width: 120px;
-            white-space: nowrap;
+            white-space: normal;
         }
-        .tabla-operacion-estanque-sbh .col-fecha {
+        .tabla-operacion-sbh .col-fecha {
             width: 120px;
             min-width: 115px;
             white-space: nowrap;
         }
-        .tabla-operacion-estanque-sbh .col-estado {
+        .tabla-operacion-sbh .col-estado {
             min-width: 170px;
             white-space: normal;
         }
@@ -339,20 +342,22 @@
                         </div>
                         <div class="card-body">
                             <div class="dt-responsive table-responsive">
-                                <table id="basic-btn" class="table table-striped table-bordered nowrap{% if listado_operacional_estanque_sbh %} tabla-operacion-estanque-sbh{% endif %}">
+                                <table id="basic-btn" class="table table-striped table-bordered nowrap{% if listado_operacional_sbh %} tabla-operacion-sbh{% endif %}">
                                     <thead>
                                         <tr>
-                                            <th{% if listado_operacional_estanque_sbh %} class="col-acciones"{% endif %}>ACCIONES</th>
-                                            {% if contexto_operacion_planta %}
-                                            <th{% if listado_operacional_estanque_sbh %} class="col-patente"{% endif %}>PATENTE</th>
-                                            {% endif %}
-                                            {% if listado_operacional_estanque_sbh %}
-                                            <th class="col-citacion">NÚMERO CITACIÓN</th>
-                                            <th class="col-ingrediente">INGREDIENTE</th>
-                                            <th class="col-estanque">ESTANQUE DESTINO</th>
+                                            <th{% if listado_operacional_sbh %} class="col-acciones" data-orderable="false" data-searchable="false"{% endif %}>ACCIONES</th>
+                                            {% if listado_operacional_sbh %}
                                             <th class="col-fecha">FECHA CITACIÓN</th>
+                                            <th class="col-cliente">CLIENTE</th>
+                                            <th class="col-ingrediente">INGREDIENTE</th>
+                                            <th class="col-guia">N° GUÍA</th>
+                                            <th class="col-patente">PATENTE</th>
+                                            <th class="col-conductor">NOMBRE CONDUCTOR</th>
+                                            <th class="col-estanque">ESTANQUE DESTINO</th>
                                             <th class="col-estado">ESTADO / ETAPA ACTUAL</th>
+                                            <th class="col-citacion">NÚMERO CITACIÓN</th>
                                             {% else %}
+                                            {% if contexto_operacion_planta %}<th>PATENTE</th>{% endif %}
                                             <th>NÚMERO CITACION</th>
                                             <th>NÚMERO PLANIFICACION</th>
                                             <th>TIPO DOCUMENTO</th>
@@ -421,16 +426,18 @@
                                                         <i class="fas fa-exchange-alt"></i>
                                                     </a> {% endcomment %}
                                                 </td>
-                                                {% if contexto_operacion_planta %}
-                                                <td{% if listado_operacional_estanque_sbh %} class="col-patente"{% endif %}>{% if listado_operacional_estanque_sbh %}{{ object.patente_operacional }}{% else %}{{ object.operacion_patente|default:'Sin información' }}{% endif %}</td>
-                                                {% endif %}
-                                                {% if listado_operacional_estanque_sbh %}
+                                                {% if listado_operacional_sbh %}
+                                                <td class="col-fecha" data-order="{{ object.CI_FFECHACITACION|date:'U' }}">{{ object.CI_FFECHACITACION|date:'d/m/Y'|default:'Sin información' }}</td>
+                                                <td class="col-cliente">{{ object.cliente_operacional|default:'Sin información' }}</td>
+                                                <td class="col-ingrediente">{{ object.ingrediente_operacional|default:'Sin información' }}</td>
+                                                <td class="col-guia">{{ object.numero_documento_listado|default:'Sin información' }}</td>
+                                                <td class="col-patente">{{ object.patente_operacional|default:'Sin información' }}</td>
+                                                <td class="col-conductor">{{ object.operacion_conductor|default:'Sin información' }}</td>
+                                                <td class="col-estanque">{{ object.estanque_destino|default:'Sin información' }}</td>
+                                                <td class="col-estado">{{ object.operacion_estado_visible|default:'Sin información' }}</td>
                                                 <td class="col-citacion">{{ object.pk }}</td>
-                                                <td class="col-ingrediente">{{ object.ingrediente_operacional }}</td>
-                                                <td class="col-estanque">{{ object.estanque_destino }}</td>
-                                                <td class="col-fecha">{{ object.CI_FFECHACITACION|date:'d/m/Y' }}</td>
-                                                <td class="col-estado">{{ object.operacion_estado_visible|default:object.ETAPA_ACTUAL.ET_CCODIGO|default:'Sin registrar' }}</td>
                                                 {% else %}
+                                                {% if contexto_operacion_planta %}<td>{{ object.operacion_patente|default:'Sin información' }}</td>{% endif %}
                                                 <td>{{ object.pk }}</td>
                                                 <td>{{ object.PL_NID.id }}</td>
                                                 <td>{{ object.CI_CTIPODOCUMENTO|default:"" }}</td>

@@ -829,11 +829,13 @@ def resolver_guia_prosesa_piso_1(citacion, guia_buscada=None):
             'CITACION_DETALLE_OPERACIONAL.CDO_CGUIA',
         ),
     ]
+    camiones = getattr(citacion, 'trazabilidad_camiones', None)
+    if camiones is None:
+        camiones = CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION', '-id')
+    else:
+        camiones = sorted(camiones, key=lambda camion: (camion.CPA_FFECHAACTUALIZACION, camion.pk), reverse=True)
     candidatos.extend(
-        (camion.CPA_CNUMERO_GUIA, 'CAMION_PATIO.CPA_CNUMERO_GUIA')
-        for camion in CAMION_PATIO.objects.filter(CI_NID=citacion).order_by(
-            '-CPA_FFECHAACTUALIZACION', '-id'
-        )
+        (camion.CPA_CNUMERO_GUIA, 'CAMION_PATIO.CPA_CNUMERO_GUIA') for camion in camiones
     )
     guia_buscada = str(guia_buscada or '').strip().casefold()
     for valor, fuente in candidatos:
@@ -12805,6 +12807,14 @@ def citacion_recepcion_terramar_es_editable(citacion):
         }
     return True, '', {}
 
+def obtener_nombre_conductor_ingreso(citacion, datos_operacion):
+    dato = datos_operacion.get('ING_NOMBRE_CONDUCTOR')
+    conductor = str(getattr(dato, 'DO_CVALOR', '') or '')
+    if not conductor and citacion.CON_NID:
+        conductor = f'{citacion.CON_NID.CON_CNOMBRE} {citacion.CON_NID.CON_CAPELLIDO}'.strip()
+    return conductor
+
+
 def obtener_valores_ingreso_camion(citacion):
     datos_operacion, _ = _leer_datos_operacion_citacion(citacion)
 
@@ -12814,9 +12824,7 @@ def obtener_valores_ingreso_camion(citacion):
             return ''
         return str(dato.DO_CVALOR)
 
-    conductor = valor('ING_NOMBRE_CONDUCTOR')
-    if not conductor and citacion.CON_NID:
-        conductor = f'{citacion.CON_NID.CON_CNOMBRE} {citacion.CON_NID.CON_CAPELLIDO}'.strip()
+    conductor = obtener_nombre_conductor_ingreso(citacion, datos_operacion)
 
     telefono_operacional = valor('ING_TELEFONO_CONDUCTOR') or valor('ING_TELEFONO_CONDUCTOR_RAW')
     codigo_pais = valor('ING_CODIGO_PAIS_TELEFONO')
@@ -13181,32 +13189,42 @@ def enriquecer_citaciones_con_ingreso_camion(citaciones):
     return citaciones
 
 
-DATOS_LISTADO_OPERACION_ESTANQUE_SBH = (
-    'ETA3_ESTANQUE',
-    'ING_PATENTE',
-    'ING_INSUMO_DECLARADO_GUIA',
+DATOS_LISTADO_OPERACION_SBH = (
+    'ETA3_ESTANQUE', 'ING_PATENTE', 'ING_INSUMO_DECLARADO_GUIA', 'ING_NOMBRE_CONDUCTOR',
+    PLAN_CODIGO_CLIENTE_SAP, PLAN_CLIENTE_SAP, *CODIGOS_GUIA_SEGUIMIENTO,
 )
 
 
-def es_presentacion_listado_operacion_estanque_sbh(
-    empresa_id,
-    tipo_citacion,
-    contexto_operacion_planta,
-    contexto_operacion_terminadas,
-    codigos_secuencia,
-):
-    """Aísla la tabla compacta al listado activo del flujo Estanque SBH."""
-    codigos = {
-        str(codigo or '').strip().upper()
-        for codigo in codigos_secuencia
-        if str(codigo or '').strip()
-    }
+def es_presentacion_listado_operacion_sbh(empresa_id, tipo_citacion, contexto_operacion_planta,
+                                          contexto_operacion_terminadas):
     return bool(
         empresa_id == ID_ACEITES_SBH
         and contexto_operacion_planta
         and not contexto_operacion_terminadas
-        and str(tipo_citacion or '').strip().upper() == CIT_RECEPCION
-        and codigos == {SECUENCIA_RECEPCION_ESTANQUE_SBH}
+        and str(tipo_citacion or '').strip().upper() in {CIT_RECEPCION, CIT_DESPACHO}
+    )
+
+
+def preparar_queryset_listado_operacion_sbh(queryset):
+    """Carga en bloque las fuentes de los valores visibles, incluidas guías de Piso 1."""
+    camiones = CAMION_PATIO.objects.filter(EP_NID_id=ID_ACEITES_SBH).order_by('-CPA_FFECHAASOCIACION', '-id')
+    return queryset.select_related(
+        'CA_NID', 'CON_NID', 'SN_NID', 'PL_NID', 'SC_NID', 'detalle_operacional', 'detalle_despacho',
+        'carga_despacho', 'relacion_prosesa_retiro__CI_NID_ORIGEN__detalle_operacional',
+    ).prefetch_related(
+        Prefetch('citacion_item_set', queryset=CITACION_ITEM.objects.filter(EP_NID_id=ID_ACEITES_SBH)
+                 .select_related('IT_NID').order_by('id'), to_attr='items_listado_sbh'),
+        Prefetch('dato_operacion_set', queryset=DATO_OPERACION.objects.filter(
+            EP_NID_id=ID_ACEITES_SBH, CAMP_NID__CA_CCODIGO__in=DATOS_LISTADO_OPERACION_SBH,
+        ).select_related('CAMP_NID').order_by('-id'), to_attr='datos_listado_sbh'),
+        Prefetch('camiones_patio', queryset=camiones, to_attr='trazabilidad_camiones'),
+        Prefetch('relacion_prosesa_retiro__CI_NID_ORIGEN__camiones_patio', queryset=camiones,
+                 to_attr='trazabilidad_camiones'),
+        Prefetch('estanque_reserva_set', queryset=ESTANQUE_RESERVA.objects.filter(EP_NID_id=ID_ACEITES_SBH)
+                 .order_by('-ER_FFECHA_ASIGNACION', '-id'), to_attr='reservas_listado_sbh'),
+        Prefetch('carga_despacho__acuerdos', queryset=CITACION_DESPACHO_ACUERDO_OPERACIONAL.objects.order_by('orden', 'id')
+                 .prefetch_related(Prefetch('estanques', queryset=CITACION_DESPACHO_ACUERDO_ESTANQUE.objects.order_by('orden', 'id'),
+                                           to_attr='estanques_listado_sbh')), to_attr='acuerdos_listado_sbh'),
     )
 
 
@@ -13215,81 +13233,83 @@ def _texto_operacional_listado(valor):
     return '' if not texto or texto.casefold() in {'none', 'null'} or texto == '0' else texto
 
 
-def _dato_prefetched_listado(citacion, codigo):
-    for dato in getattr(citacion, 'datos_listado_estanque_sbh', ()):
-        campo = getattr(dato, 'CAMP_NID', None)
-        if str(getattr(campo, 'CA_CCODIGO', '') or '').strip().upper() == codigo:
-            valor = _texto_operacional_listado(getattr(dato, 'DO_CVALOR', ''))
-            if valor:
-                return valor
-    return ''
+def _unir_valores_listado(valores):
+    return ', '.join(dict.fromkeys(texto for valor in valores if (texto := _texto_operacional_listado(valor))))
 
 
-def resolver_valores_listado_operacion_estanque_sbh(citacion):
-    """Resuelve valores ya prefetched para no agregar consultas por fila."""
+def resolver_valores_listado_operacion_sbh(citacion):
+    """Usa las relaciones y datos operacionales precargados de la página."""
     detalle = getattr(citacion, 'detalle_operacional', None)
-    camiones = list(getattr(citacion, 'camiones_listado_estanque_sbh', ()))
-    items = list(getattr(citacion, 'items_listado_estanque_sbh', ()))
-    reservas = list(getattr(citacion, 'reservas_listado_estanque_sbh', ()))
+    despacho = getattr(citacion, 'detalle_despacho', None)
+    carga = getattr(citacion, 'carga_despacho', None)
+    camiones = citacion.trazabilidad_camiones
+    datos = {}
+    for dato in citacion.datos_listado_sbh:
+        if dato.SC_NID_id == citacion.SC_NID_id:
+            datos.setdefault(dato.CAMP_NID.CA_CCODIGO, dato)
 
-    # En este flujo CDO_CINSUMO contiene el material SAP específico; CITACION_ITEM
-    # puede ser una categoría genérica (por ejemplo, "ACEITES Y GRASAS").
-    ingrediente = _texto_operacional_listado(getattr(detalle, 'CDO_CINSUMO', ''))
-    if not ingrediente:
-        ingrediente = next((
-            valor for valor in (
-                _texto_operacional_listado(getattr(getattr(item, 'IT_NID', None), 'IT_CNOMBRE', ''))
-                for item in items
-            ) if valor
-        ), '')
+    def valor(codigo):
+        return _texto_operacional_listado(getattr(datos.get(codigo), 'DO_CVALOR', ''))
+
+    es_despacho = es_citacion_despacho(citacion)
+    citacion._datos_cliente_planificacion = [dato for dato in citacion.datos_listado_sbh
+        if dato.CAMP_NID.CA_CCODIGO in {PLAN_CLIENTE_SAP, PLAN_CODIGO_CLIENTE_SAP}
+        and (es_despacho or dato.SC_NID_id == citacion.SC_NID_id)]
+    acuerdos = getattr(carga, 'acuerdos_listado_sbh', ())
+    estanques = [estanque for acuerdo in acuerdos for estanque in acuerdo.estanques_listado_sbh]
+    cliente = _unir_valores_listado(acuerdo.cliente_nombre for acuerdo in acuerdos)
+    if not cliente:
+        cliente = obtener_cliente_planificacion_citacion(citacion)['nombre']
+
     ingrediente = (
-        ingrediente
-        or _dato_prefetched_listado(citacion, 'ING_INSUMO_DECLARADO_GUIA')
-        or next((
-            valor for valor in (
-                _texto_operacional_listado(getattr(camion, 'CPA_CINSUMO_DECLARADO_GUIA', ''))
-                for camion in camiones
-            ) if valor
-        ), '')
+        _unir_valores_listado(estanque.item_name for estanque in estanques)
+        or _texto_operacional_listado(getattr(detalle, 'CDO_CINSUMO', ''))
+        or _texto_operacional_listado(getattr(despacho, 'CDD_CSAP_NOMBRE_PRODUCTO', ''))
+        or next((_texto_operacional_listado(item.IT_NID.IT_CNOMBRE) for item in citacion.items_listado_sbh
+                 if _texto_operacional_listado(item.IT_NID.IT_CNOMBRE)), '')
+        or valor('ING_INSUMO_DECLARADO_GUIA')
+        or next((_texto_operacional_listado(camion.CPA_CINSUMO_DECLARADO_GUIA) for camion in camiones
+                 if _texto_operacional_listado(camion.CPA_CINSUMO_DECLARADO_GUIA)), '')
     )
-
-    patente = next((
-        valor for valor in (
-            _texto_operacional_listado(getattr(camion, 'CPA_CPATENTE', ''))
-            for camion in camiones
-        ) if valor
-    ), '')
+    camion = next((camion for camion in camiones if camion.CPA_CESTADO == CAMION_PATIO.ESTADO_ASOCIADO_CITACION), None)
     patente = (
-        patente
-        or _dato_prefetched_listado(citacion, 'ING_PATENTE')
-        or _texto_operacional_listado(
-            getattr(getattr(citacion, 'CA_NID', None), 'CAM_CPATENTE', '')
-        )
+        _texto_operacional_listado(getattr(camion, 'CPA_CPATENTE', ''))
+        or valor('ING_PATENTE')
+        or _texto_operacional_listado(getattr(citacion.CA_NID, 'CAM_CPATENTE', ''))
+        or _texto_operacional_listado(getattr(despacho, 'CDD_CPATENTE', ''))
     )
-
+    conductor = (
+        obtener_nombre_conductor_ingreso(citacion, datos)
+        or getattr(camion, 'CPA_CNOMBRE_CONDUCTOR', '')
+        or getattr(despacho, 'CDD_CCONDUCTOR', '')
+    )
+    guia = _texto_operacional_listado(resolver_numero_guia_operacion(citacion, datos.values()))
+    if not guia:
+        if es_despacho:
+            guia = valor('DS_DOCUMENTO_NUMERO') or getattr(despacho, 'CDD_CGUIA', '')
+        else:
+            guia = valor('NUMERO GUIA TR INT') or getattr(detalle, 'CDO_CGUIA', '')
     estanque = (
-        _dato_prefetched_listado(citacion, 'ETA3_ESTANQUE')
+        _unir_valores_listado(estanque.warehouse_code for estanque in estanques)
+        or valor('ETA3_ESTANQUE')
         or _texto_operacional_listado(getattr(detalle, 'CDO_CESTANQUE_DESTINO', ''))
-        or next((
-            valor for valor in (
-                _texto_operacional_listado(getattr(reserva, 'ER_CESTANQUE', ''))
-                for reserva in reservas
-            ) if valor
-        ), '')
+        or next((_texto_operacional_listado(reserva.ER_CESTANQUE) for reserva in citacion.reservas_listado_sbh
+                 if _texto_operacional_listado(reserva.ER_CESTANQUE)), '')
     )
-    return {
-        'ingrediente_operacional': ingrediente or 'Sin registrar',
-        'patente_operacional': patente or 'Sin registrar',
-        'estanque_destino': estanque or 'Sin asignar',
-    }
+    return {campo: texto_sin_informacion(_texto_operacional_listado(dato)) for campo, dato in {
+        'cliente_operacional': cliente,
+        'ingrediente_operacional': ingrediente,
+        'numero_documento_listado': guia,
+        'patente_operacional': patente,
+        'operacion_conductor': conductor,
+        'estanque_destino': estanque,
+    }.items()}
 
 
-def enriquecer_listado_operacion_estanque_sbh(citaciones):
+def enriquecer_listado_operacion_sbh(citaciones):
     for citacion in citaciones:
-        valores = resolver_valores_listado_operacion_estanque_sbh(citacion)
-        citacion.ingrediente_operacional = valores['ingrediente_operacional']
-        citacion.patente_operacional = valores['patente_operacional']
-        citacion.estanque_destino = valores['estanque_destino']
+        for campo, valor in resolver_valores_listado_operacion_sbh(citacion).items():
+            setattr(citacion, campo, valor)
     return citaciones
 
 
@@ -32898,62 +32918,11 @@ def CITACION_LISTALL_RECEPCIONES(request):
                 filtro_busqueda |= Q(pk=int(numero))
             queryset = queryset.filter(filtro_busqueda)
 
-        codigos_presentacion = set()
-        if (
-            Empresa == ID_ACEITES_SBH
-            and contexto_operacion_planta
-            and not contexto_operacion_terminadas
-            and tipo_citacion == CIT_RECEPCION
-        ):
-            if secuencia_id:
-                codigos_presentacion = set(
-                    secuencias.filter(pk__in=secuencia_id).values_list(
-                        'SE_CCODIGO', flat=True,
-                    )
-                )
-            elif queryset.filter(
-                SC_NID__SE_CCODIGO=SECUENCIA_RECEPCION_ESTANQUE_SBH,
-            ).exists() and not queryset.exclude(
-                SC_NID__SE_CCODIGO=SECUENCIA_RECEPCION_ESTANQUE_SBH,
-            ).exists():
-                codigos_presentacion = {SECUENCIA_RECEPCION_ESTANQUE_SBH}
-
-        listado_operacional_estanque_sbh = es_presentacion_listado_operacion_estanque_sbh(
-            Empresa,
-            tipo_citacion,
-            contexto_operacion_planta,
-            contexto_operacion_terminadas,
-            codigos_presentacion,
+        listado_operacional_sbh = acceso_operacion and es_presentacion_listado_operacion_sbh(
+            Empresa, tipo_citacion, contexto_operacion_planta, contexto_operacion_terminadas,
         )
-        if listado_operacional_estanque_sbh:
-            queryset = queryset.select_related('CA_NID').prefetch_related(
-                Prefetch(
-                    'citacion_item_set',
-                    queryset=CITACION_ITEM.objects.select_related('IT_NID').order_by('id'),
-                    to_attr='items_listado_estanque_sbh',
-                ),
-                Prefetch(
-                    'dato_operacion_set',
-                    queryset=DATO_OPERACION.objects.select_related('CAMP_NID').filter(
-                        CAMP_NID__CA_CCODIGO__in=DATOS_LISTADO_OPERACION_ESTANQUE_SBH,
-                    ).order_by('-DO_FFECHAREGISTRO', '-id'),
-                    to_attr='datos_listado_estanque_sbh',
-                ),
-                Prefetch(
-                    'camiones_patio',
-                    queryset=CAMION_PATIO.objects.order_by(
-                        '-CPA_FFECHAASOCIACION', '-CPA_FFECHAACTUALIZACION', '-id',
-                    ),
-                    to_attr='camiones_listado_estanque_sbh',
-                ),
-                Prefetch(
-                    'estanque_reserva_set',
-                    queryset=ESTANQUE_RESERVA.objects.order_by(
-                        '-ER_FFECHA_ASIGNACION', '-id',
-                    ),
-                    to_attr='reservas_listado_estanque_sbh',
-                ),
-            )
+        if listado_operacional_sbh:
+            queryset = preparar_queryset_listado_operacion_sbh(queryset)
 
         object_list = queryset.order_by(
             '-operacion_fecha_termino', '-id'
@@ -32969,8 +32938,8 @@ def CITACION_LISTALL_RECEPCIONES(request):
         except EmptyPage:
             object_list = paginator.page(paginator.num_pages)
 
-        if listado_operacional_estanque_sbh:
-            enriquecer_listado_operacion_estanque_sbh(object_list)
+        if listado_operacional_sbh:
+            enriquecer_listado_operacion_sbh(object_list)
         else:
             enriquecer_citaciones_con_ingreso_camion(object_list)
         permisos_operacion = (
@@ -32978,7 +32947,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
             if contexto_operacion_planta else None
         )
         for citacion in object_list:
-            if contexto_operacion_terminadas or es_recepcion_prosesa_piso_2(citacion):
+            if not listado_operacional_sbh and (contexto_operacion_terminadas or es_recepcion_prosesa_piso_2(citacion)):
                 citacion.numero_documento_listado = resolver_numero_guia_operacion(citacion)
             requiere_accion_operacion_planta(
                 citacion,
@@ -33060,8 +33029,8 @@ def CITACION_LISTALL_RECEPCIONES(request):
             'puede_ver_servicio_operacion': puede_ver_servicio_operacion,
             'empresa_activa_id': Empresa,
             'tipo_citacion_actual': tipo_citacion,
-            'listado_operacional_estanque_sbh': listado_operacional_estanque_sbh,
-            'ocultar_cliente_operacion_recepcion': contexto_operacion_planta and tipo_citacion in {CIT_RECEPCION, 'SERVICIO'},
+            'listado_operacional_sbh': listado_operacional_sbh,
+            'ocultar_cliente_operacion_recepcion': contexto_operacion_planta and not listado_operacional_sbh and tipo_citacion in {CIT_RECEPCION, 'SERVICIO'},
         }
 
         query_params = request.GET.copy()
