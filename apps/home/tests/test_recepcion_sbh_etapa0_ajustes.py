@@ -566,10 +566,11 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         script = Path('apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html').read_text(encoding='utf-8')
         self.assertIn(".val('PATIO SBH').trigger('change')", script)
         self.assertIn(".val('PATIO_LF')", script)
-        self.assertEqual(views.normalizar_almacen_planificacion('PATIO SBH'), 'SBH')
+        self.assertEqual(views.normalizar_almacen_planificacion('PATIO SBH'), 'PATIO SBH')
         self.assertTrue(views.validar_destino_recepcion_sbh('PATIO SBH', 'PATIO_LF')[0])
         self.assertTrue(views.validar_destino_recepcion_sbh('SBH', 'TK03')[0])
-        self.assertIn('TK10', views.obtener_estanques_por_almacen('PATIO SBH'))
+        self.assertIn('PATIO_LF', views.obtener_estanques_por_almacen('PATIO SBH'))
+        self.assertIn('TK10', views.obtener_estanques_por_almacen('SBH'))
 
     def test_creacion_y_reapertura_respetan_correcciones_operacionales(self):
         secuencia = SECUENCIA.objects.get(

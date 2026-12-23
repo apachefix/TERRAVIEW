@@ -56,6 +56,9 @@ from .sap_despacho_documentos import (
 from .vars import *
 from .recepcion_sbh_destinos import (
     ALMACENES_DESTINO_RECEPCION_SBH,
+    ALMACENES_DESTINO_RECEPCION_OPERACIONAL,
+    normalizar_almacen_operacional,
+    validar_destino_borrador_recepcion,
     ALMACENES_RECEPCION_SBH_ETAPA_0,
     DESTINO_PRELIMINAR_PROSESA_PISO_1,
     ETIQUETA_DESTINO_PRELIMINAR_PROSESA_PISO_1,
@@ -177,6 +180,7 @@ from .sap_recepcion import (
     build_purchase_delivery_note_prosesa_contenedor_piso_1,
     build_goods_receipt_draft_preview_from_peso_guia,
     build_goods_receipt_draft_update_preview,
+    es_recepcion_borrador_sbh,
     es_recepcion_prosesa_contenedor_piso_1,
     es_recepcion_prosesa_descarga_camion,
     generar_lote_sap_recepcion_prosesa_piso_1,
@@ -10145,63 +10149,14 @@ def valor_no_registrado(valor):
     return str(valor).strip()
 
 
-ESTANQUES_POR_ALMACEN = {
-    'PROSESA': [
-        'PROSE_G2',
-        'PROSE_T3',
-        'PROSE_T4',
-        'PROSE_T5',
-        'PROSEG10',
-    ],
-    'SBH': [
-        'PATIO_LF',
-        'TK01',
-        'TK02',
-        'TK03',
-        'TK04',
-        'TK05',
-        'TK06',
-        'TK07',
-        'TK08',
-        'TK09',
-        'TK10',
-        'TK11',
-        'TK12',
-        'TK13',
-        'TK14',
-        'TK15',
-        'TK16',
-        'TK17',
-        'TK18',
-        'TKMX01',
-        'TKMX02',
-        'TKMX03',
-        'TKMX04',
-    ],
-    'TRASVASIJE': [
-        'Trasvasije',
-    ],
-}
+ESTANQUES_POR_ALMACEN = ALMACENES_DESTINO_RECEPCION_OPERACIONAL
 
 
-ALMACENES_RECEPCION_OPERACIONAL = (
-    ('PROSESA', 'PROSESA'),
-    ('SBH', 'SBH'),
-    ('TRASVASIJE', 'TRASVASIJE'),
-)
+ALMACENES_RECEPCION_OPERACIONAL = tuple((codigo, codigo) for codigo in ESTANQUES_POR_ALMACEN)
 
 
 def normalizar_almacen_planificacion(valor):
-    almacen = normalizar_nombre_perfil(valor)
-    if 'TRASVASIJE' in almacen or 'TRASVASIJES' in almacen:
-        return 'TRASVASIJE'
-    if almacen.startswith('PROCESA') or almacen.startswith('PROSESA') or almacen.startswith('PROSE'):
-        return 'PROSESA'
-    if almacen == 'PATIO SBH':
-        return 'SBH'
-    if almacen.startswith('SBH'):
-        return 'SBH'
-    return ''
+    return normalizar_almacen_operacional(valor)
 
 
 def etiqueta_almacen_operacional(almacen):
@@ -10306,6 +10261,8 @@ def validar_estanque_recepcion_persistido(citacion, datos=None):
     )
     if not estanque or estanque not in opciones:
         return estanque, 'No existe un estanque persistido válido para esta recepción.'
+    if es_recepcion_borrador_sbh(citacion) and not validar_destino_borrador_recepcion(almacen, estanque):
+        return estanque, 'Defina una bodega SAP válida en la planificación de esta recepción.'
     if datos is not None:
         if (
             ('estanque' in datos and str(datos.get('estanque') or '').strip() != estanque)
@@ -16133,6 +16090,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
 
             if estanque not in opciones_estanque:
                 return JsonResponse({'success': False, 'message': 'El estanque seleccionado no corresponde al almacen definido.'}, status=400)
+            if es_recepcion_borrador_sbh(citacion) and not validar_destino_borrador_recepcion(almacen, estanque):
+                return JsonResponse({'success': False, 'message': 'Defina una bodega SAP válida en la planificación.'}, status=400)
             if es_recepcion_prosesa_piso_1_sap:
                 destino_valido, mensaje_destino = validar_destino_preliminar_prosesa_piso_1(almacen, estanque)
                 if not destino_valido:
@@ -16188,6 +16147,11 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
 
             estanque_anterior = dato_estanque.DO_CVALOR if dato_estanque else ''
             with transaction.atomic():
+                if es_recepcion_borrador_sbh(citacion):
+                    citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
+                    estado = get_goods_receipt_draft_guide_status(citacion)
+                    if estado.get('sent') or estado.get('outcome_unknown'):
+                        return JsonResponse({'success': False, 'message': 'El destino está vinculado a un borrador SAP o a una creación pendiente de conciliación.'}, status=409)
                 reserva_ocupada = None
                 if es_recepcion_prosesa_piso_1_sap:
                     liberar_reservas_estanque_citacion(
@@ -35454,6 +35418,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'requiere_update_sap_despacho': bool(sap_update_despacho),
             'sap_update_despacho': sap_update_despacho,
             'requiere_update_sap_recepcion': bool(sap_update_recepcion),
+            'es_recepcion_borrador_sbh': es_recepcion_borrador_sbh(citacion),
             'sap_update_recepcion': sap_update_recepcion,
             'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
             'ingreso_sbh_preparacion_cierre': (
@@ -35604,6 +35569,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
                 and es_recepcion_prosesa_descarga_camion(citacion)
             )
+            or (not modo_consulta_operacion and es_recepcion_borrador_sbh(citacion))
         ),
         'sap_recepcion_reintento_manual': {} if historial_forzado else contexto_reintento_manual_draft_sap_recepcion(
             citacion,
@@ -36990,6 +36956,8 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 if origen_post == 'confirmar_salida' and usuario_es_guardia_porteria(request.user):
                     return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
                 return respuesta_error('La salida ya fue confirmada.', status=409, citacion_obj=citacion)
+            if es_recepcion_borrador_sbh(citacion) and not get_goods_receipt_draft_update_status(citacion).get('updated'):
+                return respuesta_error('Debe verificar el borrador SAP con el último SAL confirmado antes de cerrar la citación.', status=409, citacion_obj=citacion)
             try:
                 exigir_citacion_camiones_validos(citacion, bloquear=True)
             except ModalidadTransporteInvalida as exc:
@@ -39768,6 +39736,10 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
 
     try:
         with transaction.atomic():
+            if es_recepcion_borrador_sbh(citacion):
+                citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
+                if not get_goods_receipt_draft_update_status(citacion).get('updated'):
+                    return JsonResponse({'success': False, 'message': 'Debe verificar el borrador SAP con el último SAL confirmado.'}, status=409)
             metadata = _registrar_autorizar_salida(
                 citacion,
                 request.user,
@@ -40163,12 +40135,12 @@ def ajax_operacion_planta_preview_update_sap_recepcion(request, pk):
         if es_estanque_sbh
         else bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED'))
     )
-    if not preview_habilitado:
+    if not preview_habilitado and not es_recepcion_borrador_sbh(citacion):
         return JsonResponse({
             'success': False,
             'message': 'Preview SAP de recepcion no disponible.',
         }, status=404)
-    if not (es_estanque_sbh or es_prosesa_camion):
+    if not (es_estanque_sbh or es_prosesa_camion or es_recepcion_borrador_sbh(citacion)):
         return JsonResponse({
             'success': False,
             'message': 'El preview no aplica al flujo de recepcion solicitado.',

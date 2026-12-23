@@ -1,5 +1,7 @@
 """Maestro operacional de destinos para Planificacion - Recepcion SBH - Etapa 0."""
 
+import unicodedata
+
 
 DESTINO_PRELIMINAR_PROSESA_PISO_1 = 'PROSESA_PISO'
 ETIQUETA_DESTINO_PRELIMINAR_PROSESA_PISO_1 = 'PROSESA A PISO'
@@ -57,6 +59,35 @@ ALMACENES_DESTINO_RECEPCION_SBH = {
 ALMACENES_RECEPCION_SBH_ETAPA_0 = tuple(
     (codigo, codigo) for codigo in ALMACENES_DESTINO_RECEPCION_SBH
 )
+
+# Las planificaciones antiguas agruparon PATIO_LF bajo SBH.
+ALMACENES_DESTINO_RECEPCION_OPERACIONAL = {
+    **ALMACENES_DESTINO_RECEPCION_SBH,
+    'SBH': [*ALMACENES_DESTINO_RECEPCION_SBH['SBH'], 'PATIO_LF'],
+    'TRASVASIJE': ['Trasvasije'],
+}
+
+
+def normalizar_almacen_operacional(valor):
+    texto = unicodedata.normalize('NFKD', str(valor or '').strip().upper())
+    texto = ''.join(caracter for caracter in texto if not unicodedata.combining(caracter))
+    almacen = ' '.join(texto.replace('_', ' ').replace('-', ' ').split())
+    if almacen in ALMACENES_DESTINO_RECEPCION_OPERACIONAL:
+        return almacen
+    if 'TRASVASIJE' in almacen:
+        return 'TRASVASIJE'
+    if almacen.startswith('PROSE') or almacen.startswith('PROCESA'):
+        return 'PROSESA'
+    if almacen.startswith('SBH'):
+        return 'SBH'
+    return ''
+
+
+def validar_destino_borrador_recepcion(almacen, ubicacion):
+    almacen = normalizar_almacen_operacional(almacen)
+    ubicacion = str(ubicacion or '').strip()
+    return (almacen != 'TRASVASIJE'
+            and ubicacion in ALMACENES_DESTINO_RECEPCION_OPERACIONAL.get(almacen, []))
 
 
 def validar_destino_recepcion_sbh(almacen, ubicacion):

@@ -5116,6 +5116,7 @@
                                                         {% endif %}
                                                         Peso salida: <strong>{{ paso.sap_update_recepcion.peso_salida_kg|default:'-' }} kg</strong>
                                                         | Cantidad SAP: <strong>{{ paso.sap_update_recepcion.cantidad_sap|default:'-' }} {{ paso.sap_update_recepcion.unidad_sap|default:'MT' }}</strong>
+                                                        {% if paso.sap_update_recepcion.folio_sal %}| SAL: <strong>{{ paso.sap_update_recepcion.folio_sal }}</strong>{% endif %}
                                                     </div>
                                                     <div class="sap-update-result-line">
                                                         {% if paso.sap_update_recepcion.usuario or paso.sap_update_recepcion.fecha_hora %}
@@ -5128,6 +5129,9 @@
                                                         <div class="sap-update-result-line">
                                                             Error: {{ paso.sap_update_recepcion.error_message }}
                                                         </div>
+                                                    {% endif %}
+                                                    {% if paso.sap_update_recepcion.aviso_saldo %}
+                                                        <div class="alert alert-warning mt-2 mb-0">{{ paso.sap_update_recepcion.aviso_saldo }}</div>
                                                     {% endif %}
                                                     <div class="sap-update-result-line">
                                                         {% if paso.permite_generar_lote_sap_recepcion and paso.sap_update_recepcion.updated %}
@@ -5431,7 +5435,7 @@
                                             {% if not paso.es_sbh_recepcion or citacion.SC_NID.SE_CCODIGO != 'RECEPCION_BODEGA_EXTERNA' %}
                                             <div class="op-authorize-final-actions" {% if not transferencia_sbh_v2 and not paso.autorizar_salida.revision_conformidad.recepcion_conforme or paso.requiere_autorizar_salida_prosesa_piso_1 %}hidden{% endif %}>
                                                 <button type="button" class="op-glass-button {% if transferencia_sbh_v2 %}is-secondary{% else %}is-success{% endif %} btn-autorizar-salida-operacion"
-                                                        {% if paso.requiere_autorizar_salida_prosesa_piso_1 or transferencia_sbh_v2 and not transferencia_sbh_final.created or paso.es_new_jersey_p3 and not transferencia_sap_new_jersey_p3.transferencia_sap_creada or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.documentacion_completa or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.todos_actualizados or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.completos or paso.permite_generar_lote_sap_recepcion and not paso.sap_update_recepcion.updated %}disabled{% endif %}>
+                                                        {% if paso.requiere_autorizar_salida_prosesa_piso_1 or transferencia_sbh_v2 and not transferencia_sbh_final.created or paso.es_new_jersey_p3 and not transferencia_sap_new_jersey_p3.transferencia_sap_creada or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.documentacion_completa or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.todos_actualizados or paso.drafts_sap_despacho_operacionales.aplicable and not paso.drafts_sap_despacho_operacionales.completos or paso.permite_generar_lote_sap_recepcion and not paso.sap_update_recepcion.updated or paso.es_recepcion_borrador_sbh and not paso.sap_update_recepcion.updated %}disabled{% endif %}>
                                                     <i class="op-glass-icon fas fa-check-circle"></i> Autorizar salida
                                                 </button>
                                             </div>
@@ -7635,6 +7639,7 @@
                 '<div class="col-12"><strong>Endpoint:</strong> ' + escapeHtml(source.endpoint || '-') + '</div>' +
             '</div>' +
             (validaciones ? '<div class="alert alert-light border"><strong>Validaciones</strong><ul class="mb-0">' + validaciones + '</ul></div>' : '') +
+            (source.aviso_saldo ? '<div class="alert alert-warning">' + escapeHtml(source.aviso_saldo) + '</div>' : '') +
             (errores ? '<div class="alert alert-danger"><strong>Errores</strong><ul class="mb-0">' + errores + '</ul></div>' : '') +
             '<div class="op-field-summary-label">JSON PATCH que se enviar&iacute;a a SAP</div>' +
             '<pre class="op-sap-draft-pre mb-0">' + escapeHtml(JSON.stringify(payload, null, 2)) + '</pre>' +
@@ -7715,7 +7720,7 @@
                 }
                 box.attr('data-sap-updated', 'true');
                 box.closest('.operacion-autorizar-salida-box').attr('data-sap-recepcion-updated', 'true');
-                Swal.fire({ icon: 'success', title: 'Borrador SAP actualizado', text: response.message || 'El Draft SAP fue actualizado.' }).then(function () {
+                Swal.fire({ icon: response.aviso_saldo ? 'warning' : 'success', title: 'Borrador SAP actualizado', text: response.message || 'El Draft SAP fue actualizado.' }).then(function () {
                     location.reload();
                 });
             },

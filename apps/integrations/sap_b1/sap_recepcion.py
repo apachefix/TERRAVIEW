@@ -155,6 +155,27 @@ def es_recepcion_estanque_sbh(citacion: CITACION) -> bool:
     )
 
 
+def es_recepcion_borrador_sbh(citacion: CITACION) -> bool:
+    """Recepciones SBH que cierran localmente conservando el Draft abierto."""
+    return (
+        getattr(citacion, 'EP_NID_id', None) == 2
+        and _clean_text(getattr(citacion, 'CI_CTIPO', '')).upper() == 'RECEPCION'
+        and _clean_text(getattr(getattr(citacion, 'SC_NID', None), 'SE_CCODIGO', '')).upper() in {
+            'RECEPCION_TRASVASIJE', 'RECEPCION_PATIO_LF_CON_CALIDAD',
+            'RECEPCION_PATIO_LF_SIN_CALIDAD',
+        }
+    )
+
+
+def _validar_destino_borrador_sbh(detalle):
+    from apps.home.recepcion_sbh_destinos import validar_destino_borrador_recepcion
+    almacen = getattr(detalle, 'CDO_CALMACEN_DESTINO', '')
+    destino = _clean_text(getattr(detalle, 'CDO_CESTANQUE_DESTINO', ''))
+    if not validar_destino_borrador_recepcion(almacen, destino):
+        raise ValueError('El destino operativo debe corresponder a una bodega del almacén de planificación.')
+    return destino
+
+
 def convertir_peso_guia_kg_a_unidad_linea_sap(
     peso_guia_kg: Any,
     unidad_sap: Any,
@@ -164,9 +185,9 @@ def convertir_peso_guia_kg_a_unidad_linea_sap(
     if peso is None:
         return None, None
     unidad_normalizada = re.sub(r"[^A-Z]", "", _clean_text(unidad_sap).upper())
-    if unidad_normalizada in {"MT", "TONELADAMETRICA", "TONELADASMETRICAS"}:
+    if unidad_normalizada in {"MT", "TM", "TON", "TONELADA", "TONELADAS", "TONELADAMETRICA", "TONELADASMETRICAS"}:
         return peso / KILOGRAMOS_POR_TONELADA_METRICA, Decimal("0.001")
-    if unidad_normalizada in {"KG", "KGS", "KILOGRAMO", "KILOGRAMOS"}:
+    if unidad_normalizada in {"KG", "KGM", "KGS", "KILOGRAMO", "KILOGRAMOS"}:
         return peso, Decimal("1")
     return None, None
 
@@ -592,7 +613,7 @@ def get_plant_destination_from_citation(
     citacion: CITACION,
     detalle: Optional[CITACION_DETALLE_OPERACIONAL] = None,
 ) -> str:
-    """Obtiene el estanque destino local usado por U_HCO_Plantadestino."""
+    """Obtiene el estanque destino local usado como WarehouseCode."""
     detalle = detalle if detalle is not None else _latest_detail(citacion)
     return _clean_text(detalle.CDO_CESTANQUE_DESTINO if detalle else "")
 
@@ -1669,6 +1690,7 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         "batch_number": batch.get("BatchNumber") or "",
         "base_entry": line.get("BaseEntry") or "",
         "base_line": line.get("BaseLine") if line.get("BaseLine") is not None else "",
+        "outcome_unknown": bool((data.get('sap_error') or {}).get('outcome_unknown')),
     }
 
 
@@ -1696,9 +1718,10 @@ def build_goods_receipt_draft_preview(
     doc_entry = _resolve_doc_entry(citacion, detalle)
     aplica_documentos_prosesa = es_recepcion_prosesa_descarga_camion(citacion, detalle)
     aplica_documentos_estanque_sbh = es_recepcion_estanque_sbh(citacion)
+    aplica_borrador_sbh = es_recepcion_borrador_sbh(citacion)
     normaliza_peso_guia_estanque_sbh = bool(
         origen_cantidad == ORIGEN_CANTIDAD_PESO_GUIA
-        and es_recepcion_estanque_sbh(citacion)
+        and (aplica_documentos_estanque_sbh or aplica_borrador_sbh)
     )
     datos_documentales = (
         resolver_datos_documentales_estanque_sbh(citacion, detalle)
@@ -1770,6 +1793,11 @@ def build_goods_receipt_draft_preview(
         batch_number = get_batch_number_from_citation(citacion)
     folio_prefix, folio_number, folio_errors = get_folio_from_citation(citacion)
     estanque_destino = get_plant_destination_from_citation(citacion, detalle)
+    if aplica_borrador_sbh:
+        try:
+            estanque_destino = _validar_destino_borrador_sbh(detalle)
+        except ValueError as exc:
+            errors.append(str(exc))
 
     _log_recepcion_folio(
         citacion,
@@ -1977,9 +2005,17 @@ def build_goods_receipt_draft_preview(
                 "PurchaseOrder encontrada en SAP."
             )
 
+            if aplica_borrador_sbh and purchase_order.get('DocEntry') is not None and _clean_int(purchase_order['DocEntry']) != doc_entry:
+                errors.append('SAP devolvió otro pedido de compra.')
             from apps.home.services.saldo_peso_guia import linea_guardada
             try:
                 source_data['line_num'] = linea_guardada(citacion, doc_entry, source_data['item_code'])
+                if aplica_borrador_sbh and source_data['line_num'] is None:
+                    candidatas = [linea for linea in purchase_order.get('DocumentLines', [])
+                                  if _line_item_code(linea) == source_data['item_code']]
+                    if len(candidatas) != 1 or _line_num(candidatas[0]) is None:
+                        raise ValueError('Debe identificar la línea exacta del pedido SAP en planificación.')
+                    source_data['line_num'] = _line_num(candidatas[0])
             except (ValueError, KeyError, TypeError) as exc:
                 errors.append(str(exc))
                 source_data['line_num'] = -1
@@ -2023,6 +2059,8 @@ def build_goods_receipt_draft_preview(
             )
 
         remaining = _line_open_quantity(selected_line)
+        if aplica_borrador_sbh and (remaining is None or not remaining.is_finite() or remaining < 0):
+            errors.append('No se pudo verificar el saldo abierto de la línea del pedido SAP.')
         line_status = _clean_text(
             selected_line.get("LineStatus")
         )
@@ -2109,6 +2147,8 @@ def build_goods_receipt_draft_preview(
                     "No se puede crear Borrador SAP: la linea del pedido no "
                     "informa una unidad KG o MT compatible con el peso de guia en kg."
                 )
+            elif aplica_borrador_sbh and (not quantity.is_finite() or quantity <= 0):
+                errors.append('El peso de guía debe ser positivo.')
             else:
                 validations.append(
                     "Peso de guia normalizado para SAP: "
@@ -2507,6 +2547,12 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     modo_lote_configurado = MODO_LOTE_NO_APLICA if sin_lote else (
         MODO_LOTE_AUTOMATICO_TERRAVIEW if enviar_lote else MODO_LOTE_MANUAL_SAP
     )
+    unidad_pendiente = UNIDAD_SAP_TONELADA_METRICA
+    cantidad_pendiente = convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida)
+    if es_recepcion_borrador_sbh(citacion):
+        linea = ((draft_status.get('request_json') or {}).get('DocumentLines') or [{}])[0]
+        unidad_pendiente = linea.get('UoMCode') or ''
+        cantidad_pendiente, _ = convertir_peso_guia_kg_a_unidad_linea_sap(peso_salida, unidad_pendiente)
     log = _latest_update_recepcion_log(citacion)
     if not log:
         return {
@@ -2522,8 +2568,8 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
             "lote": lote_persistido,
             "peso_salida": _json_safe(peso_salida),
             "peso_salida_kg": _json_safe(peso_salida),
-            "cantidad_sap": _json_safe(convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida)),
-            "unidad_sap": UNIDAD_SAP_TONELADA_METRICA,
+            "cantidad_sap": _json_safe(cantidad_pendiente),
+            "unidad_sap": unidad_pendiente,
             "lote_enviado": False,
             "modo_lote": modo_lote_configurado,
             "lote_manual": bool(not enviar_lote and not sin_lote),
@@ -2558,6 +2604,11 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     request_json = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     response_json = data.get("response") if isinstance(data.get("response"), dict) else {}
     sap_error = data.get("sap_error") if isinstance(data.get("sap_error"), dict) else {}
+    pendiente_verificacion = False
+    if es_recepcion_borrador_sbh(citacion) and success and getattr(citacion, 'CI_CESTADO', '') != 'TERMINADO':
+        from . import recepcion_borrador_sbh
+        pendiente_verificacion = not recepcion_borrador_sbh.vigencia(citacion, draft_status, response_json)
+        success = not pendiente_verificacion
     if not response_json and sap_error:
         response_json = sap_error
     error_message = data.get("mensaje_corto") or _sap_error_short_message(sap_error or response_json)
@@ -2570,19 +2621,21 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
     return {
         "updated": success,
         "is_error": not envio_sap_exitoso,
-        "estado": "OK" if success else ("PENDIENTE_LOTE" if actualizacion_antigua_sin_lote else "ERROR"),
+        "estado": "OK" if success else ("PENDIENTE" if pendiente_verificacion else "PENDIENTE_LOTE" if actualizacion_antigua_sin_lote else "ERROR"),
         "label": (
             "Borrador SAP actualizado"
             if success
             else (
-                "Pendiente de actualizar con lote"
+                "Debe verificar el borrador con el último SAL" if pendiente_verificacion else "Pendiente de actualizar con lote"
                 if actualizacion_antigua_sin_lote
                 else "Error al actualizar SAP"
             )
         ),
-        "result_label": "OK" if success else ("PENDIENTE" if actualizacion_antigua_sin_lote else "ERROR"),
+        "result_label": "OK" if success else ("PENDIENTE" if pendiente_verificacion or actualizacion_antigua_sin_lote else "ERROR"),
         "resumen_mensaje": (
             (
+                "Borrador SAP abierto y verificado con el último SAL confirmado."
+                if es_recepcion_borrador_sbh(citacion) and response_json.get('sal_confirmado') else
                 "Borrador SAP actualizado correctamente con el peso real de salida."
                 if sin_lote
                 else (
@@ -2594,7 +2647,7 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
             )
             if success
             else (
-                "Genere el Lote SAP y vuelva a actualizar el mismo Borrador SAP."
+                "Debe actualizar y verificar el mismo borrador con el último SAL confirmado." if pendiente_verificacion else "Genere el Lote SAP y vuelva a actualizar el mismo Borrador SAP."
                 if actualizacion_antigua_sin_lote
                 else "No se puede autorizar la salida porque la actualizacion SAP fallo."
             )
@@ -2604,11 +2657,11 @@ def get_goods_receipt_draft_update_status(citacion: CITACION) -> Dict[str, Any]:
         "item_code": data.get("item_code") or draft_status.get("item_code") or "",
         "lote": "" if sin_lote else (lote_persistido or lote_log),
         "peso_salida": data.get("peso_salida") or _json_safe(peso_salida),
-        "peso_salida_kg": data.get("peso_salida_kg") or data.get("peso_salida") or _json_safe(peso_salida),
-        "cantidad_sap": data.get("cantidad_sap") or _json_safe(
-            convertir_peso_salida_kg_a_cantidad_sap_mt(peso_salida)
-        ),
-        "unidad_sap": data.get("unidad_sap") or UNIDAD_SAP_TONELADA_METRICA,
+        "peso_salida_kg": _json_safe(peso_salida) if pendiente_verificacion else data.get("peso_salida_kg") or data.get("peso_salida") or _json_safe(peso_salida),
+        "aviso_saldo": '' if pendiente_verificacion else response_json.get('aviso_saldo', '') or sap_error.get('aviso_saldo', ''),
+        "folio_sal": (response_json.get('sal_confirmado') or {}).get('folio', '') if success else '',
+        "cantidad_sap": _json_safe(cantidad_pendiente) if pendiente_verificacion else data.get("cantidad_sap") or _json_safe(cantidad_pendiente),
+        "unidad_sap": unidad_pendiente if pendiente_verificacion else data.get("unidad_sap") or unidad_pendiente,
         "lote_enviado": bool(data.get("lote_enviado")) if not sin_lote else False,
         "modo_lote": modo_lote,
         "lote_manual": lote_manual,
@@ -2825,6 +2878,9 @@ def build_goods_receipt_draft_update_preview(
     citacion: CITACION,
 ) -> Dict[str, Any]:
     """Construye el mismo PATCH del update real sin persistir ni enviar datos."""
+    if es_recepcion_borrador_sbh(citacion):
+        from . import recepcion_borrador_sbh
+        return recepcion_borrador_sbh.preview(citacion)
     if transferencia_sbh.es_transferencia_sbh(citacion):
         return {'payload': {}, 'errors': ['Un traslado de stock no se actualiza mediante Drafts de recepción contra pedido.']}
     draft_status = get_goods_receipt_draft_guide_status(citacion)
@@ -2939,6 +2995,9 @@ def _send_goods_receipt_draft_update_to_sap_locked(
     *,
     allow_retry: bool = False,
 ) -> Dict[str, Any]:
+    if es_recepcion_borrador_sbh(citacion):
+        from . import recepcion_borrador_sbh
+        return recepcion_borrador_sbh.actualizar(citacion, user)
     existing = get_goods_receipt_draft_update_status(citacion)
     if existing.get("updated") and not allow_retry:
         return {
@@ -3165,6 +3224,9 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         )
 
     existing_status = get_goods_receipt_draft_guide_status(citacion)
+    if es_recepcion_borrador_sbh(citacion) and existing_status.get('outcome_unknown'):
+        return {'success': False, 'status': existing_status,
+                'message': 'Hay una creación con resultado incierto. Concilie el borrador SAP antes de reintentar.'}
     # allow_duplicate se conserva solo por compatibilidad de firma: nunca habilita reenvios.
     if existing_status.get("sent"):
         docentry = existing_status.get("docentry") or "sin DocEntry informado"
@@ -3196,7 +3258,7 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
     if (
         source_data.get("quantity_exceeds_remaining")
         and not es_prosesa_camion
-        and not confirm_quantity_exceeds
+        and (es_recepcion_borrador_sbh(citacion) or not confirm_quantity_exceeds)
     ):
         return {
             "success": False,
@@ -3231,6 +3293,34 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         }
 
     client = SapServiceLayerClient(config)
+    borrador_sbh = es_recepcion_borrador_sbh(citacion)
+    if borrador_sbh:
+        # Registrar el intento antes del POST. Un resultado perdido nunca habilita
+        # otra creación para la misma citación.
+        with transaction.atomic():
+            bloqueada = CITACION.objects.select_for_update().get(pk=citacion.pk)
+            estado = get_goods_receipt_draft_guide_status(citacion)
+            if estado.get('sent') or estado.get('outcome_unknown'):
+                return {'success': False, 'status': estado,
+                        'message': 'Ya existe un borrador o un intento pendiente de conciliación SAP.'}
+            detalle = _latest_detail(bloqueada)
+            linea = preview['payload']['DocumentLines'][0]
+            peso, _ = convertir_peso_guia_kg_a_unidad_linea_sap(
+                _dato_valor(bloqueada, CAMPO_PESO_INFORMADO_GUIA), linea['UoMCode'])
+            from apps.home.services.saldo_peso_guia import linea_guardada
+            try:
+                base = linea_guardada(bloqueada, linea['BaseEntry'], linea['ItemCode'])
+                if (_validar_destino_borrador_sbh(detalle) != linea['WarehouseCode']
+                        or _resolve_doc_entry(bloqueada, detalle) != linea['BaseEntry']
+                        or detalle.CDO_CCODIGO_SAP != linea['ItemCode']
+                        or (base is not None and base != linea['BaseLine'])
+                        or peso != _as_decimal(linea['Quantity'])):
+                    raise ValueError('La planificación o la guía cambió durante la preparación del borrador.')
+            except (ValueError, KeyError, TypeError) as exc:
+                return {'success': False, 'message': str(exc), 'status': estado}
+            _save_guide_send_log(citacion, user, success=False, company_db=config.company_db,
+                                 sap_username=config.username, payload=preview['payload'],
+                                 sap_error={'error': 'Creación pendiente de confirmar en SAP.', 'outcome_unknown': True})
     print(
         f"\n[Borrador SAP][Peso guia][Enviar QA] citacion={citacion.id} "
         f"empresa={citacion.EP_NID_id} origen_cantidad=peso_guia "
@@ -3245,15 +3335,21 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         str(folio_source.get("estanque_destino") or ""),
     )
 
+    post_iniciado = False
     try:
         client.login()
+        post_iniciado = True
         sap_response = client.post_draft(preview["payload"])
         status_code = sap_response.get("status_code")
         response_payload = sap_response.get("data") or {}
+        if borrador_sbh and not _clean_int(response_payload.get('DocEntry')):
+            raise SapServiceLayerProbeError('SAP no informó DocEntry. Conciliar la creación antes de reintentar.')
         print("[Borrador SAP][Peso guia][Enviar QA] Respuesta SAP:")
         print(json.dumps(response_payload, indent=2, ensure_ascii=False))
     except HTTPError as exc:
         error_data = _extract_sap_error(exc)
+        if borrador_sbh and post_iniciado and (not error_data.get('status_code') or int(error_data['status_code']) >= 500):
+            error_data['outcome_unknown'] = True
         print("[Borrador SAP][Peso guia][Enviar QA] Error SAP:")
         print(json.dumps(error_data, indent=2, ensure_ascii=False))
         _save_guide_send_log(
@@ -3282,6 +3378,8 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         }
     except SapServiceLayerProbeError as exc:
         error_data = {"error": str(exc)}
+        if borrador_sbh and post_iniciado:
+            error_data['outcome_unknown'] = True
         print(json.dumps(error_data, indent=2, ensure_ascii=False))
         _save_guide_send_log(
             citacion,
