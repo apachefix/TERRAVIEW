@@ -7,6 +7,8 @@ from apps.home.models import OPERACION_PLANTA_LOG
 from apps.home.services.saldo_peso_guia import linea_guardada
 from . import recepcion_valorizacion as comercial
 from . import sap_recepcion as sap
+from .document_destination import validate_citation_destination
+from .sap_config import SapConfigError
 from .service_layer_probe import SapServiceLayerProbeError
 
 
@@ -49,6 +51,53 @@ def referencia(citacion, draft):
         raise ValueError('El borrador registrado no coincide con el pedido, línea, artículo o destino de planificación.')
     return docentry, {'LineNum': 0, 'BaseType': 22, 'BaseEntry': pedido,
                       'BaseLine': base_line, 'ItemCode': item, 'WarehouseCode': destino}
+
+
+class ConciliacionDestinoDescarga(ValueError):
+    """La descarga requiere conciliar el destino con su borrador existente."""
+
+
+def verificar_destino_descarga(citacion, destino):
+    """Comprueba por lectura la bodega del Draft antes de preparar o iniciar descarga."""
+    draft = sap.get_goods_receipt_draft_guide_status(citacion)
+    docentry = sap._clean_int(draft.get('docentry'))
+    if not draft.get('sent') or not docentry:
+        raise ConciliacionDestinoDescarga('Debe conciliar el borrador SAP de recepción antes de avanzar a descarga.')
+    client = None
+    try:
+        validate_citation_destination(citacion)
+        lineas = (draft.get('request_json') or {}).get('DocumentLines') or []
+        if len(lineas) == 1:
+            bodega_registrada = sap._clean_text(lineas[0].get('WarehouseCode'))
+            if bodega_registrada and bodega_registrada != destino:
+                raise ValueError(f'El destino confirmado es {destino} y la bodega registrada es {bodega_registrada}.')
+        docentry, identidad = referencia(citacion, draft)
+        if identidad['WarehouseCode'] != destino:
+            raise ValueError('El destino confirmado cambió durante la preparación de la descarga.')
+        client = sap.SapServiceLayerClient(sap.load_config(citacion.EP_NID_id))
+        client.login()
+        documento = client.get_json(f'Drafts({docentry})', 'Verificación de bodega SAP antes de descarga')
+        lineas = documento.get('DocumentLines') or []
+        if (sap._clean_int(documento.get('DocEntry')) != docentry
+                or documento.get('DocumentStatus') != 'bost_Open'
+                or str(documento.get('DocObjectCode', '20')) not in {'20', 'oPurchaseDeliveryNotes'}
+                or len(lineas) != 1):
+            raise ValueError('SAP no devolvió el borrador de recepción abierto esperado.')
+        linea = lineas[0]
+        bodega_sap = sap._clean_text(linea.get('WarehouseCode'))
+        if bodega_sap != destino:
+            raise ValueError(f'El destino confirmado es {destino} y la bodega SAP es {bodega_sap or "sin informar"}.')
+        if (any(sap._clean_int(linea.get(campo)) != identidad[campo]
+                for campo in ('LineNum', 'BaseType', 'BaseEntry', 'BaseLine'))
+                or sap._clean_text(linea.get('ItemCode')) != identidad['ItemCode']):
+            raise ValueError('La línea del borrador SAP no corresponde al pedido y artículo de la citación.')
+        return docentry
+    except (ValueError, KeyError, TypeError, HTTPError, SapServiceLayerProbeError, SapConfigError) as exc:
+        mensaje = sap._sap_error_short_message(_error(exc))
+        raise ConciliacionDestinoDescarga(f'Concilie el borrador SAP #{docentry} antes de avanzar a descarga. {mensaje}') from exc
+    finally:
+        if client:
+            client.logout()
 
 
 def vigencia(citacion, draft, respuesta):

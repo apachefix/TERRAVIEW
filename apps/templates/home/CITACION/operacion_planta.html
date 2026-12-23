@@ -7320,7 +7320,7 @@
             data: {
                 sitio_descarga: sitio,
                 bomba_descarga: bomba,
-                estanque_destino: estanque,
+                ...(estanqueConfirmado ? {} : {estanque_destino: estanque}),
                 observaciones_descarga: observaciones,
                 _empresa_id: OPERACION_PLANTA_EMPRESA_ID,
                 empresa_id: OPERACION_PLANTA_EMPRESA_ID

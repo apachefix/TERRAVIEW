@@ -1,11 +1,14 @@
 import json
+import re
 from contextlib import ExitStack
 from copy import deepcopy
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.template import Context, Template
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 from requests import HTTPError, Response
@@ -22,9 +25,11 @@ from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerProbeErr
 
 class SapSimulado:
     def __init__(self, unidad):
+        self.docentry = 990295
         self.draft = None
         self.posts = []
         self.patches = []
+        self.lecturas = []
         self.rechazar = False
         self.perder_respuesta = False
         self.perder_lectura = False
@@ -43,10 +48,11 @@ class SapSimulado:
         pass
 
     def get_json(self, path, context):
+        self.lecturas.append(path)
         if path == 'PurchaseOrders(6866)':
             return {'DocEntry': 6866, 'CardCode': 'P0001', 'DocCurrency': 'USD',
                     'DiscountPercent': 3, 'DocumentLines': [deepcopy(self.linea)]}
-        if path == 'Drafts(990295)':
+        if path == f'Drafts({self.docentry})':
             if self.lectura_perdida:
                 self.lectura_perdida = False
                 raise SapServiceLayerProbeError('Lectura perdida')
@@ -60,14 +66,14 @@ class SapSimulado:
     def post_draft(self, payload):
         self.posts.append(deepcopy(payload))
         assert self.draft is None, 'Borrador duplicado'
-        self.draft = {**deepcopy(payload), 'DocEntry': 990295, 'DocNum': 990295, 'DocumentStatus': 'bost_Open'}
+        self.draft = {**deepcopy(payload), 'DocEntry': self.docentry, 'DocNum': self.docentry, 'DocumentStatus': 'bost_Open'}
         self.calcular_neto()
         if self.perder_creacion:
             raise SapServiceLayerProbeError('Respuesta POST perdida')
         return {'status_code': 201, 'data': deepcopy(self.draft)}
 
     def patch_draft(self, docentry, payload, *, replace_collections):
-        assert docentry == 990295 and not replace_collections
+        assert docentry == self.docentry and not replace_collections
         self.patches.append((docentry, deepcopy(payload)))
         if self.rechazar:
             respuesta = Response()
@@ -228,6 +234,141 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(self.citacion.CI_CESTADO, views.CIT_TERMINADO)
         self.assertEqual(self.remote.draft['DocumentStatus'], 'bost_Open')
         self.assertEqual(len(self.remote.posts), 1)
+
+    def preparar_descarga_confirmada(self, codigo, almacen, destino, con_calidad=True):
+        self.preparar(codigo, almacen, destino, 'MT')
+        self.remote.docentry = 3577
+        self.assertEqual(self.guia(20000).status_code, 200)
+        creacion = self.crear(almacen, destino)
+        self.assertEqual(creacion.status_code, 200, creacion.content)
+        avance = self.peticion(views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA,
+                              {'almacen': almacen, 'estanque': destino, 'documentos_revisados': '1'})
+        self.assertEqual(avance.status_code, 200, avance.content)
+        self.stack.enter_context(patch.object(views, 'citacion_habilitada_operacion', return_value=True))
+        self.stack.enter_context(patch.object(views, 'usuario_es_operacion_planta', return_value=True))
+        self.stack.enter_context(patch.object(views, 'usuario_puede_paso_operacion', return_value=True))
+        self.stack.enter_context(patch.object(views, 'usuario_puede_acceder_operacion_planta_empresa', return_value=True))
+        paso_descarga = views.PASO_RESULTADO_CALIDAD if con_calidad else views.PASO_CICLO_DESCARGA
+        for paso, _ in views.obtener_pasos_operacion_citacion(self.citacion)[1]:
+            if paso == paso_descarga:
+                break
+            self.log(paso)
+        if con_calidad:
+            views._registrar_resultado_calidad(self.citacion, self.user, 'APROBADO')
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], paso_descarga)
+        self.assertIsNone(views.obtener_dato_estanque_operacional(self.citacion))
+        return views._payload_preparacion_descarga(self.citacion)
+
+    def guardar_descarga(self, **datos):
+        return self.peticion(views.ajax_operacion_planta_guardar_preparacion_descarga, {
+            'sitio_descarga': 'Sitio 2', 'bomba_descarga': 'Bomba 3',
+            'observaciones_descarga': 'Conexiones revisadas', **datos,
+        })
+
+    def test_40295_preparacion_descarga_con_destino_confirmado_y_borrador_3577(self):
+        preparacion = self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18')
+        self.assertEqual(preparacion['estanque_destino'], 'CISTER18')
+        self.assertTrue(preparacion['estanque_solo_lectura'])
+        html = Path('apps/templates/home/CITACION/operacion_planta.html').read_text(encoding='utf-8')
+        inicio = html.index('<div class="op-discharge-grid">')
+        fin = html.index('{% if paso.preparacion_descarga.usuario %}', html.index('<div class="op-discharge-observations">', inicio))
+        bloque = Template(html[inicio:fin]).render(Context({'paso': {
+            'activo': True, 'puede_editar': True, 'puede_guardar_observacion': True,
+            'preparacion_descarga': preparacion, 'sitios_descarga': ['Sitio 2'], 'bombas_descarga': ['Bomba 3'],
+        }}))
+        input_destino = re.search(r'<input[^>]*class="form-control prep-estanque-destino"[^>]*>', bloque).group()
+        self.assertIn('value="CISTER18"', input_destino)
+        self.assertIn('readonly', input_destino)
+        self.assertNotIn('disabled', re.search(r'<select[^>]*prep-sitio-descarga[^>]*>', bloque).group())
+        self.assertNotIn('disabled', re.search(r'<select[^>]*prep-bomba-descarga[^>]*>', bloque).group())
+        self.assertNotIn('readonly', re.search(r'<textarea[^>]*prep-observaciones-descarga[^>]*>', bloque).group())
+
+        antes = deepcopy(self.remote.draft)
+        rechazo = self.guardar_descarga(estanque_destino='CISTER19')
+        self.assertEqual(rechazo.status_code, 409, rechazo.content)
+        self.assertIn('CISTER18', json.loads(rechazo.content)['message'])
+        self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_RESULTADO_CALIDAD)
+        self.assertEqual(self.remote.draft, antes)
+
+        guardado = self.guardar_descarga()
+        self.assertEqual(guardado.status_code, 200, guardado.content)
+        metadata = views._leer_metadata_preparacion_descarga(self.citacion)
+        self.assertEqual(metadata['estanque_destino'], 'CISTER18')
+        self.assertEqual(metadata['borrador_docentry_verificado'], 3577)
+        self.assertFalse(metadata['estanque_modificado'])
+        self.assertEqual(metadata['sitio_descarga'], 'Sitio 2')
+        self.assertEqual(metadata['bomba_descarga'], 'Bomba 3')
+        self.assertEqual(metadata['observaciones_descarga'], 'Conexiones revisadas')
+        self.assertIn('Drafts(3577)', self.remote.lecturas)
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_CICLO_DESCARGA)
+        self.assertEqual(self.remote.draft, antes)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], 'CISTER18')
+        self.assertEqual(len(self.remote.posts), 1)
+        self.assertFalse(self.remote.patches)
+
+    def test_40295_bodega_sap_distinta_bloquea_avance_y_permite_conciliar(self):
+        self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18')
+        self.remote.draft['DocumentLines'][0]['WarehouseCode'] = 'CISTER19'
+        rechazo = self.guardar_descarga()
+        self.assertEqual(rechazo.status_code, 409, rechazo.content)
+        mensaje = json.loads(rechazo.content)['message']
+        for texto in ('Concilie', '3577', 'CISTER18', 'CISTER19'):
+            self.assertIn(texto, mensaje)
+        self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_RESULTADO_CALIDAD)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], 'CISTER19')
+        self.remote.draft['DocumentLines'][0]['WarehouseCode'] = 'CISTER18'
+        self.assertEqual(self.guardar_descarga().status_code, 200)
+        self.assertFalse(self.remote.patches)
+
+    def test_destino_planificacion_cambia_respecto_del_borrador_registrado(self):
+        self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18')
+        self.detalle.CDO_CESTANQUE_DESTINO = 'CISTER19'
+        self.detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        resultado = self.guardar_descarga()
+        self.assertEqual(resultado.status_code, 409, resultado.content)
+        mensaje = json.loads(resultado.content)['message']
+        for texto in ('Concilie', '3577', 'CISTER18', 'CISTER19'):
+            self.assertIn(texto, mensaje)
+        self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], 'CISTER18')
+        self.assertFalse(self.remote.patches)
+
+    def test_patio_con_calidad_destino_confirmado(self):
+        preparacion = self.preparar_descarga_confirmada('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF')
+        self.assertTrue(preparacion['estanque_solo_lectura'])
+        self.assertEqual(preparacion['estanque_destino'], 'PATIO_LF')
+        self.assertEqual(self.guardar_descarga(estanque_destino='PATIO_CA').status_code, 409)
+        self.assertEqual(self.guardar_descarga(estanque_destino='PATIO_LF').status_code, 200)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], 'PATIO_LF')
+        self.assertFalse(self.remote.patches)
+
+    def test_patio_sin_calidad_verifica_destino_en_inicio_ciclo(self):
+        preparacion = self.preparar_descarga_confirmada('RECEPCION_PATIO_LF_SIN_CALIDAD', 'PATIO SBH', 'PATIO_LF', con_calidad=False)
+        self.assertTrue(preparacion['estanque_solo_lectura'])
+        self.assertEqual(preparacion['estanque_destino'], 'PATIO_LF')
+        datos = {'tipo_descarga': 'Descarga Patio LF'}
+        rechazo = self.peticion(views.ajax_operacion_planta_iniciar_ciclo_descarga, {**datos, 'estanque_destino': 'PATIO_CA'})
+        self.assertEqual(rechazo.status_code, 409, rechazo.content)
+        self.remote.draft['DocumentLines'][0]['WarehouseCode'] = 'PATIO_CA'
+        rechazo = self.peticion(views.ajax_operacion_planta_iniciar_ciclo_descarga, datos)
+        self.assertEqual(rechazo.status_code, 409, rechazo.content)
+        self.assertIsNone(views._leer_metadata_ciclo_descarga(self.citacion))
+        self.remote.draft['DocumentLines'][0]['WarehouseCode'] = 'PATIO_LF'
+        inicio = self.peticion(views.ajax_operacion_planta_iniciar_ciclo_descarga, datos)
+        self.assertEqual(inicio.status_code, 200, inicio.content)
+        self.assertTrue(views._payload_ciclo_descarga(self.citacion)['iniciada'])
+        self.assertFalse(self.remote.patches)
+
+    def test_lectura_sap_fallida_no_avanza_preparacion(self):
+        self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18')
+        self.remote.lectura_perdida = True
+        rechazo = self.guardar_descarga()
+        self.assertEqual(rechazo.status_code, 409, rechazo.content)
+        self.assertIn('Concilie el borrador SAP #3577', json.loads(rechazo.content)['message'])
+        self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
+        self.assertEqual(self.guardar_descarga().status_code, 200)
 
     def test_40295_trasvasije_mt_y_saldo_cierre(self):
         self.operacion('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')

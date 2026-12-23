@@ -212,6 +212,7 @@ from apps.integrations.sap_b1.sap_recepcion import (
     resolver_datos_documentales_recepcion,
     resolver_bodega_virtual_prosesa,
 )
+from apps.integrations.sap_b1 import recepcion_borrador_sbh
 from .sap_recepcion_new_jersey import (
     build_purchase_delivery_note_new_jersey_p1,
     get_purchase_delivery_note_new_jersey_p1_status,
@@ -22450,6 +22451,35 @@ def _obtener_estanque_confirmado_recepcion_estanque_sbh(citacion):
     return confirmado
 
 
+def _estado_destino_descarga_borrador_sbh(citacion):
+    """El destino confirmado por C/D procede del detalle de planificación vigente."""
+    detalle = getattr(citacion, 'detalle_operacional', None)
+    planificado = str(getattr(detalle, 'CDO_CESTANQUE_DESTINO', '') or '').strip()
+    dato = obtener_dato_estanque_operacional(citacion)
+    eta3 = str(getattr(dato, 'DO_CVALOR', '') or '').strip()
+    confirmado = bool(eta3 or SYSLOGGER.objects.filter(
+        LOG_COPERACION='ENVIA_CD_NEXT', LOG_CADD1=str(citacion.id),
+    ).exists() or get_goods_receipt_draft_guide_status(citacion).get('sent'))
+    destino = planificado if confirmado and validar_destino_borrador_recepcion(
+        getattr(detalle, 'CDO_CALMACEN_DESTINO', ''), planificado,
+    ) else ''
+    return {'confirmado': confirmado, 'destino': destino, 'eta3': eta3}
+
+
+def _validar_destino_descarga_borrador_sbh(citacion, estado, destino_enviado=None):
+    destino = estado['destino']
+    if not destino:
+        raise recepcion_borrador_sbh.ConciliacionDestinoDescarga(
+            'No existe una bodega válida confirmada en planificación. Concilie el destino antes de descargar.')
+    if destino_enviado is not None and str(destino_enviado).strip() != destino:
+        raise recepcion_borrador_sbh.ConciliacionDestinoDescarga(
+            f'El estanque confirmado es {destino}. No puede modificarlo en la preparación de descarga.')
+    if estado['eta3'] and estado['eta3'] != destino:
+        raise recepcion_borrador_sbh.ConciliacionDestinoDescarga(
+            f'Concilie el estanque confirmado por Asistente C/D ({estado["eta3"]}) con el destino de planificación ({destino}).')
+    return recepcion_borrador_sbh.verificar_destino_descarga(citacion, destino)
+
+
 def _lote_contenedor_revision_new_jersey_p1(citacion):
     """Identificador real opcional de P1, sin usar grupos ni lotes SAP."""
     if not es_recepcion_new_jersey_p1(citacion):
@@ -22546,6 +22576,11 @@ def _payload_preparacion_descarga(citacion):
         _obtener_estanque_confirmado_recepcion_estanque_sbh(citacion)
         if estanque_solo_lectura else ''
     )
+    if es_recepcion_borrador_sbh(citacion):
+        estado_destino = _estado_destino_descarga_borrador_sbh(citacion)
+        if estado_destino['confirmado']:
+            estanque_solo_lectura = True
+            estanque_confirmado = estado_destino['destino']
     if metadata:
         return {
             'sitio_descarga': metadata.get('sitio_descarga') or '',
@@ -22573,7 +22608,10 @@ def _payload_preparacion_descarga(citacion):
             if estanque_solo_lectura
             else _obtener_estanque_destino_operacion(citacion)
         ),
-        'estanque_anterior': _obtener_estanque_destino_operacion(citacion),
+        'estanque_anterior': (
+            estanque_confirmado if estanque_solo_lectura and es_recepcion_borrador_sbh(citacion)
+            else _obtener_estanque_destino_operacion(citacion)
+        ),
         'estanque_solo_lectura': estanque_solo_lectura,
         'observaciones_descarga': observacion_independiente,
         'usuario': '',
@@ -22586,25 +22624,32 @@ def _registrar_preparacion_descarga(citacion, usuario, sitio_descarga, bomba_des
     bomba_descarga = str(bomba_descarga or '').strip()
     observaciones_descarga = str(observaciones_descarga or '').strip()
 
-    if usa_operacion_estanque_sbh(citacion):
+    estanque_solo_lectura = usa_operacion_estanque_sbh(citacion)
+    estado_destino = _estado_destino_descarga_borrador_sbh(citacion) if es_recepcion_borrador_sbh(citacion) else None
+    borrador_verificado = None
+    if estanque_solo_lectura:
         # El POST no es fuente de verdad: se resuelve nuevamente desde BD.
         estanque_destino = _obtener_estanque_confirmado_recepcion_estanque_sbh(citacion)
         if not estanque_destino:
             raise ValueError('No existe un estanque destino confirmado para esta recepciÃ³n.')
-    else:
+    elif not (estado_destino and estado_destino['confirmado']):
         estanque_destino = str(estanque_destino or '').strip()
 
     if sitio_descarga not in [f'Sitio {i}' for i in range(1, 7)]:
         raise ValueError('Debe seleccionar sitio de descarga.')
     if bomba_descarga not in [f'Bomba {i}' for i in range(1, 7)]:
         raise ValueError('Debe seleccionar bomba de descarga.')
+    if estado_destino and estado_destino['confirmado']:
+        borrador_verificado = _validar_destino_descarga_borrador_sbh(citacion, estado_destino, estanque_destino)
+        estanque_destino = estado_destino['destino']
+        estanque_solo_lectura = True
     if not estanque_destino:
         raise ValueError('Debe indicar estanque destino.')
 
     campo = _obtener_campo_preparacion_descarga(citacion, usuario)
     estanque_anterior = (
         estanque_destino
-        if usa_operacion_estanque_sbh(citacion)
+        if estanque_solo_lectura
         else _obtener_estanque_destino_operacion(citacion)
     )
     ahora = timezone.now()
@@ -22634,6 +22679,8 @@ def _registrar_preparacion_descarga(citacion, usuario, sitio_descarga, bomba_des
         'citacion_id': citacion.id,
         'paso_operacion': PASO_RESULTADO_CALIDAD,
     }
+    if borrador_verificado is not None:
+        metadata['borrador_docentry_verificado'] = borrador_verificado
     dato, _ = DATO_OPERACION.objects.update_or_create(
         CI_NID=citacion,
         CAMP_NID=campo,
@@ -24166,15 +24213,15 @@ def _perfil_log_ciclo_descarga(citacion, usuario):
     return 'SALA CONTROL'
 
 
-def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None):
-    if es_citacion_recepcion_terramar(citacion) or sbh_ruta_calidad.estado(citacion)['aplica']:
+def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None, estanque_destino=None):
+    if es_citacion_recepcion_terramar(citacion) or sbh_ruta_calidad.estado(citacion)['aplica'] or es_recepcion_borrador_sbh(citacion):
         with transaction.atomic():
             citacion = _recargar_citacion_bloqueada_operacion(citacion)
-            return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga, bomba_descarga)
+            return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga, bomba_descarga, estanque_destino)
     return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga)
 
 
-def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None):
+def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None, estanque_destino=None):
     if (es_recepcion_terramar_bodega_externa_operacion(citacion)
             and not usa_ciclo_historico_recepcion_terramar_bodega_externa(citacion)):
         if obtener_paso_activo_operacion(citacion)[0] != PASO_CICLO_DESCARGA:
@@ -24202,6 +24249,13 @@ def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_d
         if es_citacion_recepcion_terramar(citacion):
             raise OperacionPlantaDuplicada('La descarga ya fue iniciada.')
         return metadata
+
+    if es_recepcion_borrador_sbh(citacion):
+        if obtener_paso_activo_operacion(citacion)[0] != PASO_CICLO_DESCARGA:
+            raise ValueError('Ciclo Descarga no es la etapa activa.')
+        estado_destino = _estado_destino_descarga_borrador_sbh(citacion)
+        if estado_destino['confirmado']:
+            _validar_destino_descarga_borrador_sbh(citacion, estado_destino, estanque_destino)
 
     ruta_patio = sbh_ruta_calidad.estado(citacion)
     if ruta_patio['aplica']:
@@ -37711,6 +37765,10 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
 
     try:
         with transaction.atomic():
+            if es_recepcion_borrador_sbh(citacion):
+                citacion = _recargar_citacion_bloqueada_operacion(citacion)
+                if obtener_paso_activo_operacion(citacion)[0] != PASO_RESULTADO_CALIDAD:
+                    return JsonResponse({'success': False, 'message': 'Resultado Calidad ya no es la etapa activa.'}, status=409)
             metadata = _registrar_preparacion_descarga(
                 citacion,
                 request.user,
@@ -37729,6 +37787,8 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
                 OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
                 OPL_COBSERVACION=metadata.get('observaciones_descarga') or ''
             )
+    except recepcion_borrador_sbh.ConciliacionDestinoDescarga as e:
+        return JsonResponse({'success': False, 'message': str(e)}, status=409)
     except ValueError as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=400)
     except Exception as e:
@@ -38738,11 +38798,16 @@ def ajax_operacion_planta_iniciar_ciclo_descarga(request, pk):
                 citacion, request.user, tipo_descarga,
                 request.POST.get('sitio_descarga'), request.POST.get('bomba_descarga'),
             )
+        elif es_recepcion_borrador_sbh(citacion):
+            metadata = _iniciar_ciclo_descarga(citacion, request.user, tipo_descarga,
+                                               estanque_destino=request.POST.get('estanque_destino'))
         else:
             metadata = _iniciar_ciclo_descarga(citacion, request.user, tipo_descarga)
     except PermissionError as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=403)
     except OperacionPlantaDuplicada as e:
+        return JsonResponse({'success': False, 'message': str(e)}, status=409)
+    except recepcion_borrador_sbh.ConciliacionDestinoDescarga as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=409)
     except ValueError as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=400)
