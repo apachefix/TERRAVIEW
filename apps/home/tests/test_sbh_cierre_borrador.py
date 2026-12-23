@@ -90,7 +90,8 @@ class CierreBorradorTests(TransactionTestCase):
         self.assertEqual(Decimal(datos['ajuste']['diferencia']), Decimal('-2'))
         self.assertEqual(Decimal(datos['ajuste']['ultimo_ajustado']), Decimal('10'))
         self.assertFalse(datos['ajuste']['pendiente'])
-        self.assertIn('2000 kg de saldo insuficiente', datos['error_saldo'])
+        self.assertIn('2000 kg de saldo insuficiente', datos['aviso_saldo'])
+        self.assertTrue(datos['bloquea_autorizacion'])
 
     def test_excedente_sin_confirmacion_bloquea_autorizacion_sin_escribir_sap(self):
         self.citacion.CI_CNUMERODOCUMENTO = '123'

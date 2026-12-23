@@ -5057,7 +5057,7 @@
                                                 {% for fila in paso.ingreso_sbh_preparacion_cierre.lotes_preparados.filas %}<tr><td>{{ fila.codigo }}</td><td>{{ fila.original }} {{ fila.unidad_original|default:paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.ajustada }} {{ paso.ingreso_sbh_preparacion_cierre.lotes_preparados.unidad }}</td><td>{{ fila.elaboracion }}</td><td>{{ fila.vencimiento }}</td><td>{{ fila.sui }}</td><td>{{ fila.item_serna }}</td></tr>{% endfor %}
                                                 </tbody></table></div>
                                                 {% else %}<div class="alert alert-warning mt-2 mb-0">Confirme el uso del peso de romana y la distribución propuesta antes de autorizar la salida.</div>{% endif %}
-                                                {% if paso.ingreso_sbh_preparacion_cierre.error_saldo %}<div class="alert alert-danger mt-2" role="alert">{{ paso.ingreso_sbh_preparacion_cierre.error_saldo }}</div>{% endif %}
+                                                {% if paso.ingreso_sbh_preparacion_cierre.aviso_saldo %}<div class="alert alert-warning mt-2" role="alert">{{ paso.ingreso_sbh_preparacion_cierre.aviso_saldo }} SAP validará la cantidad de romana al contabilizar el ingreso.</div>{% endif %}
                                                 {% endif %}
                                                 {% endif %}
                                                 {% else %}
@@ -7186,6 +7186,10 @@
             ? `Lote ${d.lote}: enviada ${d.enviada}; grabada en SAP ${d.grabada}.`
             : `Lote ${d.lote}: enviada ${d.enviada}; ${d.motivo}`).join('\n');
         const advertir = diferencias.length && response.fechas_sap_informativas !== true;
+        if (response.aviso_saldo) {
+            return Swal.fire({icon: 'warning', title: 'Salida autorizada con aviso de saldo',
+                text: [response.message, response.aviso_saldo, advertir ? detalle : ''].filter(Boolean).join('\n')});
+        }
         return Swal.fire({ icon: advertir ? 'warning' : 'success',
             title: advertir ? 'Salida autorizada con advertencias de fechas' : 'Salida autorizada',
             text: advertir ? `${response.message}\n${detalle}` : response.fechas_sap_informativas === true
@@ -7814,8 +7818,9 @@
         const titulo = pendiente ? 'Pendiente de conciliación'
             : response.failure_stage === 'SAP_RECHAZO' ? 'SAP rechazó la operación'
             : response.failure_stage === 'DETALLE_LOTES' ? 'TerraView: detalle de lotes no disponible' : 'No fue posible autorizar';
+        const mensaje = response.message || (pendiente ? 'No se pudo confirmar el resultado. Revise la conciliación antes de reintentar; no se reenviará automáticamente.' : 'No fue posible autorizar la salida.');
         return Swal.fire({icon: pendiente ? 'warning' : 'error', title: titulo,
-            text: response.message || (pendiente ? 'No se pudo confirmar el resultado. Revise la conciliación antes de reintentar; no se reenviará automáticamente.' : 'No fue posible autorizar la salida.')});
+            text: [mensaje, response.aviso_saldo].filter(Boolean).join('\n')});
     }
 
     function autorizarSalidaOperacion(box, recepcionConforme, control, confirmadoSap) {

@@ -166,7 +166,7 @@ def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
     }
 
 
-def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True):
+def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True, avisos_saldo=None):
     linea = _linea_confirmada(citacion, registro)
     cantidad, factor = sap.convertir_peso_guia_kg_a_unidad_linea_sap(
         peso_kg, linea.get('unitMsr'))
@@ -175,9 +175,14 @@ def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True):
     saldo = Decimal(str(linea.get('OpenQty') or 0))
     if cantidad <= 0:
         raise ValueError('La cantidad SAP debe ser positiva.')
-    if validar_saldo and (saldo <= 0 or cantidad > saldo):
+    if saldo <= 0 or cantidad > saldo:
         faltante = (cantidad - saldo) / factor
-        raise ValueError(f'La cantidad {cantidad} {linea["unitMsr"]} supera el saldo SAP {saldo} {linea["unitMsr"]}. El pedido tiene {format(faltante.normalize(), "f")} kg de saldo insuficiente.')
+        mensaje = (f'La cantidad {cantidad} {linea["unitMsr"]} supera el saldo SAP {saldo} {linea["unitMsr"]}. '
+                   f'El pedido tiene {format(faltante.normalize(), "f")} kg de saldo insuficiente.')
+        if validar_saldo:
+            raise ValueError(mensaje)
+        if avisos_saldo is not None:
+            avisos_saldo.append(mensaje)
     if cantidad.as_tuple().exponent < -6:
         raise ValueError('La cantidad SAP no puede tener más de seis decimales.')
     return cantidad, str(linea['unitMsr'])
@@ -223,11 +228,11 @@ def presentacion_cierre(citacion):
     vigente = False
     propuesta = []
     token = ''
-    error_saldo = ''
+    avisos_saldo = []
     if requisito is True and peso_efectivo is not None and registro:
         try:
             cantidad, unidad = _cantidad_validada(citacion, peso_efectivo, registro,
-                                                 validar_saldo=False)
+                                                 validar_saldo=False, avisos_saldo=avisos_saldo)
             detalle = apertura.cargar(citacion)
             ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
             fuentes = _fuentes_cierre(citacion, registro)
@@ -241,10 +246,6 @@ def presentacion_cierre(citacion):
             propuesta = [dict(lote=nombre, fila=numero, original=fila['cantidad'],
                               unidad_original=detalle['unidad'], ajustada=ajustada)
                          for (nombre, numero, fila), ajustada in zip(filas, ajuste['cantidades'])]
-            try:
-                _cantidad_validada(citacion, peso_efectivo, registro)
-            except Exception as exc:
-                error_saldo = str(exc)
         except Exception as exc:
             ajuste = {'pendiente': True, 'motivos': exc.messages if isinstance(exc, ValidationError) else [str(exc)]}
             vigente = False
@@ -259,8 +260,8 @@ def presentacion_cierre(citacion):
         'preparacion_vigente': vigente,
         'propuesta': propuesta,
         'token_confirmacion': token,
-        'error_saldo': error_saldo,
-        'bloquea_autorizacion': (requisito is True and (not vigente or bool(error_saldo))
+        'aviso_saldo': ' '.join(avisos_saldo),
+        'bloquea_autorizacion': (requisito is True and not vigente
                                  and (not registro or registro.estado in ('NUEVO', 'ERROR') and not registro.docentry)),
         'ajuste': ajuste,
         'ticket_folio': metadata.get('folio', ''),
@@ -479,7 +480,7 @@ def _lote_automatico(citacion, linea):
     _validar_lote_automatico(linea)
 
 
-def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True):
+def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True, avisos_saldo=None):
     if requiere_apertura is ...:
         requiere_apertura = apertura.requisito(citacion, solo_planificacion=final)
     if requiere_apertura is None:
@@ -487,7 +488,8 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
     peso_final = peso_efectivo_kg(citacion) if final else None
     unidad_confirmada = ''
     if final:
-        cantidad_validada, unidad_confirmada = _cantidad_validada(citacion, peso_final, validar_saldo=validar_saldo)
+        cantidad_validada, unidad_confirmada = _cantidad_validada(
+            citacion, peso_final, validar_saldo=validar_saldo, avisos_saldo=avisos_saldo)
     preview = sap.build_goods_receipt_draft_preview(citacion, origen_cantidad=sap.ORIGEN_CANTIDAD_PESO_GUIA,
                                                    cantidad_informada=peso_final,
                                                    lotes_locales=requiere_apertura is True)
@@ -1098,7 +1100,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             verificacion_comercial = intento.preparacion.get('verificacion_valorizacion') or {}
             if (intento.estado == 'CONFIRMADO' and verificacion_comercial.get('verificada')
                     and str(verificacion_comercial.get('docentry')) == str(intento.docentry)):
+                aviso_saldo = intento.preparacion.get('aviso_saldo_cierre')
                 return {'success': True, 'docentry': intento.docentry, 'reused': True,
+                        **({'aviso_saldo': aviso_saldo} if aviso_saldo else {}),
                         'advertencias_fechas': _advertencias_fechas(intento)}
             nuevo = intento.estado in ('NUEVO', 'ERROR') and not intento.docentry
             conciliar_antes = (intento.preparacion.get('lote_automatico_cierre')
@@ -1148,9 +1152,13 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     if ajuste['pendiente'] or preparada.get('token') != huella({'fuentes': preparada['fuentes'], 'ajuste': ajuste}):
                         raise ValueError('La distribución cambió. Confirme nuevamente el peso de romana.')
                     codigos = [lote['BatchNumber'] for lote in preparada['batch_numbers']]
-                    intento.payload = construir(c, codigos_candidatos=codigos, final=True, requiere_apertura=requisito)
+                    avisos_saldo = []
+                    intento.payload = construir(c, codigos_candidatos=codigos, final=True,
+                                                 requiere_apertura=requisito, validar_saldo=False,
+                                                 avisos_saldo=avisos_saldo)
                     if intento.payload['DocumentLines'][0].get('BatchNumbers') != preparada['batch_numbers']:
                         raise ValueError('Los lotes preparados cambiaron. Prepare nuevamente los lotes SAP.')
+                    intento.preparacion['aviso_saldo_cierre'] = ' '.join(avisos_saldo)
                 else:
                     intento.payload = construir(c, final=True, requiere_apertura=requisito)
                     linea = intento.payload['DocumentLines'][0]
@@ -1276,13 +1284,17 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             estado='CONFIRMADO', docentry=docentry, respuesta=documento,
             preparacion=preparacion, error='',
         )
+        aviso_saldo = intento.preparacion.get('aviso_saldo_cierre')
         return {'success': True, 'docentry': docentry,
+                **({'aviso_saldo': aviso_saldo} if aviso_saldo else {}),
                 'advertencias_fechas': advertencias}
     except Exception as exc:
         mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        aviso_saldo = ''
         # Un ingreso identificado conserva su DocEntry y queda pendiente de
         # revisión si falla una lectura o una verificación posterior.
         if envio_iniciado or docentry_conocido:
+            aviso_saldo = intento.preparacion.get('aviso_saldo_cierre', '')
             respuesta_http = exc.response if isinstance(exc, HTTPError) else None
             codigo_http = respuesta_http.status_code if respuesta_http is not None else None
             error_sap = {}
@@ -1342,6 +1354,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     registro.estado = 'ERROR' if rechazo else 'INCIERTO'
                     registro.error = mensaje
                     registro.save(update_fields=['estado', 'error', 'preparacion', 'docentry', 'respuesta', 'actualizado'])
-        return {'success': False, 'message': mensaje, 'docentry': docentry_conocido}
+        return {'success': False, 'message': mensaje, 'docentry': docentry_conocido,
+                **({'aviso_saldo': aviso_saldo} if aviso_saldo else {})}
     finally:
         client.logout()

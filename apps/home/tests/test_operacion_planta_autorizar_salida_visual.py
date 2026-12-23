@@ -360,14 +360,16 @@ class AutorizarSalidaVisualTests(SimpleTestCase):
         bloque = Template(inicio + self.source.split(inicio, 1)[1].split(fin, 1)[0])
         paso = {'activo': True, 'puede_editar': True, 'ingreso_sbh_preparacion_cierre': {
             'peso_ticket_kg': '22050', 'peso_efectivo_kg': '22050', 'ticket_folio': '356076',
-            'requiere_apertura': True, 'preparacion_vigente': True, 'bloquea_autorizacion': True,
+            'requiere_apertura': True, 'preparacion_vigente': True, 'bloquea_autorizacion': False,
             'lotes_preparados': {'usuario': 'recepcion', 'folio_sal': '356076', 'cantidad': '22.050', 'unidad': 'MT'},
-            'error_saldo': 'El pedido tiene 50 kg de saldo insuficiente.',
+            'aviso_saldo': 'El pedido tiene 50 kg de saldo insuficiente.',
         }}
         html = bloque.render(Context({'paso': paso}))
         self.assertIn('Peso de romana confirmado por recepcion', html)
         self.assertIn('SAL 356076', html)
         self.assertIn('50 kg de saldo insuficiente', html)
+        self.assertIn('alert-warning mt-2" role="alert">El pedido tiene 50 kg', html)
+        self.assertIn('SAP validará la cantidad de romana al contabilizar', html)
         boton = next(linea for linea in self.source.splitlines() if 'btn-autorizar-salida-terramar"' in linea)
         self.assertIn('paso.ingreso_sbh_preparacion_cierre.bloquea_autorizacion', boton)
 

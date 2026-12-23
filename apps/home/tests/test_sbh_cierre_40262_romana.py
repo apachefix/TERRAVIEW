@@ -13,11 +13,12 @@ from apps.home.services import ingreso_sap_sbh as s
 from apps.home.tests import test_sbh_cierre_sin_sui as fixtures
 
 
-class Cierre40262RomanaTests(TransactionTestCase):
+class CierreRomanaFixture:
     citacion_id = 40262
     borrador_id = 3600
     borrador_num = 13220
     guia = '60203'
+    folio_sal = '356076'
     destino = 'TK05'
     muestreo_patio = False
     sui = '123456'
@@ -44,7 +45,7 @@ class Cierre40262RomanaTests(TransactionTestCase):
         self.registro.preparacion['borrador_payload'] = copy.deepcopy(self.original)
         self.registro.save(update_fields=['preparacion'])
         ticket = json.loads(self.ticket.DO_CVALOR)
-        ticket['folio'] = '356076'
+        ticket['folio'] = self.folio_sal
         self.ticket.DO_CVALOR = json.dumps(ticket)
         self.ticket.save(update_fields=['DO_CVALOR'])
         with patch.object(s.apertura, 'puede_editar', return_value=True):
@@ -83,6 +84,8 @@ class Cierre40262RomanaTests(TransactionTestCase):
             token = s.presentacion_cierre(self.citacion)['token_confirmacion']
         return self.client.post(self.confirmar_url, {'token_confirmacion': token, '_empresa_id': 2})
 
+
+class Cierre40262RomanaTests(CierreRomanaFixture, TransactionTestCase):
     def test_40262_lote_a_ya_suma_sal(self):
         original = s.apertura.cargar(self.citacion)
         datos = s.presentacion_cierre(self.citacion)
@@ -201,24 +204,17 @@ class Cierre40262RomanaTests(TransactionTestCase):
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()
 
-    def test_saldo_insuficiente_conserva_confirmacion_y_bloquea_sap(self):
+    def test_saldo_insuficiente_conserva_confirmacion_y_avisa(self):
         self.saldo = 22
         self.linea_pedido['OpenQuantity'] = 22
         respuesta = self.confirmar_peso()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         datos = respuesta.json()['preparacion']
         self.assertTrue(datos['preparacion_vigente'])
-        self.assertTrue(datos['bloquea_autorizacion'])
-        self.assertIn('50 kg de saldo insuficiente', datos['error_saldo'])
-        respuesta = self.cerrar()
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertIn('50 kg de saldo insuficiente', respuesta.json()['message'])
-        self.client_sap.patch_json.assert_not_called()
-        self.client_sap.post_json.assert_not_called()
-        self.assertFalse(self._salidas().exists())
+        self.assertFalse(datos['bloquea_autorizacion'])
+        self.assertIn('50 kg de saldo insuficiente', datos['aviso_saldo'])
         self.assertTrue(s.presentacion_cierre(self.citacion)['preparacion_vigente'])
-        self.saldo = 23
-        self.linea_pedido['OpenQuantity'] = 23
         respuesta = self.cerrar()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('50 kg de saldo insuficiente', respuesta.json()['aviso_saldo'])
         self._confirmado()

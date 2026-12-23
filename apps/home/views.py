@@ -39806,6 +39806,7 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
         ),
         **({'salida_autorizada': True, 'sap_confirmado': estado_ingreso_sbh.get('estado') == 'CONFIRMADO' and bool(estado_ingreso_sbh.get('docentry')),
             'docentry': estado_ingreso_sbh.get('docentry')} if ingreso_sbh.aplica(citacion) else {}),
+        **({'aviso_saldo': envio['aviso_saldo']} if envio.get('aviso_saldo') else {}),
         'advertencias_fechas': diferencias_fechas,
         'fechas_sap_informativas': fechas_informativas,
         'autorizar_salida': metadata,

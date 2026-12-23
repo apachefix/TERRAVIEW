@@ -22,6 +22,7 @@ def main():
     return bool(DiscoverRunner(verbosity=1).run_tests(sys.argv[1:] or [
         'apps.home.tests.test_sbh_cierre_borrador',
         'apps.home.tests.test_sbh_cierre_40262_romana',
+        'apps.home.tests.test_sbh_cierre_40265_saldo_aviso',
         'apps.home.tests.test_operacion_planta_autorizar_salida_visual',
     ]))
 
