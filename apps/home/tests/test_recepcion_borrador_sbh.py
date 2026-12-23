@@ -102,7 +102,7 @@ class RecepcionBorradorSbhTests(TestCase):
         cls.plan = PLANIFICACION.objects.create(id=1489, US_NID=cls.user, EP_NID=cls.empresa, CAL_NID=calendario,
             PL_CTIPOCUPO='RECEPCION', PL_FFECHAINICIO=timezone.now(), PL_NCANTIDADCUPOS=1)
 
-    def preparar(self, codigo, almacen, destino, unidad):
+    def preparar(self, codigo, almacen, destino, unidad, *, simular_empresa=True):
         nombres = {'RECEPCION_TRASVASIJE': 'Recepcion Trasvasije',
                    'RECEPCION_PATIO_LF_CON_CALIDAD': 'Recepcion Patio LF con Calidad',
                    'RECEPCION_PATIO_LF_SIN_CALIDAD': 'Recepcion Patio LF sin Calidad'}
@@ -134,7 +134,9 @@ class RecepcionBorradorSbhTests(TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         mocks = [(sap, 'SapServiceLayerClient', self.remote), (sap, 'load_config', SimpleNamespace(company_db='SBO_TST_SBH_USD', username='sim')),
-                 (sap, '_draft_series', 17), (views, 'Verificar_empresa', 2)]
+                 (sap, '_draft_series', 17)]
+        if simular_empresa:
+            mocks.append((views, 'Verificar_empresa', 2))
         for objeto, metodo, valor in mocks:
             self.stack.enter_context(patch.object(objeto, metodo, return_value=valor))
         self.stack.enter_context(patch('apps.integrations.sap_b1.recepcion_valorizacion.configuracion_moneda', return_value={'moneda_local': 'USD', 'decimales': 2}))

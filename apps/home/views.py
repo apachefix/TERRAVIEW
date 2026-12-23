@@ -39823,6 +39823,9 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
             if es_recepcion_borrador_sbh(citacion):
                 citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
                 if ingreso_sbh.aplica_trasvasije(citacion):
+                    from apps.home.services.archivo_citacion import citacion_operable
+                    if not citacion_operable(citacion) or citacion.CI_FFECHATERMINO:
+                        return JsonResponse({'success': False, 'message': 'La citación ya no está vigente. Concilie el ingreso definitivo SAP.'}, status=409)
                     if not ingreso_sbh.trasvasije_verificado(citacion):
                         return JsonResponse({'success': False, 'message': 'Concilie el ingreso definitivo SAP con el último SAL confirmado.'}, status=409)
                     if OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
@@ -39852,6 +39855,13 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     except ValueError as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=400)
     except Exception as e:
+        if ingreso_sbh.aplica_trasvasije(citacion) and estado_ingreso_sbh.get('estado') == 'CONFIRMADO':
+            docentry = estado_ingreso_sbh['docentry']
+            logger.exception('No se pudo autorizar salida de Trasvasije %s con ingreso SAP %s', citacion.pk, docentry)
+            return JsonResponse({
+                'success': False, 'sap_confirmado': True, 'salida_autorizada': False, 'docentry': docentry,
+                'message': f'El ingreso SAP #{docentry} está verificado. No se pudo registrar la autorización local. Reintente Autorizar Salida.',
+            }, status=500)
         return JsonResponse({'success': False, 'message': f'No fue posible autorizar salida: {str(e)}'}, status=500)
 
     diferencias_fechas = envio.get('advertencias_fechas', [])

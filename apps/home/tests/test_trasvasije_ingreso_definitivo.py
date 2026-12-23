@@ -3,14 +3,20 @@ from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.test import TransactionTestCase
+from django.conf import settings
+from django.db import connection, IntegrityError
+from django.test import TransactionTestCase, override_settings
+from django.urls import reverse, resolve
+from django.utils import timezone
 from django.template import Context, Template
 from requests import HTTPError, Response
 
 from apps.home import views
-from apps.home.models import CITACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG
+from apps.home.models import CITACION, INGRESO_SAP_SBH, OPERACION_PLANTA_LOG, SYSLOGGER
+from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.home.services import ingreso_sap_sbh as ingreso
 from apps.home.tests.test_recepcion_borrador_sbh import RecepcionBorradorSbhTests, SapSimulado
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerProbeError
@@ -289,3 +295,171 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         self.detalle.CDO_BREQUIERE_APERTURA_LOTE = True
         self.detalle.save(update_fields=['CDO_BREQUIERE_APERTURA_LOTE'])
         self.assertFalse(ingreso.aplica_cierre(CITACION.objects.get(pk=self.citacion.pk)))
+
+
+class TrasvasijePostAutorizarTests(TransactionTestCase):
+    """POST real de #40295 con middleware, sesi?n y documentos reales."""
+    sap_simulado = SapConversionSimulado
+    preparar = RecepcionBorradorSbhTests.preparar
+    dato = RecepcionBorradorSbhTests.dato
+    log = RecepcionBorradorSbhTests.log
+    _hana = TrasvasijeIngresoDefinitivoTests._hana
+    estado = TrasvasijeIngresoDefinitivoTests.estado
+    assert_confirmado = TrasvasijeIngresoDefinitivoTests.assert_confirmado
+
+    def setUp(self):
+        import fitz
+
+        media = TemporaryDirectory(prefix='tv-trasvasije-post-')
+        self.addCleanup(media.cleanup)
+        self.enterContext(override_settings(MEDIA_ROOT=media.name))
+        RecepcionBorradorSbhTests.setUpTestData.__func__(type(self))
+        self.preparar('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT', simular_empresa=False)
+        self.client.force_login(self.user)
+        self.url = reverse('ajax_operacion_planta_autorizar_salida', args=[40295])
+        self.assertIn('default', resolve(self.url).func._non_atomic_requests)
+        self.assertIn('apps.home.middleware_archivo_citacion.CitacionArchivadaMiddleware', settings.MIDDLEWARE)
+        self.remote.docentry = 3577
+        self.dato('SAP_PESO_INFORMADO_GUIA', '20000', 20000)
+        payload = {
+            'DocObjectCode': '20', 'CardCode': 'P0001', 'DocCurrency': 'USD',
+            'DiscountPercent': 3, 'FolioPrefixString': 'GD', 'FolioNumber': 6545454,
+            'DocumentLines': [{**deepcopy(self.remote.linea), 'BaseType': 22,
+                               'BaseEntry': 6866, 'BaseLine': 0, 'Quantity': 20,
+                               'WarehouseCode': 'CISTER18'}],
+        }
+        self.remote.post_draft(payload)
+        sap._save_guide_send_log(self.citacion, self.user, success=True, company_db='SBO_TST_SBH_USD',
+                                 sap_username='sim', payload=payload, response=deepcopy(self.remote.draft))
+        SYSLOGGER.objects.create(US_NID=self.user, EP_NID=self.empresa, LOG_COPERACION='AUTORIZA_INGRESO_PLANTA',
+                                 LOG_CADD1=str(self.citacion.pk), LOG_FFECHAREGISTRO=timezone.now())
+        for paso, _ in views.obtener_pasos_operacion_citacion(self.citacion)[1]:
+            if paso == views.PASO_AUTORIZAR_SALIDA:
+                break
+            self.log(paso)
+        views._registrar_resultado_calidad(self.citacion, self.user, 'APROBADO')
+        for nombre, texto in [('guia-sim.pdf', 'Guia 6545454'), ('sal-sim.pdf', 'SAL 356086: 26830 kg')]:
+            ruta = Path(settings.MEDIA_ROOT) / nombre
+            with fitz.open() as doc:
+                doc.new_page().insert_text((80, 80), texto)
+                doc.save(str(ruta))
+            self.addCleanup(ruta.unlink, missing_ok=True)
+        self.dato('OP_TICKET_PESAJE_SAL', json.dumps({
+            'folio': '356086', 'peso_neto': 26830, 'tipo_ticket': 'SAL',
+            'paso_operacion': 'Pesaje Salida', 'citacion_id': 40295,
+            'confirmado_por_operador': True, 'fecha_confirmacion': timezone.now().isoformat(),
+            'nombre_archivo_pdf': 'sal-sim.pdf', 'ruta_real_pdf': str(Path(settings.MEDIA_ROOT) / 'sal-sim.pdf'),
+        }), 26830)
+        self.stack.enter_context(patch.object(ingreso, 'SapServiceLayerClient', return_value=self.remote))
+        self.stack.enter_context(patch.object(ingreso, 'load_config', return_value=SimpleNamespace(company_db='SBO_TST_SBH_USD', username='sim')))
+        self.stack.enter_context(patch('apps.home.sap_di_api._rows', side_effect=self._hana))
+        # Ejercita tambi?n instalaciones con ATOMIC_REQUESTS habilitado.
+        self.stack.enter_context(patch.dict(connection.settings_dict, {'ATOMIC_REQUESTS': True}))
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_AUTORIZAR_SALIDA)
+        respuesta = self.client.post(self.url, {'accion': 'guardar_conformidad', 'recepcion_conforme': 'SI'})
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        respuesta = self.client.post(reverse('ajax_operacion_planta_timbrar_documentos_terramar', args=[40295]))
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertTrue(views._estado_timbrado_documentos_terramar(self.citacion)['completo'], respuesta.content)
+        # En la frontera SAP comprobamos que intenci?n y lote ya est?n comprometidos.
+        for metodo in ('patch_json', 'post_json'):
+            original = getattr(self.remote, metodo)
+            def verificar(*args, original=original, **kwargs):
+                self.assertFalse(connection.in_atomic_block)
+                self.assertTrue(connection.get_autocommit())
+                intento = self.estado()
+                self.assertEqual(intento.estado, 'ENVIANDO')
+                self.assertTrue(intento.preparacion['lote_automatico_cierre']['batch_number'])
+                self.assert_pendiente()
+                return original(*args, **kwargs)
+            setattr(self.remote, metodo, verificar)
+
+    def autorizar(self):
+        return self.client.post(self.url)
+
+    def assert_pendiente(self):
+        self.assertFalse(OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=self.citacion, OPL_CPASO=views.PASO_AUTORIZAR_SALIDA,
+            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists())
+        self.assertFalse(views._payload_autorizar_salida(self.citacion)['registrada'])
+        self.assertEqual(views.obtener_paso_activo_operacion(self.citacion)[0], views.PASO_AUTORIZAR_SALIDA)
+
+    def test_post_40295_confirma_una_vez_y_habilita_guardia(self):
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(respuesta.json()['docentry'], 924072)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assertEqual(len(self.remote.conversiones), 1)
+        self.assertEqual(len(self.remote.patches), 1)
+        self.assertEqual(OPERACION_PLANTA_LOG.objects.filter(CI_NID=self.citacion, OPL_CPASO=views.PASO_AUTORIZAR_SALIDA).count(), 1)
+        respuesta = self.client.post(reverse('operacion_planta_guardar_paso', args=[40295]), {'paso': views.PASO_CONFIRMAR_SALIDA})
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.citacion.refresh_from_db()
+        self.assertEqual(self.citacion.CI_CESTADO, views.CIT_TERMINADO)
+
+    def test_post_rechazo_conserva_intento_y_reserva(self):
+        self.remote.rechazar_conversion = True
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('Saldo rechazado', respuesta.json()['message'])
+        self.assert_pendiente()
+        self.assertEqual(self.estado().estado, 'ERROR')
+        self.assertEqual(self.remote.draft['DocumentStatus'], 'bost_Open')
+        lote = self.estado().preparacion['lote_automatico_cierre']['batch_number']
+        self.remote.rechazar_conversion = False
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(self.estado().preparacion['lote_automatico_cierre']['batch_number'], lote)
+        self.assertEqual(len(self.remote.patches), 1)
+        self.assertEqual(len(self.remote.conversiones), 2)
+
+    def test_post_respuesta_incierta_concilia_antes_de_reintentar(self):
+        self.remote.perder_conversion = True
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertTrue(respuesta.json()['pending_reconciliation'])
+        self.assertEqual(self.estado().estado, 'INCIERTO')
+        self.assert_pendiente()
+        self.assertEqual(self.autorizar().status_code, 409)
+        self.assertEqual(len(self.remote.conversiones), 1)
+        self.remote.visible = True
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_post_fallo_transicion_local_recupera_docentry(self):
+        registrar_real = views._registrar_autorizar_salida
+        def fallar_despues_de_guardar(*args, **kwargs):
+            registrar_real(*args, **kwargs)
+            raise IntegrityError('Fallo local simulado despues de contabilizar')
+        with patch.object(views, '_registrar_autorizar_salida', side_effect=fallar_despues_de_guardar):
+            respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 500, respuesta.content)
+        self.assertTrue(respuesta.json()['sap_confirmado'])
+        self.assertFalse(respuesta.json()['salida_autorizada'])
+        self.assertEqual(respuesta.json()['docentry'], 924072)
+        self.assertEqual(self.estado().estado, 'CONFIRMADO')
+        self.assertEqual(self.estado().docentry, 924072)
+        self.assert_pendiente()
+        self.assertEqual(self.autorizar().status_code, 200)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.conversiones), 1)
+        self.assertEqual(len(self.remote.patches), 1)
+
+    def test_post_sin_atomic_requests(self):
+        with patch.dict(connection.settings_dict, {'ATOMIC_REQUESTS': False}):
+            respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assert_confirmado(26.83, 'MT')
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_post_archivada_protegida_y_servicio_rechaza_atomic(self):
+        from django.db import transaction
+        with transaction.atomic(), self.assertRaisesRegex(ValueError, 'fuera de la transición local'):
+            ingreso.registrar(self.citacion, self.user, cierre=True)
+        CITACION.objects.filter(pk=40295).update(CI_BARCHIVADO=True)
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertFalse(self.remote.conversiones)
+        self.assertFalse(INGRESO_SAP_SBH.objects.filter(CI_NID=self.citacion).exists())

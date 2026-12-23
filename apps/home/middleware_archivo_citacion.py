@@ -42,7 +42,11 @@ class CitacionArchivadaMiddleware:
                 if match.url_name == 'ajax_operacion_planta_autorizar_salida':
                     from apps.home.services import ingreso_sap_sbh
                     ci = CITACION.objects.select_related('SC_NID').filter(pk=citacion_id).first()
-                    if ci and ingreso_sap_sbh.aplica(ci):
+                    accion = str(request.POST.get('accion') or '').strip()
+                    if (ci and ingreso_sap_sbh.aplica_cierre(ci)
+                            and (accion != 'guardar_conformidad' or ingreso_sap_sbh.aplica(ci))):
+                        # El cierre persiste ENVIANDO y la reserva del lote antes de SAP.
+                        # La vista realiza la transición local en su propio atomic.
                         return self.get_response(request)
                 if self._solicitud_transferencia_sbh_fuera_de_atomic(request, match, citacion_id):
                     # El sender reserva ENVIANDO bajo su propio lock y hace POST SAP
