@@ -8246,7 +8246,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         const unidadPeso = pesoEstanqueMt ? 'MT' : (datos.peso_unidad || 'kg');
         const pesoVisible = pesoEstanqueMt && (datos.peso_unidad || 'kg').toLowerCase() === 'kg' && datos.peso_informado_guia
             ? String(Number(String(datos.peso_informado_guia).replace(',', '.')) / 1000).replace('.', ',')
-            : (datos.peso_informado_guia || '');
+            : datos.es_recepcion_borrador_sbh && unidadPeso === 'MT'
+                ? String(datos.peso_informado_guia || '').replace('.', ',')
+                : (datos.peso_informado_guia || '');
         const esProsesaCamion = !!datos.es_recepcion_prosesa_descarga_camion;
         const esProsesaPiso1 = !!datos.es_recepcion_prosesa_contenedor_piso_1;
         const esNewJerseyP1 = !!datos.es_recepcion_new_jersey_p1;
@@ -8322,7 +8324,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             <div class="form-group">
                 <label for="${pesoEstanqueMt ? 'recepcion_peso_informado_mt' : 'recepcion_peso_informado'}">${etiquetaCantidad} ${datos.peso_capturado_en_revision ? '' : '<span class="text-danger">*</span>'}</label>
                 ${pesoEstanqueMt ? `<input type="text" inputmode="decimal" class="form-control" id="recepcion_peso_informado_mt" value="${escapeHtml(pesoVisible)}" readonly>` : ''}
-                <input type="${pesoEstanqueMt ? 'hidden' : 'text'}" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(datos.peso_informado_guia || '')}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
+                <input type="${pesoEstanqueMt ? 'hidden' : 'text'}" inputmode="decimal" class="form-control" id="recepcion_peso_informado" value="${escapeHtml(pesoEstanqueMt ? (datos.peso_informado_guia || '') : pesoVisible)}" data-capturado-revision="${datos.peso_capturado_en_revision ? 'true' : 'false'}" ${datos.peso_capturado_en_revision ? 'readonly' : disabled} ${datos.peso_capturado_en_revision ? '' : 'required'} placeholder="${escapeHtml(placeholderCantidad)}">
                 <small id="acd_saldo_guia" class="form-text text-muted" data-saldo="${escapeHtml(JSON.stringify(datos.saldo_peso_guia_sap || {}))}" data-unidad="${escapeHtml(unidadPeso)}"></small>
                 <div id="acd_saldo_guia_error" class="text-danger small" role="alert"></div>
                 <small class="form-text text-muted">${ayudaCantidad}</small>

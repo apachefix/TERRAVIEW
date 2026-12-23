@@ -803,15 +803,22 @@ def unidad_peso_guia_revision_recepcion(citacion):
     return 'MT' if es_recepcion_prosesa_descarga_camion(citacion) else 'kg'
 
 
-def peso_guia_para_presentacion(citacion, valor):
-    """No reinterpreta históricos: SAP_PESO_INFORMADO_GUIA de NJ P1 está en kg."""
-    if not es_recepcion_new_jersey_p1(citacion) or not str(valor or '').strip():
+def peso_guia_para_presentacion(citacion, valor, *, modal_estanque=False):
+    """Presenta en MT el peso guardado en kg de los flujos correspondientes."""
+    borrador_sbh = modal_estanque and es_recepcion_borrador_sbh(citacion)
+    if not (es_recepcion_new_jersey_p1(citacion) or borrador_sbh) or not str(valor or '').strip():
         return valor
     try:
         peso = Decimal(str(valor).strip().replace(',', '.'))
-        return format(peso / Decimal('1000'), 'f') if peso.is_finite() else ''
+        if not peso.is_finite():
+            return ''
+        peso_mt = format(peso / Decimal('1000'), 'f')
+        if borrador_sbh:
+            entero, _, decimales = peso_mt.partition('.')
+            return f"{entero}.{decimales.rstrip('0').ljust(3, '0')}"
+        return peso_mt
     except (InvalidOperation, ValueError):
-        logger.error('Peso de guía ilegible en citación New Jersey %s', citacion.pk)
+        logger.error('Peso de guía ilegible en citación %s', citacion.pk)
         return ''
 
 
@@ -15693,6 +15700,9 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
         )
         from apps.home.services import apertura_lote_prosesa
         es_recepcion_new_jersey_p1_sap = es_recepcion_new_jersey_p1(citacion)
+        es_borrador_sbh = es_recepcion_borrador_sbh(citacion)
+        peso_unidad_modal = ('MT' if es_recepcion_new_jersey_p1_sap or es_borrador_sbh
+                            else (peso_guia_unidad_revision or ('MT' if es_recepcion_prosesa_camion else 'kg')))
         estanque_planificacion = str(
             detalle_planificacion.CDO_CESTANQUE_DESTINO
             if detalle_planificacion else ''
@@ -16120,7 +16130,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'message': 'Estanque confirmado desde planificación. No se realizaron cambios.',
                     'estanque': estanque,
                     'estanque_confirmado': estanque_confirmado,
-                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
+                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f'), modal_estanque=True),
+                    'peso_unidad': peso_unidad_modal,
                     'sap_recepcion_draft': estado_sap_recepcion_para_citacion(citacion),
                     'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion),
                 })
@@ -16139,7 +16150,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'message': 'Estanque confirmado correctamente.',
                     'estanque': estanque_guardado,
                     'estanque_confirmado': True,
-                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
+                    'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f'), modal_estanque=True),
+                    'peso_unidad': peso_unidad_modal,
                     'sap_recepcion_draft': estado_borrador_recepcion,
                     'borrador_sap_interno': False,
                     'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion),
@@ -16314,7 +16326,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 'ocupado_por_citacion': reserva_ocupada.CI_NID_id if reserva_ocupada else None,
                 'ocupacion_info': ocupacion_info,
                 'advertencia_reserva_estanque': advertencia_reserva_estanque_recepcion(citacion, almacen, estanque),
-                'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f')),
+                'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso_informado, 'f'), modal_estanque=True),
+                'peso_unidad': peso_unidad_modal,
                 'sap_recepcion_draft': estado_sap_recepcion_para_citacion(citacion) if es_recepcion else {},
                 'borrador_sap_interno': False,
                 'estanque_confirmado': es_flujo_recepcion_sbh,
@@ -16443,6 +16456,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'es_recepcion_transferencia_sbh': es_flujo_recepcion_transferencia_sbh(citacion),
             'es_despacho_sbh': es_despacho_sbh,
             'es_flujo_recepcion_estanque_sbh': es_flujo_recepcion_sbh,
+            'es_recepcion_borrador_sbh': es_borrador_sbh,
             'es_recepcion_prosesa_descarga_camion': es_recepcion_prosesa_camion,
             'es_recepcion_prosesa_contenedor_piso_1': es_recepcion_prosesa_piso_1_sap,
             'apertura_prosesa': (apertura_lote_prosesa.resumen(citacion, detalle_planificacion)
@@ -16497,7 +16511,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 )
             ),
             'opciones_almacen': opciones_almacen_recepcion_operacional(citacion),
-            'peso_unidad': 'MT' if es_recepcion_new_jersey_p1_sap else (peso_guia_unidad_revision or ('MT' if es_recepcion_prosesa_camion else 'kg')),
+            'peso_unidad': peso_unidad_modal,
             'peso_capturado_en_revision': bool(peso_guia_unidad_revision),
             'opciones_estanque': opciones_estanque_reserva,
             'opciones_estanque_origen': [{'valor': valor, 'texto': valor} for valor in opciones_estanque],
@@ -16511,7 +16525,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'sap_despacho_draft': {} if es_despacho_sbh else sap_despacho_draft,
             'sap_recepcion_draft': sap_recepcion_draft,
             'estanque_confirmado': estanque_confirmado,
-            'peso_informado_guia': peso_guia_para_presentacion(citacion, peso_informado_recepcion),
+            'peso_informado_guia': peso_guia_para_presentacion(citacion, peso_informado_recepcion, modal_estanque=True),
             'saldo_peso_guia_sap': (saldo_peso_guia.consultar(citacion)
                 if not es_despacho and not enviado_siguiente and not (
                     (es_recepcion_new_jersey_p1_sap or es_recepcion_prosesa_piso_1_sap)

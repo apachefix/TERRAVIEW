@@ -173,12 +173,27 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(data['almacen_codigo'], almacen)
         self.assertEqual(data['estanque_destino'], destino)
         self.assertTrue(data['estanque_persistido_valido'])
-        guardar = self.peticion(views.PLANIFICACION_CITACION_ESTANQUE, {'almacen': almacen, 'estanque': destino, 'documentos_revisados': '1'})
+        self.assertTrue(data['es_recepcion_borrador_sbh'])
+        self.assertFalse(data['es_flujo_recepcion_estanque_sbh'])
+        self.assertTrue(data['peso_capturado_en_revision'])
+        self.assertEqual(data['peso_unidad'], 'MT')
+        self.assertEqual(data['peso_informado_guia'], '20.000')
+        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
+        guardar = self.peticion(views.PLANIFICACION_CITACION_ESTANQUE, {
+            'almacen': almacen, 'estanque': destino, 'documentos_revisados': '1',
+            'peso_informado': '99999',
+        })
         self.assertEqual(guardar.status_code, 200, guardar.content)
+        respuesta_guardar = json.loads(guardar.content)
+        self.assertEqual(respuesta_guardar['peso_unidad'], 'MT')
+        self.assertEqual(respuesta_guardar['peso_informado_guia'], '20.000')
+        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
         creacion = self.crear(almacen, destino)
         self.assertEqual(creacion.status_code, 200, creacion.content)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20 if unidad == 'MT' else 20000)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['UoMCode'], unidad)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], destino)
+        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
         self.assertNotEqual(self.crear(almacen, destino).status_code, 200)
         self.assertEqual(len(self.remote.posts), 1)
         avance = self.peticion(views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA,
@@ -237,6 +252,13 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20050)
         self.assertEqual(len(self.remote.patches), 1)
         self.finalizar()
+
+    def test_presentacion_en_mt_solo_modal_conserva_precision(self):
+        self.preparar('RECEPCION_PATIO_LF_SIN_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'KG')
+        self.assertEqual(views.peso_guia_para_presentacion(self.citacion, '20123.456'), '20123.456')
+        self.assertEqual(views.peso_guia_para_presentacion(self.citacion, '20123.456', modal_estanque=True), '20.123456')
+        self.assertEqual(views.peso_guia_para_presentacion(self.citacion, '20000', modal_estanque=True), '20.000')
+        self.assertEqual(views.peso_guia_para_presentacion(self.citacion, '20000.00000', modal_estanque=True), '20.000')
 
     def test_patio_con_calidad_kg_rechazo_y_nuevo_sal(self):
         self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'KG')
