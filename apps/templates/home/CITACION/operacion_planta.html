@@ -4774,6 +4774,7 @@
                                          data-paso="{{ paso.nombre }}"
                                          data-transferencia-sbh-v2="{% if transferencia_sbh_v2 %}true{% else %}false{% endif %}"
                                          data-sap-estanque-sbh="{% if citacion.EP_NID_id == 2 and citacion.CI_CTIPO == 'RECEPCION' and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' %}true{% else %}false{% endif %}"
+                                         data-sap-trasvasije="{% if paso.trasvasije_cierre %}true{% else %}false{% endif %}"
                                          data-recepcion-conforme="{{ paso.autorizar_salida.revision_conformidad.recepcion_conforme|default:'' }}"
                                          data-prosesa-piso1="{% if paso.requiere_autorizar_salida_prosesa_piso_1 %}true{% else %}false{% endif %}"
                                          data-registrada="{% if paso.autorizar_salida.registrada %}true{% else %}false{% endif %}"
@@ -5063,6 +5064,25 @@
                                                 {% else %}
                                                 <div class="text-muted">Pesaje Salida pendiente</div>
                                                 {% endif %}
+                                            </div>
+                                            {% endif %}
+                                            {% if paso.trasvasije_cierre %}
+                                            <div class="op-sap-draft-panel mb-3">
+                                                <div class="op-lab-title mb-2"><i class="fas fa-sync-alt"></i> Actualizaci&oacute;n Borrador SAP Recepci&oacute;n</div>
+                                                <div class="sap-update-result-card {% if paso.trasvasije_cierre.verificado %}is-ok{% elif paso.trasvasije_cierre.estado == 'ERROR' %}is-error{% endif %}">
+                                                    <div class="sap-update-result-title">
+                                                        <span>Ingreso definitivo SAP</span>
+                                                        <span class="sap-update-result-badge">{{ paso.trasvasije_cierre.estado }}</span>
+                                                    </div>
+                                                    <div class="sap-update-result-line">Borrador: <strong>{{ paso.trasvasije_cierre.borrador|default:'Pendiente' }}</strong> | Bodega: <strong>{{ paso.trasvasije_cierre.bodega|default:'Pendiente' }}</strong></div>
+                                                    <div class="sap-update-result-line">Peso de romana: <strong>{{ paso.trasvasije_cierre.peso_kg|default:'Pendiente' }} kg</strong> | SAL: <strong>{{ paso.trasvasije_cierre.folio_sal|default:'-' }}</strong></div>
+                                                    <div class="sap-update-result-line">Cantidad SAP: <strong>{{ paso.trasvasije_cierre.cantidad|default:'-' }} {{ paso.trasvasije_cierre.unidad|default:'' }}</strong></div>
+                                                    <div class="sap-update-result-line">Lote autom&aacute;tico: <strong>{{ paso.trasvasije_cierre.lote|default:'Se reservará al autorizar' }}</strong></div>
+                                                    <div class="sap-update-result-line">DocEntry definitivo: <strong>{{ paso.trasvasije_cierre.docentry|default:'Pendiente' }}</strong>{% if paso.trasvasije_cierre.verificado %} · Verificado{% endif %}</div>
+                                                    {% if paso.trasvasije_cierre.error %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.error }}</div>{% endif %}
+                                                    {% if paso.trasvasije_cierre.aviso_saldo %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.aviso_saldo }}</div>{% endif %}
+                                                </div>
+                                                <small class="text-muted">Al autorizar se verificar&aacute; el lote del mismo borrador y se contabilizar&aacute; el ingreso.</small>
                                             </div>
                                             {% endif %}
                                             {% if paso.requiere_update_sap_recepcion %}
@@ -7831,6 +7851,7 @@
     function autorizarSalidaOperacion(box, recepcionConforme, control, confirmadoSap) {
         if (box.attr('data-autorizacion-enviando') === 'true' || box.attr('data-nj-enviando') === 'true' || box.attr('data-sap-confirmando') === 'true') return;
         const esEstanque = box.attr('data-sap-estanque-sbh') === 'true';
+        const esTrasvasije = box.attr('data-sap-trasvasije') === 'true';
         const observacion = String(box.data('nj-observacion-final') != null ? box.data('nj-observacion-final') : (box.find('.autorizacion-observacion-descarga').val() || '')).trim();
 
         // Estanque conserva las validaciones autoritativas de su endpoint existente.
@@ -7867,7 +7888,7 @@
         }
 
         const esP3 = box.find('.operacion-transferencia-sap-new-jersey-p3-box').length > 0;
-        const procesaSap = esP3 || esEstanque;
+        const procesaSap = esP3 || esEstanque || esTrasvasije;
         if (esP3 && !confirmadoSap) {
             box.attr('data-nj-enviando', 'true'); control.prop('disabled', true);
             const liberar = () => { box.removeAttr('data-nj-enviando'); control.prop('disabled', false); };
@@ -7896,9 +7917,9 @@
             });
             return;
         }
-        if (esEstanque && !confirmadoSap) {
+        if ((esEstanque || esTrasvasije) && !confirmadoSap) {
             box.attr('data-sap-confirmando', 'true'); control.prop('disabled', true);
-            Swal.fire({icon: 'question', title: 'Autorizar salida Estanque SBH',
+            Swal.fire({icon: 'question', title: esTrasvasije ? 'Autorizar salida Trasvasije SBH' : 'Autorizar salida Estanque SBH',
                 text: 'Se verificará y procesará el ingreso en SAP antes de registrar la autorización.',
                 showCancelButton: true, confirmButtonText: 'Autorizar salida', cancelButtonText: 'Cancelar'
             }).then(function (confirmacion) {
@@ -7924,7 +7945,7 @@
             success: function (response) {
                 finalizarEspera();
                 if (response.success !== true) {
-                    if (procesaSap) mostrarErrorAutorizacionSap(response, false);
+                    if (procesaSap) mostrarErrorAutorizacionSap(response, false).then(function () { if (esTrasvasije) location.reload(); });
                     else { box.find('.op-conforme-option').removeClass('disabled is-loading'); box.find('.op-conforme-toggle input[type="radio"]').prop('disabled', false); Swal.fire({icon: 'error', title: 'Error', text: response.message || 'No fue posible autorizar salida.'}); }
                     return;
                 }
@@ -7937,7 +7958,7 @@
             error: function (xhr, textStatus) {
                 finalizarEspera();
                 const response = xhr.responseJSON || {};
-                if (procesaSap) mostrarErrorAutorizacionSap(response, textStatus === 'timeout' || xhr.status === 0 || xhr.status >= 500);
+                if (procesaSap) mostrarErrorAutorizacionSap(response, textStatus === 'timeout' || xhr.status === 0 || xhr.status >= 500).then(function () { if (esTrasvasije) location.reload(); });
                 else { box.find('.op-conforme-option').removeClass('disabled is-loading'); box.find('.op-conforme-toggle input[type="radio"]').prop('disabled', false); Swal.fire({icon:'error', title:'No fue posible autorizar', text:response.message || ('Error HTTP '+xhr.status+' al autorizar salida.')}); }
             },
             complete: function () { finalizarEspera(); }

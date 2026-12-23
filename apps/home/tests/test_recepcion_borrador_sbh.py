@@ -91,6 +91,7 @@ class SapSimulado:
 
 
 class RecepcionBorradorSbhTests(TestCase):
+    sap_simulado = SapSimulado
     @classmethod
     def setUpTestData(cls):
         cls.user = get_user_model().objects.create_superuser('sbh_sim', 'sim@example.invalid', 'test')
@@ -129,7 +130,7 @@ class RecepcionBorradorSbhTests(TestCase):
         CITACION_DOCUMENTO.objects.create(CI_NID=self.citacion, EP_NID=self.empresa, CD_CTIPO=CITACION_DOCUMENTO.TIPO_GUIA,
             CD_CRUTA_ARCHIVO='guia-sim.pdf', CD_CNOMBRE_ARCHIVO='guia-sim.pdf', US_SUBE_NID=self.user)
         self.dato('PLAN_LINEA_PEDIDO_SAP', json.dumps({'docentry': '6866', 'item_code': '980047', 'line_num': 0}))
-        self.remote = SapSimulado(unidad)
+        self.remote = self.sap_simulado(unidad)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         mocks = [(sap, 'SapServiceLayerClient', self.remote), (sap, 'load_config', SimpleNamespace(company_db='SBO_TST_SBH_USD', username='sim')),
@@ -165,7 +166,8 @@ class RecepcionBorradorSbhTests(TestCase):
 
     def salida(self, kg, folio='356090'):
         return self.dato('OP_TICKET_PESAJE_SAL', json.dumps({'folio': folio, 'peso_neto': kg, 'tipo_ticket': 'SAL',
-            'citacion_id': self.citacion.pk, 'confirmado_por_operador': True, 'fecha_confirmacion': timezone.now().isoformat()}), kg)
+            'paso_operacion': 'Pesaje Salida', 'citacion_id': self.citacion.pk,
+            'confirmado_por_operador': True, 'fecha_confirmacion': timezone.now().isoformat()}), kg)
 
     def actualizar(self):
         return self.peticion(views.ajax_operacion_planta_actualizar_sap_recepcion)
@@ -235,8 +237,8 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(self.remote.draft['DocumentStatus'], 'bost_Open')
         self.assertEqual(len(self.remote.posts), 1)
 
-    def preparar_descarga_confirmada(self, codigo, almacen, destino, con_calidad=True):
-        self.preparar(codigo, almacen, destino, 'MT')
+    def preparar_descarga_confirmada(self, codigo, almacen, destino, con_calidad=True, unidad='MT'):
+        self.preparar(codigo, almacen, destino, unidad)
         self.remote.docentry = 3577
         self.assertEqual(self.guia(20000).status_code, 200)
         creacion = self.crear(almacen, destino)
@@ -370,22 +372,18 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertIsNone(views._leer_metadata_preparacion_descarga(self.citacion))
         self.assertEqual(self.guardar_descarga().status_code, 200)
 
-    def test_40295_trasvasije_mt_y_saldo_cierre(self):
+    def test_40295_trasvasije_no_permite_actualizacion_manual(self):
         self.operacion('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')
-        self.remote.linea['OpenQuantity'] = 20
         actualizar = self.actualizar()
-        self.assertEqual(actualizar.status_code, 200, actualizar.content)
-        self.assertIn('50', json.loads(actualizar.content)['aviso_saldo'])
-        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20.05)
+        self.assertEqual(actualizar.status_code, 409, actualizar.content)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['BaseEntry'], 6866)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['BaseLine'], 0)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['UoMCode'], 'MT')
-        self.assertEqual(self.actualizar().status_code, 200)
-        self.assertEqual(len(self.remote.patches), 1)
-        self.finalizar()
+        self.assertEqual(self.remote.patches, [])
 
-    def test_trasvasije_kg_concilia_respuesta_perdida_en_la_misma_peticion(self):
-        self.operacion('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'KG')
+    def test_patio_kg_concilia_respuesta_perdida_en_la_misma_peticion(self):
+        self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'KG')
         self.remote.perder_respuesta = True
         resultado = self.actualizar()
         self.assertEqual(resultado.status_code, 200, resultado.content)
@@ -481,7 +479,7 @@ class RecepcionBorradorSbhTests(TestCase):
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=True)
     def test_lote_automatico_configurado_conserva_identidad_ante_nuevo_sal(self):
-        self.operacion('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')
+        self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
         with patch.object(sap, 'generar_lote_recepcion_sap', return_value='LOTE-SIM') as generar:
             self.assertEqual(self.actualizar().status_code, 200)
             self.salida(20100, '356091')
@@ -492,7 +490,7 @@ class RecepcionBorradorSbhTests(TestCase):
         self.finalizar()
 
     def test_linea_y_unidad_modificadas_bloquean_patch(self):
-        self.operacion('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')
+        self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
         self.remote.linea['LineNum'] = 1
         self.assertEqual(self.actualizar().status_code, 400)
         self.remote.linea['LineNum'] = 0

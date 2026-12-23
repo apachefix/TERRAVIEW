@@ -2879,6 +2879,9 @@ def build_goods_receipt_draft_update_preview(
 ) -> Dict[str, Any]:
     """Construye el mismo PATCH del update real sin persistir ni enviar datos."""
     if es_recepcion_borrador_sbh(citacion):
+        from apps.home.services import ingreso_sap_sbh
+        if ingreso_sap_sbh.aplica_trasvasije(citacion):
+            return {'payload': {}, 'errors': ['El cierre de Trasvasije sin apertura se prepara al Autorizar Salida con lote automático.']}
         from . import recepcion_borrador_sbh
         return recepcion_borrador_sbh.preview(citacion)
     if transferencia_sbh.es_transferencia_sbh(citacion):
@@ -2996,6 +2999,9 @@ def _send_goods_receipt_draft_update_to_sap_locked(
     allow_retry: bool = False,
 ) -> Dict[str, Any]:
     if es_recepcion_borrador_sbh(citacion):
+        from apps.home.services import ingreso_sap_sbh
+        if ingreso_sap_sbh.aplica_trasvasije(citacion):
+            return {'success': False, 'message': 'El borrador de Trasvasije se completa y contabiliza al Autorizar Salida.'}
         from . import recepcion_borrador_sbh
         return recepcion_borrador_sbh.actualizar(citacion, user)
     existing = get_goods_receipt_draft_update_status(citacion)

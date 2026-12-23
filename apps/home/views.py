@@ -35251,7 +35251,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         )
         sap_update_recepcion = (
             get_goods_receipt_draft_update_status(citacion)
-            if es_recepcion and not ingreso_sbh.aplica(citacion) and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
+            if es_recepcion and not ingreso_sbh.aplica_cierre(citacion) and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
             else None
         )
         autorizacion_salida_bodega = (
@@ -35486,7 +35486,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'requiere_update_sap_despacho': bool(sap_update_despacho),
             'sap_update_despacho': sap_update_despacho,
             'requiere_update_sap_recepcion': bool(sap_update_recepcion),
-            'es_recepcion_borrador_sbh': es_recepcion_borrador_sbh(citacion),
+            'es_recepcion_borrador_sbh': es_recepcion_borrador_sbh(citacion) and not ingreso_sbh.aplica_trasvasije(citacion),
+            'trasvasije_cierre': (ingreso_sbh.presentacion_trasvasije(citacion)
+                                  if nombre_paso == PASO_AUTORIZAR_SALIDA and ingreso_sbh.aplica_trasvasije(citacion) else None),
             'sap_update_recepcion': sap_update_recepcion,
             'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
             'ingreso_sbh_preparacion_cierre': (
@@ -37024,7 +37026,10 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 if origen_post == 'confirmar_salida' and usuario_es_guardia_porteria(request.user):
                     return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
                 return respuesta_error('La salida ya fue confirmada.', status=409, citacion_obj=citacion)
-            if es_recepcion_borrador_sbh(citacion) and not get_goods_receipt_draft_update_status(citacion).get('updated'):
+            if ingreso_sbh.aplica_trasvasije(citacion):
+                if not ingreso_sbh.trasvasije_verificado(citacion):
+                    return respuesta_error('Debe conciliar y verificar el ingreso definitivo SAP con el SAL confirmado antes de confirmar la salida.', status=409, citacion_obj=citacion)
+            elif es_recepcion_borrador_sbh(citacion) and not get_goods_receipt_draft_update_status(citacion).get('updated'):
                 return respuesta_error('Debe verificar el borrador SAP con el último SAL confirmado antes de cerrar la citación.', status=409, citacion_obj=citacion)
             try:
                 exigir_citacion_camiones_validos(citacion, bloquear=True)
@@ -37472,7 +37477,7 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
                 registro_actual = RESULTADO_CALIDAD_OPERACION.objects.select_for_update().filter(CI_NID=citacion).first()
                 estado_actual = registro_actual.RCO_CESTADO if registro_actual else RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE
-                if (resultado == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and ingreso_sbh.aplica(citacion)
+                if (resultado == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and ingreso_sbh.aplica_cierre(citacion)
                         and ingreso_sbh.estado(citacion).get('estado') in ('ENVIANDO', 'INCIERTO', 'CONFIRMADO')):
                     return JsonResponse({'success': False, 'message': 'Existe un ingreso SAP registrado o en conciliación; resuelva esa operación antes de rechazar.'}, status=409)
                 if estado_actual == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO or (
@@ -39780,13 +39785,13 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
             return JsonResponse({'success': False, 'message': 'Debe timbrar todos los documentos obligatorios antes de autorizar la salida.'}, status=409)
 
     envio = {}
-    if ingreso_sbh.aplica(citacion):
+    if ingreso_sbh.aplica_cierre(citacion):
         envio = ingreso_sbh.registrar(citacion, request.user, cierre=True)
         if not envio.get('success'):
             estado_sap = ingreso_sbh.estado(citacion).get('estado')
             return JsonResponse({**envio, 'sap_status': estado_sap,
                 'pending_reconciliation': estado_sap in {'ENVIANDO', 'INCIERTO'}}, status=409)
-    estado_ingreso_sbh = ingreso_sbh.estado(citacion) if ingreso_sbh.aplica(citacion) else {}
+    estado_ingreso_sbh = ingreso_sbh.estado(citacion) if ingreso_sbh.aplica_cierre(citacion) else {}
     if es_flujo_recepcion_estanque_sbh(citacion) and not estado_ingreso_sbh.get('docentry'):
         draft_status = get_goods_receipt_draft_guide_status(citacion)
         if not draft_status.get('sent') or not draft_status.get('docentry'):
@@ -39817,7 +39822,14 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
         with transaction.atomic():
             if es_recepcion_borrador_sbh(citacion):
                 citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
-                if not get_goods_receipt_draft_update_status(citacion).get('updated'):
+                if ingreso_sbh.aplica_trasvasije(citacion):
+                    if not ingreso_sbh.trasvasije_verificado(citacion):
+                        return JsonResponse({'success': False, 'message': 'Concilie el ingreso definitivo SAP con el último SAL confirmado.'}, status=409)
+                    if OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO=PASO_AUTORIZAR_SALIDA,
+                            OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists():
+                        return JsonResponse({'success': True, 'message': 'La salida ya fue autorizada.', 'salida_autorizada': True,
+                                             'sap_confirmado': True, 'docentry': estado_ingreso_sbh['docentry']})
+                elif not get_goods_receipt_draft_update_status(citacion).get('updated'):
                     return JsonResponse({'success': False, 'message': 'Debe verificar el borrador SAP con el último SAL confirmado.'}, status=409)
             metadata = _registrar_autorizar_salida(
                 citacion,
@@ -39856,7 +39868,7 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
             if fechas_informativas else 'Salida autorizada. La citacion avanzo a Confirmar Salida.'
         ),
         **({'salida_autorizada': True, 'sap_confirmado': estado_ingreso_sbh.get('estado') == 'CONFIRMADO' and bool(estado_ingreso_sbh.get('docentry')),
-            'docentry': estado_ingreso_sbh.get('docentry')} if ingreso_sbh.aplica(citacion) else {}),
+            'docentry': estado_ingreso_sbh.get('docentry')} if ingreso_sbh.aplica_cierre(citacion) else {}),
         **({'aviso_saldo': envio['aviso_saldo']} if envio.get('aviso_saldo') else {}),
         'advertencias_fechas': diferencias_fechas,
         'fechas_sap_informativas': fechas_informativas,
@@ -40273,7 +40285,7 @@ def ajax_operacion_planta_actualizar_sap_recepcion(request, pk):
     citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
     if error_response:
         return error_response
-    if ingreso_sbh.aplica(citacion):
+    if ingreso_sbh.aplica_cierre(citacion):
         return JsonResponse({'success': False, 'message': 'El borrador se completa y convierte únicamente desde Autorizar salida con Pesaje Salida confirmado.'}, status=409)
 
     if str(getattr(citacion, 'CI_CTIPO', '') or '').upper() != CIT_RECEPCION:

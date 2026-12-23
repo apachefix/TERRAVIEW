@@ -1,4 +1,4 @@
-"""Ingreso definitivo exclusivo de recepción estanque SBH; saga persistente."""
+"""Ingreso definitivo de Estanque SBH y Trasvasije sin apertura; saga persistente."""
 import uuid
 import hashlib
 import json
@@ -17,6 +17,8 @@ from apps.home.services import sbh_transporte
 from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.integrations.sap_b1 import recepcion_valorizacion as valorizacion
+from apps.integrations.sap_b1 import recepcion_borrador_sbh as borrador_sbh
+from apps.integrations.sap_b1.document_destination import validate_citation_destination
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
 from apps.integrations.sap_b1.sap_config import (normalize_sap_environment, get_sap_company_db, sap_destination, validate_sap_destination)
 
@@ -24,6 +26,24 @@ from apps.integrations.sap_b1.sap_config import (normalize_sap_environment, get_
 def aplica(citacion):
     from apps.home.views import es_flujo_recepcion_estanque_sbh
     return es_flujo_recepcion_estanque_sbh(citacion)
+
+
+FLUJO_CIERRE_TRASVASIJE = 'TRASVASIJE_SIN_APERTURA'
+
+
+def aplica_trasvasije(citacion):
+    """Trasvasije sin apertura y sus intentos persistidos de cierre definitivo."""
+    if (not sap.es_recepcion_borrador_sbh(citacion)
+            or getattr(citacion.SC_NID, 'SE_CCODIGO', '') != 'RECEPCION_TRASVASIJE'):
+        return False
+    detalle = getattr(citacion, 'detalle_operacional', None)
+    return (getattr(detalle, 'CDO_BREQUIERE_APERTURA_LOTE', None) is False
+            or INGRESO_SAP_SBH.objects.filter(CI_NID=citacion, preparacion__flujo_cierre=FLUJO_CIERRE_TRASVASIJE).exists())
+
+
+def aplica_cierre(citacion):
+    # Las reglas anteriores a Pesaje Salida siguen siendo exclusivas de Estanque SBH.
+    return aplica(citacion) or aplica_trasvasije(citacion)
 
 
 def requiere_calidad_planta(citacion):
@@ -38,7 +58,7 @@ def calidad_planta_aprobada(citacion):
 
 
 def estado(citacion):
-    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first() if aplica(citacion) else None
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first() if aplica_cierre(citacion) else None
     return {'estado': registro.estado, 'docentry': registro.docentry,
             'docnum': registro.respuesta.get('DocNum'), 'error': registro.error,
             'advertencias_fechas': _advertencias_fechas(registro)} if registro else {}
@@ -67,6 +87,8 @@ def _registro_cierre(citacion):
 def peso_efectivo_kg(citacion, registro=None):
     """La apertura usa el SAL confirmado; QA admite peso manual sin apertura."""
     from apps.home import views
+    if aplica_trasvasije(citacion):
+        return Decimal(borrador_sbh.sal_confirmado(citacion)['peso_kg'])
     if not views._ticket_pesaje_obligatorio_guardado(
             citacion, 'Pesaje Salida', validar_en_cierre=views._ticket_salida_completada_sbh(citacion)):
         raise ValueError('Falta el ticket confirmado de Pesaje Salida.')
@@ -422,7 +444,7 @@ def _codigos_lotes(citacion, linea, cantidad_lotes, codigos_candidatos=None, *, 
 
 def lote_automatico_sin_apertura(citacion, requiere_apertura):
     # La modalidad de muestreo y la obligatoriedad de SUI son reglas separadas.
-    return aplica(citacion) and requiere_apertura is False
+    return aplica_cierre(citacion) and requiere_apertura is False
 
 
 def _articulo_requiere_lote_ingreso(citacion, item_code):
@@ -478,6 +500,142 @@ def _lote_automatico(citacion, linea):
         lote['U_SUI'] = linea['U_SUI']
     linea['BatchNumbers'] = [lote]
     _validar_lote_automatico(linea)
+
+
+def _construir_trasvasije(citacion, registro, draft, client):
+    """Conserva la línea y los datos del borrador, con cantidad y valoración de romana."""
+    from apps.home import views
+    if getattr(citacion.detalle_operacional, 'CDO_BREQUIERE_APERTURA_LOTE', None) is not False:
+        raise ValueError('La recepción ya no está declarada sin apertura de lote. Concilie el cierre.')
+    estado = views._estado_destino_descarga_borrador_sbh(citacion)
+    _, identidad = borrador_sbh.referencia(citacion, draft)
+    if (not estado['confirmado'] or estado['destino'] != identidad['WarehouseCode']
+            or estado['eta3'] and estado['eta3'] != estado['destino']):
+        raise ValueError('El destino de descarga no coincide con la bodega del borrador. Concilie antes del cierre.')
+    borrador_sbh.verificar_destino_descarga(citacion, estado['destino'])
+    sal = borrador_sbh.sal_confirmado(citacion)
+    pedido = client.get_json(f'PurchaseOrders({identidad["BaseEntry"]})', 'Pedido base del cierre Trasvasije SBH')
+    if sap._clean_int(pedido.get('DocEntry')) != identidad['BaseEntry']:
+        raise ValueError('SAP devolvió otro pedido de compra.')
+    linea, motivo = sap.find_matching_purchase_order_line(pedido, {
+        'line_num': identidad['BaseLine'], 'item_code': identidad['ItemCode'],
+    })
+    if linea is None:
+        raise ValueError(motivo)
+    unidad = linea.get('UoMCode') or linea.get('MeasureUnit')
+    payload = deepcopy(draft['request_json'])
+    original = payload['DocumentLines'][0]
+    if original.get('UoMCode') and original['UoMCode'] != unidad:
+        raise ValueError('La unidad del pedido SAP cambió respecto del borrador confirmado.')
+    cantidad, factor = sap.convertir_peso_guia_kg_a_unidad_linea_sap(sal['peso_kg'], unidad)
+    saldo = sap._line_open_quantity(linea)
+    if (cantidad is None or cantidad <= 0 or cantidad.as_tuple().exponent < -6
+            or saldo is None or not saldo.is_finite() or saldo < 0):
+        raise ValueError('No se pudo verificar la cantidad, unidad o saldo de la línea SAP.')
+    esperado = valorizacion.condiciones(pedido, linea, cantidad, citacion.EP_NID_id)
+    original.update(identidad, Quantity=sap._json_safe(cantidad), **valorizacion.campos_linea(esperado))
+    original.pop('LineTotal', None)
+    payload.update(DocCurrency=esperado['moneda'], DiscountPercent=float(esperado['descuento_documento']))
+    for campo in ('DocObjectCode', 'Series'):
+        payload.pop(campo, None)
+    for campo in ('DocDate', 'DocDueDate', 'TaxDate'):
+        payload[campo] = timezone.localdate().isoformat()
+    _lote_automatico(citacion, original)
+    aviso = ''
+    if cantidad > saldo:
+        aviso = (f'El peso de romana supera el saldo abierto del pedido en {(cantidad - saldo) / factor:f} kg '
+                 f'({cantidad - saldo:f} {unidad}). SAP decidirá si acepta el ingreso.')
+    registro.preparacion.update(sal_confirmado=sal, aviso_saldo_cierre=aviso)
+    return payload
+
+
+def _ingreso_vinculado_trasvasije(draft_id, referencia):
+    """Busca también por draftKey, incluso si el ingreso tiene otra referencia."""
+    from apps.home import sap_di_api
+    filas = sap_di_api._rows(
+        'SELECT "DocEntry", "draftKey", "CANCELED", "Comments" FROM "OPDN" '
+        'WHERE "draftKey" = ? OR "Comments" = ?', [int(draft_id), referencia], empresa_id=2,
+    )
+    if not isinstance(filas, list) or len(filas) > 1:
+        raise ValueError('No se pudo verificar de forma inequívoca si el borrador ya tiene un ingreso. Concilie.')
+    if not filas:
+        return None
+    fila = filas[0]
+    if (fila.get('draftKey') != int(draft_id) or fila.get('CANCELED') != 'N'
+            or fila.get('Comments') != referencia or not fila.get('DocEntry')):
+        raise ValueError(f'El borrador SAP #{draft_id} tiene un ingreso o referencia existente '
+                         f'(DocEntry {fila.get("DocEntry")}). Concilie antes de continuar.')
+    return int(fila['DocEntry'])
+
+
+def _errores_documento_trasvasije(documento, intento, *, borrador=False):
+    errores = verificar(documento, intento.payload, lote_automatico=True)
+    lineas = documento.get('DocumentLines') or []
+    if len(lineas) != 1 or len(lineas[0].get('BatchNumbers') or []) != 1:
+        errores.append('El documento debe contener exactamente un lote automático.')
+    elif lineas[0].get('LineNum') != intento.payload['DocumentLines'][0].get('LineNum'):
+        errores.append('El número de línea del documento cambió.')
+    if documento.get('Comments') != intento.payload['Comments']:
+        errores.append('La referencia del intento no coincide.')
+    if borrador and (sap._clean_int(documento.get('DocEntry')) != int(intento.preparacion['borrador_docentry'])
+                     or documento.get('DocumentStatus') != 'bost_Open'):
+        errores.append('El borrador no está abierto o cambió su DocEntry.')
+    return errores
+
+
+def trasvasije_verificado(citacion):
+    from apps.home import views
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    if not registro or registro.estado != 'CONFIRMADO' or not registro.docentry:
+        return False
+    verificacion = registro.preparacion.get('verificacion_valorizacion') or {}
+    try:
+        draft_id, identidad = borrador_sbh.referencia(citacion, sap.get_goods_receipt_draft_guide_status(citacion))
+        linea = registro.payload['DocumentLines'][0]
+        sal = borrador_sbh.sal_confirmado(citacion)
+        destino = views._estado_destino_descarga_borrador_sbh(citacion)
+        cantidad, _ = sap.convertir_peso_guia_kg_a_unidad_linea_sap(sal['peso_kg'], linea.get('UoMCode'))
+        _validar_lote_automatico(linea)
+        return (verificacion.get('verificada') is True
+                and str(verificacion.get('docentry')) == str(registro.docentry)
+                and sap._clean_int(registro.respuesta.get('DocEntry')) == registro.docentry
+                and int(registro.preparacion['borrador_docentry']) == draft_id
+                and registro.preparacion.get('sal_confirmado') == sal
+                and destino['confirmado'] and destino['destino'] == identidad['WarehouseCode']
+                and (not destino['eta3'] or destino['eta3'] == destino['destino'])
+                and cantidad == Decimal(str(linea['Quantity']))
+                and all(linea.get(campo) == valor for campo, valor in identidad.items())
+                and not _errores_documento_trasvasije(registro.respuesta, registro))
+    except (ValueError, KeyError, TypeError, InvalidOperation):
+        return False
+
+
+def presentacion_trasvasije(citacion):
+    from apps.home import views
+    registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
+    draft = sap.get_goods_receipt_draft_guide_status(citacion)
+    preparacion = registro.preparacion if registro else {}
+    linea = ((registro.payload if registro and registro.payload else draft.get('request_json') or {})
+             .get('DocumentLines') or [{}])[0]
+    try:
+        sal = borrador_sbh.sal_confirmado(citacion)
+        cantidad, _ = sap.convertir_peso_guia_kg_a_unidad_linea_sap(sal['peso_kg'], linea.get('UoMCode'))
+        error_sal = ''
+    except ValueError as exc:
+        sal, cantidad, error_sal = {}, None, str(exc)
+    destino = views._estado_destino_descarga_borrador_sbh(citacion)
+    verificado = trasvasije_verificado(citacion)
+    estado = registro.estado if registro else 'PENDIENTE'
+    error = (registro.error if registro else '') or error_sal
+    if estado == 'CONFIRMADO' and not verificado:
+        estado = 'CONCILIAR'
+        error = 'El ingreso definitivo registrado no coincide con el SAL o destino actual. Concilie antes de autorizar.'
+    return {'borrador': draft.get('docentry'), 'bodega': destino['destino'],
+            'peso_kg': sal.get('peso_kg'), 'folio_sal': sal.get('folio'), 'cantidad': sap._json_safe(cantidad),
+            'unidad': linea.get('UoMCode'), 'lote': (preparacion.get('lote_automatico_cierre') or {}).get('batch_number'),
+            'estado': estado, 'docentry': registro.docentry if registro else None,
+            'verificado': verificado, 'error': error,
+            'aviso_saldo': preparacion.get('aviso_saldo_cierre', '')}
 
 
 def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True, avisos_saldo=None):
@@ -763,6 +921,9 @@ def validar_cierre(citacion):
     from apps.home.models import OPERACION_PLANTA_LOG
     if views.obtener_paso_activo_operacion(citacion)[0] != views.PASO_AUTORIZAR_SALIDA:
         raise ValueError('El ingreso solo corresponde a Autorizar salida.')
+    if aplica_trasvasije(citacion):
+        borrador_sbh.sal_confirmado(citacion)
+        return
     if not OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CPASO='Pesaje Salida',
             OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists():
         raise ValueError('Debe confirmar Pesaje Salida antes de contabilizar.')
@@ -1001,8 +1162,8 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
         raise ValueError('Indique el motivo de la conciliacion administrativa.')
     EMPRESA.objects.select_for_update().get(pk=2)
     c = CITACION.objects.select_for_update().get(pk=citacion.pk, EP_NID_id=2)
-    if not aplica(c) or c.CI_BARCHIVADO or not c.CI_BHABILITADO or c.CI_FFECHATERMINO:
-        raise ValueError('La citacion no esta vigente para cierre Estanque SBH.')
+    if not aplica_cierre(c) or c.CI_BARCHIVADO or not c.CI_BHABILITADO or c.CI_FFECHATERMINO:
+        raise ValueError('La citacion no esta vigente para cierre definitivo SBH.')
     validar_cierre(c)
     peso_efectivo_kg(c)
     registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=c)
@@ -1046,7 +1207,7 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
                 for campo in ('ItemCode', 'BaseType', 'BaseEntry', 'BaseLine', 'WarehouseCode'))):
             raise ValueError('El borrador no coincide con la linea original del intento.')
         # El viaje es la fuente del transportista. No se altera el POST historico.
-        sbh_transporte.verificar_borrador(draft, sbh_transporte.cabecera(c))
+        sbh_transporte.verificar_borrador(draft, registro.payload if aplica_trasvasije(c) else sbh_transporte.cabecera(c))
     finally:
         client.logout()
     historial = list(registro.preparacion.get('historial_cierre') or [])
@@ -1068,8 +1229,9 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
 
 
 def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conciliar=False):
-    if not aplica(citacion):
-        return {'success': False, 'message': 'El ingreso no corresponde a recepción estanque SBH.'}
+    trasvasije = aplica_trasvasije(citacion)
+    if not (aplica(citacion) or trasvasije):
+        return {'success': False, 'message': 'El ingreso no corresponde al cierre definitivo de recepción SBH.'}
     if not cierre:
         return {'success': False, 'message': 'El ingreso definitivo se registra únicamente al Autorizar salida con Pesaje Salida confirmado.'}
     if connection.in_atomic_block:
@@ -1100,11 +1262,47 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             verificacion_comercial = intento.preparacion.get('verificacion_valorizacion') or {}
             if (intento.estado == 'CONFIRMADO' and verificacion_comercial.get('verificada')
                     and str(verificacion_comercial.get('docentry')) == str(intento.docentry)):
+                if trasvasije and not trasvasije_verificado(c):
+                    return {'success': False, 'docentry': intento.docentry,
+                            'message': 'El ingreso definitivo ya existe, pero cambió el SAL o su referencia. Concilie antes de autorizar.'}
                 aviso_saldo = intento.preparacion.get('aviso_saldo_cierre')
                 return {'success': True, 'docentry': intento.docentry, 'reused': True,
                         **({'aviso_saldo': aviso_saldo} if aviso_saldo else {}),
                         'advertencias_fechas': _advertencias_fechas(intento)}
             nuevo = intento.estado in ('NUEVO', 'ERROR') and not intento.docentry
+            draft_trasvasije = None
+            if trasvasije:
+                validate_citation_destination(c)
+                draft_trasvasije = sap.get_goods_receipt_draft_guide_status(c)
+                try:
+                    draft_id, _ = borrador_sbh.referencia(c, draft_trasvasije)
+                except ValueError as exc:
+                    raise ValueError(f'Concilie el borrador SAP asociado a Trasvasije. {exc}') from exc
+                asociado = intento.preparacion.get('borrador_docentry')
+                if asociado and int(asociado) != draft_id:
+                    raise ValueError('El borrador confirmado cambió. Concilie antes del cierre de Trasvasije.')
+                creacion = intento.preparacion.get('borrador_payload')
+                if creacion and creacion != draft_trasvasije['request_json']:
+                    raise ValueError('El registro de creación del borrador cambió. Concilie antes del cierre de Trasvasije.')
+                intento.preparacion.update(flujo_cierre=FLUJO_CIERRE_TRASVASIJE, borrador_docentry=draft_id,
+                                           borrador_payload=deepcopy(draft_trasvasije['request_json']))
+                referencia_trasvasije = f'TerraView SBH ingreso {intento.clave}'
+                vinculado = _ingreso_vinculado_trasvasije(draft_id, referencia_trasvasije)
+                if vinculado:
+                    if not intento.payload or (intento.docentry and intento.docentry != vinculado):
+                        raise ValueError(f'Ingreso vinculado #{vinculado} requiere conciliación del intento y del borrador.')
+                    docentry_conocido = vinculado
+                    intento.docentry = vinculado
+                    nuevo = False
+                    intento.save(update_fields=['docentry', 'preparacion', 'actualizado'])
+                elif intento.estado == 'INCIERTO' and not intento.docentry and not solo_conciliar:
+                    historial = intento.preparacion.get('historial_cierre') or []
+                    # Si la falla ocurrió antes de convertir, un nuevo PATCH al mismo
+                    # Draft es seguro tras verificar la ausencia de ingreso definitivo.
+                    nuevo = bool(historial and historial[-1].get('fase') in {
+                        'conciliacion', 'validacion_comercial', 'patch_borrador', 'verificacion_borrador',
+                        'conciliacion_previa_conversion',
+                    })
             conciliar_antes = (intento.preparacion.get('lote_automatico_cierre')
                               or (intento.estado == 'ERROR' and intento.preparacion.get('borrador_docentry')
                                   and apertura.requisito(c, solo_planificacion=True) is False))
@@ -1130,7 +1328,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 raise ValueError('Ingreso histórico de prueba: requiere conciliación manual. No se modificará.')
             if nuevo:
                 validar_cierre(c)
-                draft = sap.get_goods_receipt_draft_guide_status(c)
+                draft = draft_trasvasije if trasvasije else sap.get_goods_receipt_draft_guide_status(c)
                 if not draft.get('docentry'):
                     raise ValueError('Falta el borrador SAP asociado. No se creará un ingreso paralelo.')
                 asociado = intento.preparacion.get('borrador_docentry')
@@ -1142,7 +1340,24 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     raise ValueError('Planificación debe indicar si requiere apertura de lote.')
                 if intento.preparacion.get('lote_automatico_cierre') and not lote_automatico_sin_apertura(c, requisito):
                     raise ValueError('La variante del cierre con lote automático cambió. Concilie antes de continuar.')
-                if requisito is True:
+                if trasvasije:
+                    if requisito is not False:
+                        raise ValueError('La modalidad de apertura de lote cambió. Concilie antes de continuar.')
+                    # Guarda el vínculo dentro de la misma transacción que reserva el lote.
+                    intento.save(update_fields=['preparacion', 'actualizado'])
+                    if not sesion_iniciada:
+                        client.login()
+                        sesion_iniciada = True
+                    intento.payload = _construir_trasvasije(c, intento, draft, client)
+                    linea = intento.payload['DocumentLines'][0]
+                    _validar_lote_automatico(linea)
+                    intento.preparacion['lote_automatico_cierre'] = {
+                        'identidad': _identidad_lote_automatico(intento, linea),
+                        'batch_number': linea['BatchNumbers'][0]['BatchNumber'],
+                        'batch_numbers': deepcopy(linea['BatchNumbers']),
+                        'cantidad': str(linea['Quantity']), 'nomenclatura': nombres.VERSION, 'usuario_id': usuario.pk,
+                    }
+                elif requisito is True:
                     detalle = apertura.detalle_con_sui_comun(c, apertura.cargar(c), obligatorio=True)
                     preparada = intento.preparacion.get('lotes_cierre') or {}
                     if not preparada.get('confirmacion_peso') or preparada.get('fuentes') != _fuentes_cierre(c, intento):
@@ -1197,6 +1412,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             draft = client.get_json(f'Drafts({draft_id})', 'Borrador previo al cierre SBH')
             if draft.get('DocumentStatus') != 'bost_Open':
                 raise ValueError('El borrador ya no está abierto. Conciliar antes de reintentar.')
+            if trasvasije and (sap._clean_int(draft.get('DocEntry')) != draft_id
+                    or str(draft.get('DocObjectCode', '20')) not in ('20', 'oPurchaseDeliveryNotes')):
+                raise ValueError('SAP devolvió un documento distinto del borrador de recepción confirmado. Concilie.')
             if any(batch.get('U_FolioSerna') for line in draft.get('DocumentLines', [])
                    for batch in line.get('BatchNumbers', [])):
                 raise ValueError('El borrador contiene un folio Sernapesca manual; no se modificará.')
@@ -1204,9 +1422,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             linea_final = intento.payload['DocumentLines'][0]
             if (len(lineas_borrador) != 1 or any(
                 lineas_borrador[0].get(campo) != linea_final.get(campo)
-                for campo in ('ItemCode', 'BaseEntry', 'BaseLine', 'WarehouseCode')
+                for campo in (('ItemCode', 'BaseType', 'BaseEntry', 'BaseLine', 'WarehouseCode', 'UoMCode')
+                              if trasvasije else ('ItemCode', 'BaseEntry', 'BaseLine', 'WarehouseCode'))
             )):
-                raise ValueError('La línea del borrador ya no coincide con el pedido confirmado.')
+                raise ValueError('La línea o bodega del borrador ya no coincide con el pedido confirmado. Concilie antes de cerrar.')
             if intento.preparacion.get('lote_automatico_cierre'):
                 _validar_lote_automatico(linea_final)
                 existentes = lineas_borrador[0].get('BatchNumbers') or []
@@ -1223,32 +1442,49 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             intento.preparacion['valorizacion_esperada'] = esperado_valorizacion
             INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
             fase = 'patch_borrador'
-            parche = client.patch_json(f'Drafts({draft_id})', actualizacion,
-                'Peso real y lotes al cierre SBH', headers={'B1S-ReplaceCollectionsOnPatch': 'true'})
-            patch_http = parche.get('status_code')
+            ya_actualizado = (trasvasije and not _errores_documento_trasvasije(draft, intento, borrador=True)
+                              and not valorizacion.diferencias(draft, esperado_valorizacion))
+            if not ya_actualizado:
+                parche = client.patch_json(f'Drafts({draft_id})', actualizacion,
+                    'Peso real y lotes al cierre SBH', headers={'B1S-ReplaceCollectionsOnPatch': 'true'})
+                patch_http = parche.get('status_code')
             fase = 'verificacion_borrador'
-            borrador_actualizado = client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH')
+            borrador_actualizado = (draft if ya_actualizado else
+                client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH'))
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
             sbh_transporte.verificar_borrador(borrador_actualizado, intento.payload)
+            if trasvasije:
+                errores = _errores_documento_trasvasije(borrador_actualizado, intento, borrador=True)
+                if errores:
+                    raise ValueError('Borrador pendiente de conciliación: ' + '; '.join(errores))
+                if borrador_sbh.sal_confirmado(citacion) != intento.preparacion['sal_confirmado']:
+                    raise ValueError('Cambió el SAL durante la actualización. Concilie antes de convertir.')
             if (intento.preparacion.get('borrador_diferencias_transporte')
                     or intento.preparacion.get('borrador_estado') != 'CONFIRMADO'):
                 intento.preparacion.update(borrador_estado='CONFIRMADO', borrador_error='', borrador_respuesta=borrador_actualizado)
                 intento.preparacion.pop('borrador_diferencias_transporte', None)
                 INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
-            fase = 'conversion_borrador'
-            respuesta = client.post_json('DraftsService_SaveDraftToDocument',
-                {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
-                allow_no_content=True)
-            conversion_http = respuesta['status_code']
-            respuesta_docentry = (respuesta.get('data') or {}).get('DocEntry')
-            if respuesta_docentry:
-                docentry_conocido = int(respuesta_docentry)
-                INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(docentry=docentry_conocido)
-            fase = 'verificacion_ingreso'
-            creados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Recuperar ingreso convertido').get('value', [])
-            if len(creados) != 1:
-                raise ValueError('Conversión respondida; ingreso pendiente de conciliación. No repetir POST.')
-            docentry = creados[0]['DocEntry']
+            fase = 'conciliacion_previa_conversion' if trasvasije else 'conversion_borrador'
+            vinculado = _ingreso_vinculado_trasvasije(draft_id, intento.payload['Comments']) if trasvasije else None
+            if vinculado:
+                docentry = vinculado
+            else:
+                fase = 'conversion_borrador'
+                respuesta = client.post_json('DraftsService_SaveDraftToDocument',
+                    {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
+                    allow_no_content=True)
+                conversion_http = respuesta['status_code']
+                respuesta_docentry = (respuesta.get('data') or {}).get('DocEntry')
+                if respuesta_docentry:
+                    docentry_conocido = int(respuesta_docentry)
+                    INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(docentry=docentry_conocido)
+                fase = 'verificacion_ingreso'
+                creados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Recuperar ingreso convertido').get('value', [])
+                if len(creados) != 1:
+                    raise ValueError('Conversión respondida; ingreso pendiente de conciliación. No repetir POST.')
+                docentry = creados[0]['DocEntry']
+                if trasvasije and docentry_conocido and int(docentry) != docentry_conocido:
+                    raise ValueError('SAP informó referencias distintas del ingreso convertido. Concilie antes de continuar.')
         # Conservar el identificador antes de cualquier lectura o validación que
         # pueda fallar. Un documento materializado nunca habilita otro POST.
         docentry_conocido = int(docentry)
@@ -1267,7 +1503,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             sui_comun = detalle_sui['sui_comun']
         # El payload enviado es historico; se valida contra el SUI operativo comun
         # sin reescribir ese payload ni su intento anterior.
-        errores = verificar(documento, intento.payload, sui_comun=sui_comun, lote_automatico=automatico)
+        errores = (_errores_documento_trasvasije(documento, intento) if trasvasije else
+                   verificar(documento, intento.payload, sui_comun=sui_comun, lote_automatico=automatico))
+        if trasvasije and sap._clean_int(documento.get('DocEntry')) != docentry_conocido:
+            errores.append('DocEntry del ingreso distinto del esperado.')
         if errores:
             raise ValueError('Ingreso creado, verificación pendiente: ' + '; '.join(errores))
         draft_id = intento.preparacion.get('borrador_docentry')
@@ -1320,6 +1559,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                            and fase in ('conciliacion', 'verificacion_borrador')))
             with transaction.atomic():
                 registro = INGRESO_SAP_SBH.objects.select_for_update().get(pk=intento.pk)
+                if trasvasije and registro.estado == 'CONFIRMADO':
+                    return {'success': False, 'message': mensaje, 'docentry': registro.docentry,
+                            **({'aviso_saldo': aviso_saldo} if aviso_saldo else {})}
                 if registro.estado == 'ENVIANDO' or docentry_conocido:
                     prep = dict(registro.preparacion)
                     historial = list(prep.get('historial_cierre') or [])
