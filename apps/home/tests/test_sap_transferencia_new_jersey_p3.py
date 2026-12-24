@@ -103,6 +103,13 @@ class StockTransferNewJerseyP3Tests(TestCase):
             CA_CPLACEMARK=etiqueta, CA_BHABILITADO=True,
         )
 
+    @staticmethod
+    def actualizar_peso_sal(citacion, peso):
+        dato = DATO_OPERACION.objects.get(CI_NID=citacion, CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL')
+        dato.DO_NPESO = peso
+        dato.DO_CVALOR = json.dumps({**json.loads(dato.DO_CVALOR), 'peso_neto': peso})
+        dato.save()
+
     def _crear_ticket(self, citacion, tipo, peso, folio, patente):
         campo = self._campo(f'OP_TICKET_PESAJE_{tipo}', f'Ticket {tipo} {citacion.id}')
         return DATO_OPERACION.objects.create(
@@ -111,7 +118,10 @@ class StockTransferNewJerseyP3Tests(TestCase):
             DO_NPESO=peso, DO_FFECHAREGISTRO=timezone.now(),
             DO_CVALOR=json.dumps({
                 'folio': folio, 'peso_neto': peso, 'patente': patente,
-                'tipo_ticket': tipo, 'fecha_hora_ticket': '2026-09-29T12:00:00',
+                'tipo_ticket': tipo, 'citacion_id': citacion.pk,
+                'paso_operacion': 'Pesaje Salida' if tipo == 'SAL' else 'Pesaje Entrada',
+                'confirmado_por_operador': True,
+                'fecha_hora_ticket': '2026-09-29T12:00:00',
             }),
         )
 
@@ -393,6 +403,33 @@ class StockTransferNewJerseyP3Tests(TestCase):
             'BatchNumber': 'LOTE-PT-950105-768-01', 'Quantity': 20,
         }])
         self.assertNotEqual(linea['Quantity'], 24)
+        self.assertEqual(linea['U_NXTicket'], 'P3-SAL')
+        self.assertNotIn('U_NXTicket', payload)
+        self.assertIn(f'NJ P3 #{self.p3.pk}', payload['Comments'])
+
+    def test_solo_acepta_sal_confirmado_de_esta_p3(self):
+        salida = DATO_OPERACION.objects.get(CI_NID=self.p3, CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL')
+        original = json.loads(salida.DO_CVALOR)
+        for cambio in ({'folio': ''}, {'folio': '1' * 21}, {'confirmado_por_operador': False},
+                       {'tipo_ticket': 'ENT'}, {'citacion_id': self.p1.pk},
+                       {'paso_operacion': 'Pesaje Entrada'}, {'peso_neto': 18001}):
+            with self.subTest(cambio=cambio):
+                salida.DO_CVALOR = json.dumps({**original, **cambio})
+                salida.save()
+                with self.assertRaisesMessage(ValueError, 'SAL'):
+                    self._calcular()
+
+    def test_folio_cambiado_con_igual_peso_exige_recalcular(self):
+        self._calcular()
+        salida = DATO_OPERACION.objects.get(CI_NID=self.p3, CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL')
+        salida.DO_CVALOR = json.dumps({**json.loads(salida.DO_CVALOR), 'folio': '000912'})
+        salida.save()
+        with self.assertRaisesMessage(ValueError, 'recalcular'):
+            obtener_peso_real_new_jersey_p3_para_sap(self.p3)
+        self._calcular()
+        preview = build_stock_transfer_new_jersey_p3(self.p3, validar_sap=False)
+        self.assertTrue(preview['ready_for_post'], preview['errors'])
+        self.assertEqual(preview['payload']['StockTransferLines'][0]['U_NXTicket'], '000912')
 
     def test_sin_tk_confirmado_p2_no_usa_p3_ni_crea_transferencia(self):
         self._calcular()
@@ -643,8 +680,7 @@ class StockTransferNewJerseyP3Tests(TestCase):
         log.OPL_COBSERVACION = json.dumps(datos)
         log.save()
         if igualar_peso:
-            DATO_OPERACION.objects.filter(CI_NID=self.p3,
-                CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL').update(DO_NPESO=14000)
+            self.actualizar_peso_sal(self.p3, 14000)
         self._calcular()
         return batches
 

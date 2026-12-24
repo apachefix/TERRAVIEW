@@ -19,9 +19,23 @@ La copia es anterior a Pesaje Salida y al intento 96. La omisión en el cierre y
 |59 y 60 Patio LF con y sin Calidad, destinos históricos válidos | POST por guía → PATCH al confirmar Peso Salida, releer, verificar folio y cantidad. | Borrador abierto en SAP. Si un operador lo convierte, debe revisar PDN1. | QA Patio. Pruebas simuladas con ambas secuencias, respuesta perdida y SAL modificado. |
 |57 Bodega externa, descarga de camión Prosesa | POST de guía en MT y actualización general PATCH con el SAL disponible al Pesaje Salida. | Borrador. | QA Camión y pruebas de construcción de línea. |
 |80 Prosesa contenedor piso 1 | POST PurchaseDeliveryNotes directo por guía, sin borrador. Si hay SAL confirmado al construir, lo lleva. | Entrada definitiva. | QA directo Prosesa sin SAL y simulación con folio. |
-|82 y 83 New Jersey P1 con y sin Calidad | POST PurchaseDeliveryNotes por guía con Reference2 de la citación. Si ya existe SAL confirmado, se adjunta a la línea. | Entrada definitiva. | QA directo New Jersey sin SAL y pruebas locales de construcción y lectura. |
+|82 y 83 New Jersey P1 con y sin Calidad | POST PurchaseDeliveryNotes por guía con Reference2 de la citación. La contabilización de P1 se mantiene en la etapa de guía, independiente del SAL. | Entrada definitiva. | QA directo New Jersey sin SAL y pruebas locales de construcción y lectura. |
 
-Las secuencias 78 (transferencia SBH), 81 (Prosesa piso 2), 84 y 85 (New Jersey P2 y P3) y 87 (servicio) no generan entradas de mercancías contra pedido en estas rutas. Inventario y solicitudes de transferencia, retiro de vacío y recepción conforme quedan fuera del parche. La apertura modifica lotes dentro de una línea y la Calidad modifica la etapa habilitada. Ninguna genera un campo de ticket por lote. Las rutas que contabilizan con la guía antes del SAL mantienen esa posibilidad. Campo omitido si todavía no hay ticket, sin número de guía sustituto ni actualización retroactiva de documentos históricos.
+Las secuencias 78 (transferencia SBH), 81 (Prosesa piso 2), 84 (New Jersey P2) y 87 (servicio) no generan entradas de mercancías contra pedido en estas rutas. Inventario y solicitudes de transferencia, retiro de vacío y recepción conforme quedan fuera del parche. La apertura modifica lotes dentro de una línea y la Calidad modifica la etapa habilitada. Ninguna genera un campo de ticket por lote. Las rutas que contabilizan con la guía antes del SAL mantienen esa posibilidad. Campo omitido si todavía no hay ticket, sin número de guía sustituto ni actualización retroactiva de documentos históricos.
+
+## New Jersey · Transferencia definitiva P3
+
+En las secuencias 82 y 83, P1 conserva la contabilización por guía. P2 (84) genera la solicitud de traslado. La secuencia 85 envía el folio confirmado de Pesaje Salida de la propia P3 en `StockTransferLines[0].U_NXTicket`. El folio se conserva como texto y forma parte de la confirmación de cierre. La cantidad sigue siendo el peso real que resulta de los cuatro pesajes. El comentario de la transferencia conserva las referencias de New Jersey. El experimento de Comments solo aplica a las entradas de mercancías de Recepción SBH.
+
+Se usaron pesajes sintéticos en la copia local QA y el lote TVQA-40368-01 de la entrada QA 20523 (P1 #40368, guía 8265404). La solicitud P2 #40370 generó el DocEntry 477. El cierre de P3 #40371 trasladó 0,010 MT del artículo 800031 desde EPSBH a TK08. El peso de entrada y salida fue de 15 010 y 10 000 kg en P1 y de 10 000 y 15 000 kg en P3.
+
+En SAP QA, WTR1.U_NXTicket es NVARCHAR(20). El GET de StockTransfers(34890) y la lectura de OWTR y WTR1 por HANA devolvieron el folio `0004037108` en la línea 0, DocNum 29090. La conciliación recuperó el DocEntry 34890 y se encontró una sola transferencia para esa referencia. Una lectura con folio ausente o distinto requiere conciliación antes de autorizar. Para verificar el resultado se pueden ejecutar los SELECT finales de verificacion.sql.
+
+### Regresión de P3
+
+El ejecutor `python -B -m apps.home.tests.run_new_jersey_p3_cierre apps.home.tests.test_sap_transferencia_new_jersey_p3 apps.home.tests.test_new_jersey_p3_cierre_unificado apps.home.tests.test_new_jersey_p3_origen_p2 apps.home.tests.test_new_jersey_p3_conciliacion apps.home.tests.test_operacion_planta_autorizar_salida_visual apps.home.tests.test_sap_recepcion_new_jersey_p1 apps.home.tests.test_operacion_planta_new_jersey_p2` usa SQLite en memoria y bloquea la red. Comprueba los dos modos de P1, la solicitud P2, el cierre de P3, los ceros iniciales, el folio cambiado con peso idéntico, la lectura inmediata y la conciliación tras perder la respuesta. Los ensayos de P2 usan la sociedad de la configuración sintética para el simulador y la bitácora.
+
+Al añadir `apps.home.tests.test_new_jersey_p3`, pasaron 285 de 288 pruebas. Los mismos tres fallos se reprodujeron en el commit base f5a8d533 al ejecutar ese módulo aislado. El GET del ticket devuelve 404, el formato del RUT conserva puntos y la plantilla ya no contiene el texto esperado del botón. Esta regresión de P3 requiere solo código Python.
 
 ## Experimento en SAP QA
 

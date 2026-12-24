@@ -17,6 +17,7 @@ from apps.home.services.calidad_service import (
 )
 from apps.home.sap_solicitud_new_jersey_p2 import LOG_SOLICITUD
 from apps.home.sap_recepcion_new_jersey import LOG_PURCHASE_DELIVERY_NOTE_NEW_JERSEY_P1
+from apps.integrations.sap_b1.sap_config import get_sap_company_db
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient
 from apps.home.models import (
     CALENDARIO, CAMION, CAMION_PATIO, CAMPO, CITACION, CITACION_DETALLE_OPERACIONAL,
@@ -885,7 +886,7 @@ class NewJerseyProceso2Tests(TestCase):
     def _mock_fuentes_sap_p2(self):
         from contextlib import ExitStack
         stack = ExitStack()
-        stack.enter_context(patch.object(sap_p2, '_schema_sap', return_value='TEST'))
+        stack.enter_context(patch.object(sap_p2, '_schema_sap', return_value=get_sap_company_db(2)))
         stack.enter_context(patch.object(
             sap_p2, '_articulo_y_bodegas',
             return_value={'unidad': 'Toneladas Metricas', 'administra_lotes': 'Y'},
@@ -979,7 +980,7 @@ class NewJerseyProceso2Tests(TestCase):
                 '_empresa_id': '2', 'tk_destino': 'TK05',
             }).status_code, 200)
         ruta = reverse('ajax_operacion_planta_crear_solicitud_sap_new_jersey_p2', args=[citacion.id])
-        with self._mock_fuentes_sap_p2(), patch.object(sap_p2, 'load_config', return_value=SimpleNamespace(company_db='TEST')), patch.object(
+        with self._mock_fuentes_sap_p2(), patch.object(sap_p2, 'load_config', return_value=SimpleNamespace(company_db=get_sap_company_db(2))), patch.object(
             sap_p2, 'buscar_solicitud_sap_new_jersey_p2', return_value=None
         ), patch.object(sap_p2, 'SapServiceLayerClient') as client_class, patch.object(views, 'Verificar_empresa', return_value=2):
             client = client_class.return_value
@@ -1040,8 +1041,8 @@ class NewJerseyProceso2Tests(TestCase):
         detalle.CDO_CESTANQUE_DESTINO = 'TK05'
         detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
         with patch.object(sap_p2, 'build_inventory_transfer_request_new_jersey_p2', return_value=preview), patch.object(
-            sap_p2, 'load_config', return_value=SimpleNamespace(company_db='TEST')
-        ), patch.object(sap_p2, '_schema_sap', return_value='TEST'), patch.object(
+            sap_p2, 'load_config', return_value=SimpleNamespace(company_db=get_sap_company_db(2))
+        ), patch.object(sap_p2, '_schema_sap', return_value=get_sap_company_db(2)), patch.object(
             sap_p2, 'buscar_solicitud_sap_new_jersey_p2', side_effect=AssertionError('No consultar SAP con payload obsoleto')
         ), patch.object(sap_p2, 'SapServiceLayerClient', side_effect=AssertionError('No enviar SAP')):
             resultado = sap_p2.send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, self.user)
@@ -1172,7 +1173,7 @@ class NewJerseyProceso2Tests(TestCase):
         self.client.force_login(self.user)
         ruta = reverse('ajax_operacion_planta_crear_solicitud_sap_new_jersey_p2', args=[citacion.id])
         with self._mock_fuentes_sap_p2(), patch.object(
-            sap_p2, 'load_config', return_value=SimpleNamespace(company_db='TEST')
+            sap_p2, 'load_config', return_value=SimpleNamespace(company_db=get_sap_company_db(2))
         ), patch.object(
             sap_p2, 'buscar_solicitud_sap_new_jersey_p2', return_value=None
         ), patch.object(
@@ -1190,6 +1191,8 @@ class NewJerseyProceso2Tests(TestCase):
             payload = client.post_inventory_transfer_request.call_args.args[0]
             self.assertEqual(payload, preview['payload'])
             self.assertEqual(payload['StockTransferLines'][0]['Quantity'], 24)
+            self.assertNotIn('U_NXTicket', payload['StockTransferLines'][0])
+            self.assertTrue(payload['Comments'].startswith(f'NJ P2 #{citacion.id};'))
             client.post_stock_transfer.assert_not_called()
             self.assertEqual(self.client.post(ruta, {'_empresa_id': '2'}).status_code, 409)
             self.assertEqual(client.post_inventory_transfer_request.call_count, 1)
@@ -1235,7 +1238,7 @@ class NewJerseyProceso2Tests(TestCase):
     def test_solicitud_existente_en_owtq_no_se_duplica(self):
         p1, op, citacion = self.preparar_solicitud_sap_p2()
         with self._mock_fuentes_sap_p2(), patch.object(
-            sap_p2, 'load_config', return_value=SimpleNamespace(company_db='TEST')
+            sap_p2, 'load_config', return_value=SimpleNamespace(company_db=get_sap_company_db(2))
         ), patch.object(
             sap_p2, 'buscar_solicitud_sap_new_jersey_p2',
             return_value={'docentry': 5000, 'docnum': 5001, 'origen': 'B_NJ_TEST', 'destino': 'TK08'},
@@ -1251,7 +1254,7 @@ class NewJerseyProceso2Tests(TestCase):
     def test_resultado_sap_incierto_bloquea_reintento(self):
         p1, op, citacion = self.preparar_solicitud_sap_p2()
         with self._mock_fuentes_sap_p2(), patch.object(
-            sap_p2, 'load_config', return_value=SimpleNamespace(company_db='TEST')
+            sap_p2, 'load_config', return_value=SimpleNamespace(company_db=get_sap_company_db(2))
         ), patch.object(
             sap_p2, 'buscar_solicitud_sap_new_jersey_p2', return_value=None
         ), patch.object(sap_p2, 'SapServiceLayerClient') as client_class:

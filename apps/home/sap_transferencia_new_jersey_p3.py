@@ -11,7 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 from requests.exceptions import HTTPError
 
-from apps.integrations.sap_b1.sap_recepcion import obtener_fecha_sistema_sap
+from apps.integrations.sap_b1.sap_recepcion import obtener_fecha_sistema_sap, validar_folio_sal
 from apps.integrations.sap_b1.service_layer_probe import SapServiceLayerClient, load_config
 
 from . import new_jersey_p2 as nj_p2
@@ -147,9 +147,18 @@ def _ticket(citacion, tipo, etiqueta):
     peso = _decimal(valor, f'{etiqueta} no contiene un peso numerico.')
     if peso <= 0 or peso != peso.to_integral_value():
         raise ValueError(f'{etiqueta} debe ser un entero mayor que cero en kg.')
+    folio = str(metadata.get('folio') or '')
+    if tipo == 'SAL' and es_new_jersey_p3_sap(citacion):
+        if (metadata.get('confirmado_por_operador') is not True
+                or str(metadata.get('citacion_id')) != str(citacion.pk)
+                or metadata.get('tipo_ticket') != 'SAL'
+                or metadata.get('paso_operacion') != 'Pesaje Salida'
+                or _decimal(metadata.get('peso_neto'), 'Revise el peso del SAL de P3.') != peso):
+            raise ValueError('Confirme el ticket SAL de Pesaje Salida de esta P3 antes de transferir.')
+        folio = validar_folio_sal(metadata.get('folio'))
     return {
         'dato_id': dato.id, 'citacion_id': citacion.id, 'codigo_campo': codigo,
-        'folio': str(metadata.get('folio') or ''),
+        'folio': folio,
         'patente': str(metadata.get('patente') or ''),
         'fecha_ticket': str(metadata.get('fecha_hora_ticket') or ''),
         'peso_original': int(peso), 'peso_efectivo': int(peso),
@@ -378,7 +387,7 @@ def calcular_y_persistir_peso_real_new_jersey_p3(citacion, usuario):
     anterior = _json_dict(existente.DO_CVALOR) if existente else {}
     if (
         existente and existente.DO_NPESO == calculo['peso_real_kg']
-        and all(anterior.get(k) == v for k, v in firma.items())
+        and _mismos_pesajes(anterior, firma, pesajes)
     ):
         return existente, False
     fuentes = {
@@ -430,7 +439,18 @@ def calcular_y_persistir_peso_real_new_jersey_p3(citacion, usuario):
     return dato, True
 
 
+def _mismos_pesajes(metadata, firma, pesajes):
+    salida = (metadata.get('fuentes_pesajes') or {}).get('p3_sal') or {}
+    return (all(metadata.get(k) == v for k, v in firma.items())
+            and salida.get('folio') == pesajes['p3_sal']['folio'])
+
+
 def obtener_peso_real_new_jersey_p3_para_sap(citacion):
+    peso, _ = _peso_y_folio_para_sap(citacion)
+    return peso
+
+
+def _peso_y_folio_para_sap(citacion):
     pesajes = resolver_pesajes_new_jersey_p3(citacion)
     dato = _dato_peso(citacion)
     if not dato or not dato.DO_NPESO or dato.DO_NPESO <= 0:
@@ -440,12 +460,12 @@ def obtener_peso_real_new_jersey_p3_para_sap(citacion):
         raise ValueError('Los pesos QA cambiaron; debe recalcular y validar el peso real antes de SAP.')
     if metadata.get('citacion_p3_id') != citacion.id:
         raise ValueError('El peso real persistido no corresponde a esta P3.')
-    if any(metadata.get(k) != v for k, v in _firma(pesajes).items()):
+    if not _mismos_pesajes(metadata, _firma(pesajes), pesajes):
         raise ValueError('Los tickets o pesos QA cambiaron; debe recalcular antes de SAP.')
     calculo = calcular_peso_real_desde_pesajes(pesajes)
     if dato.DO_NPESO != calculo['peso_real_kg'] or metadata.get('peso_real_kg') != dato.DO_NPESO:
         raise ValueError('El peso real guardado no coincide con los pesajes actuales; debe recalcular.')
-    return dato.DO_NPESO
+    return dato.DO_NPESO, pesajes['p3_sal']['folio']
 
 
 def _dato_tk(citacion):
@@ -662,7 +682,9 @@ def build_stock_transfer_new_jersey_p3(citacion, *, para_conciliacion=False, val
     elif destino and str(solicitud_status.get('destino') or '').strip() != destino:
         errors.append('El TK destino P2 no coincide con la solicitud SAP confirmada.')
     try:
-        peso = _decimal(obtener_peso_real_new_jersey_p3_para_sap(citacion))
+        peso_kg, folio_sal = _peso_y_folio_para_sap(citacion)
+        source['folio_sal_p3'] = folio_sal
+        peso = _decimal(peso_kg)
         cantidad = peso / Decimal('1000')
         source.update({'peso_real_kg': float(peso), 'quantity_mt': float(cantidad), 'unidad_sap': 'MT'})
     except ValueError as exc:
@@ -741,7 +763,7 @@ def build_stock_transfer_new_jersey_p3(citacion, *, para_conciliacion=False, val
         'StockTransferLines': [{
             'ItemCode': item, 'Quantity': float(cantidad),
             'FromWarehouseCode': origen, 'WarehouseCode': destino,
-            'BatchNumbers': batches,
+            'BatchNumbers': batches, 'U_NXTicket': folio_sal,
         }],
     }
     result['ready_for_post'] = True
@@ -772,7 +794,7 @@ def firma_cierre_new_jersey_p3(preview):
     source = preview['source_data']
     return {**{k: source.get(k) for k in (
         'citacion_p1', 'citacion_p2', 'citacion_p3', 'operacion_new_jersey', 'ingreso_p1_docentry',
-        'solicitud_p2_docentry', 'item_code', 'origen', 'destino', 'peso_real_kg')},
+        'solicitud_p2_docentry', 'item_code', 'origen', 'destino', 'peso_real_kg', 'folio_sal_p3')},
         'lotes': _lotes_comparables(source.get('batch_numbers') or []),
         'lotes_p1': _lotes_comparables(source.get('batch_numbers_p1') or [])}
 
@@ -782,7 +804,7 @@ def validar_cierre_new_jersey_p3(citacion, firma):
     if not preview['ready_for_post']:
         raise ValueError('; '.join(preview['errors']))
     if firma_cierre_new_jersey_p3(preview) != firma:
-        raise ValueError('El peso, la solicitud P2, el TK o los lotes P1 cambiaron. Revise el cierre; no se autorizo la salida.')
+        raise ValueError('El folio SAL, el peso, la solicitud P2, el TK o los lotes P1 cambiaron. Revise el cierre; no se autorizo la salida.')
 
 
 def _exigir_campo_solicitud_p2(campo, esperado, recibido):
@@ -916,6 +938,8 @@ def _verificar_transferencia(client, docentry, payload, *, company_db, intencion
     for clave in ('ItemCode', 'FromWarehouseCode', 'WarehouseCode'):
         if real.get(clave) != esperada[clave]:
             raise ValueError(f'La transferencia SAP difiere en StockTransferLines[0].{clave}.')
+    if 'U_NXTicket' in esperada and real.get('U_NXTicket') != esperada['U_NXTicket']:
+        raise ValueError('El folio SAL de la transferencia SAP (U_NXTicket) difiere del confirmado en P3. Concilie antes de continuar.')
     if _decimal(real.get('Quantity')) != _decimal(esperada['Quantity']):
         raise ValueError('La transferencia SAP difiere en StockTransferLines[0].Quantity.')
     if _lotes_comparables(real.get('BatchNumbers') or []) != _lotes_comparables(esperada['BatchNumbers']):
@@ -969,7 +993,7 @@ def _guardar_transferencia_verificada(citacion, usuario, source, payload, respon
             'company_db': source['company_db'], 'payload': payload,
             **{k: source.get(k) for k in ('operacion_new_jersey', 'citacion_p1', 'citacion_p2',
                 'ingreso_p1_docentry', 'solicitud_p2_docentry', 'item_code', 'batch_number',
-                'peso_real_kg', 'quantity_mt', 'origen', 'destino', 'destino_fuente',
+                'peso_real_kg', 'folio_sal_p3', 'quantity_mt', 'origen', 'destino', 'destino_fuente',
                 'suma_lotes_p1_mt', 'diferencia_mt', 'remanente_ingreso_mt', 'exceso_sobre_ingreso_mt', 'regla_asignacion_lotes')},
             'citacion_p3': citacion.pk, 'usuario': usuario.username, 'usuario_id': usuario.pk,
             'verificada_en_sap': True, 'fecha_verificacion': timezone.now().isoformat(),

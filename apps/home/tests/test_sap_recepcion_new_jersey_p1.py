@@ -181,12 +181,13 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
             result = nj.build_purchase_delivery_note_new_jersey_p1(self.citacion)
         return result, lote
 
-    def test_linea_directa_usa_folio_de_sal_si_ya_existe(self):
-        with patch.object(nj.technical, 'agregar_sal_disponible',
-                          side_effect=lambda c, l: nj.technical.incluir_ticket_sal(l, '000912')):
-            result, _ = self.build()
-        self.assertTrue(result['ready_for_post'], result['errors'])
-        self.assertEqual(result['payload']['DocumentLines'][0]['U_NXTicket'], '000912')
+    def test_p1_contabiliza_por_guia_sin_consultar_sal(self):
+        for codigo in nj.SECUENCIAS_NEW_JERSEY_P1:
+            self.citacion.SC_NID.SE_CCODIGO = codigo
+            with patch.object(nj.technical, 'agregar_sal_disponible', side_effect=AssertionError):
+                result, _ = self.build()
+            self.assertTrue(result['ready_for_post'], result['errors'])
+            self.assertNotIn('U_NXTicket', result['payload']['DocumentLines'][0])
 
     def test_ambas_modalidades_usan_po_kg_mt_hana_y_bodega_new_jersey(self):
         for code in nj.SECUENCIAS_NEW_JERSEY_P1:

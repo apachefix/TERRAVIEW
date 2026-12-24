@@ -40,3 +40,15 @@ FROM "SBO_TST_SBH_USD"."OPDN" E JOIN "SBO_TST_SBH_USD"."PDN1" L ON E."DocEntry"=
 JOIN "SBO_TST_SBH_USD"."OPOR" P ON P."DocEntry"=L."BaseEntry"
 WHERE L."BaseType"=22 AND L."BaseEntry"=6866 AND L."BaseLine"=0
   AND E."DocEntry"=20158 AND E."DataSource"='I' AND E."CANCELED"='N';
+
+-- New Jersey P3. Sociedad de pruebas de empresa 2.
+SELECT "SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE_NAME", "LENGTH"
+FROM "SYS"."TABLE_COLUMNS"
+WHERE "SCHEMA_NAME"='SBO_TST_SBH_USD' AND "TABLE_NAME"='WTR1' AND "COLUMN_NAME"='U_NXTicket';
+
+-- Una transferencia, una línea, folio SAL 0004037108. Releer todas las coincidencias por citación.
+SELECT H."DocEntry", H."DocNum", H."Ref2", H."CANCELED", H."Comments",
+       L."LineNum", L."ItemCode", L."FromWhsCod", L."WhsCode", L."Quantity", L."U_NXTicket"
+FROM "SBO_TST_SBH_USD"."OWTR" H
+JOIN "SBO_TST_SBH_USD"."WTR1" L ON L."DocEntry"=H."DocEntry"
+WHERE H."Ref2"='40371';

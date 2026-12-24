@@ -139,7 +139,7 @@ class CierreNewJerseyP3Tests(TestCase):
         self.assertEqual(list(OPERACION_PLANTA_LOG.objects.filter(CI_NID__in=[self.p1,self.p2]).values()),self.snapshot_origen)
     def cambiar_peso_p3(self, kg):
         # P1 cargado 30 MT, P3 tara 13 MT. Solo se modifica la pesada sintetica P3.
-        DATO_OPERACION.objects.filter(CI_NID=self.p3,CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL').update(DO_NPESO=43000-kg)
+        fixture.StockTransferNewJerseyP3Tests.actualizar_peso_sal(self.p3, 43000 - kg)
         sap.calcular_y_persistir_peso_real_new_jersey_p3(self.p3,self.usuario)
 
     def consumir_stock(self, payload):
@@ -249,6 +249,43 @@ class CierreNewJerseyP3Tests(TestCase):
         token=self.preparar()['cierre_token'];self.sap.sin_docentry=True
         self.assertEqual(self.confirmar(token).status_code,409);self.sin_autorizacion()
         self.assertEqual(self.confirmar(token).status_code,200);self.assertEqual(len(self.sap.posts),1)
+    def test_lectura_inmediata_sin_folio_retiene_docentry_y_bloquea_el_reenvio(self):
+        token = self.preparar()['cierre_token']
+        leer = self.sap.get_json
+
+        def sin_folio(ruta, *args):
+            doc = leer(ruta, *args)
+            if ruta.startswith('StockTransfers('):
+                doc['StockTransferLines'][0].pop('U_NXTicket')
+            return doc
+
+        with patch.object(self.sap, 'get_json', side_effect=sin_folio):
+            respuesta = self.confirmar(token)
+            self.assertEqual(respuesta.status_code, 409)
+            self.assertIn('U_NXTicket', respuesta.content.decode())
+            self.sin_autorizacion()
+        self.assertEqual(self.confirmar(token).status_code, 200)
+        self.assertEqual(len(self.sap.posts), 1)
+        self.assertEqual(len(self.sap.documentos), 1)
+
+    def test_sal_perdido_o_distinto_requiere_conciliar_el_mismo_traslado(self):
+        token = self.preparar()['cierre_token']
+        self.sap.timeout = 'con_documento'
+        self.assertEqual(self.confirmar(token).status_code, 409)
+        self.sap.timeout = None
+        linea = self.sap.documentos[900]['StockTransferLines'][0]
+        self.assertEqual(linea.pop('U_NXTicket'), 'P3-SAL')
+        for ticket in (None, 'P1-SAL', 'P3-ENT'):
+            if ticket:
+                linea['U_NXTicket'] = ticket
+            respuesta = self.confirmar(token)
+            self.assertEqual(respuesta.status_code, 409)
+            self.assertIn('U_NXTicket', respuesta.content.decode())
+            self.sin_autorizacion()
+        linea['U_NXTicket'] = 'P3-SAL'
+        self.assertEqual(self.confirmar(token).status_code, 200)
+        self.assertEqual(len(self.sap.posts), 1)
+
     def test_transferencia_releida_con_cantidad_distinta_no_autoriza(self):
         token=self.preparar()['cierre_token'];self.sap.transferencia_invalida=True
         self.assertEqual(self.confirmar(token).status_code,409);self.sin_autorizacion()
@@ -267,6 +304,16 @@ class CierreNewJerseyP3Tests(TestCase):
         token=self.preparar()['cierre_token'];self.sap.antes_post=lambda:setattr(self,'permiso',False)
         self.assertEqual(self.confirmar(token).status_code,403);self.sin_autorizacion()
         self.permiso=True;r=self.confirmar(token);self.assertEqual(r.status_code,200,r.content);self.assertEqual(len(self.sap.posts),1)
+    def test_otro_folio_tras_preparar_invalida_el_token_aunque_se_recalcule_el_mismo_peso(self):
+        token = self.preparar()['cierre_token']
+        dato = DATO_OPERACION.objects.get(CI_NID=self.p3, CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_SAL')
+        dato.DO_CVALOR = json.dumps({**json.loads(dato.DO_CVALOR), 'folio': '000100'})
+        dato.save()
+        sap.calcular_y_persistir_peso_real_new_jersey_p3(self.p3, self.usuario)
+        self.assertEqual(self.confirmar(token).status_code, 409)
+        self.assertEqual(self.sap.posts, [])
+        self.sin_autorizacion()
+
     def test_peso_cambiado_despues_confirmacion_visual_exige_revisar(self):
         token=self.preparar()['cierre_token']
         DATO_OPERACION.objects.filter(CI_NID=self.p3,CAMP_NID__CA_CCODIGO='OP_TICKET_PESAJE_ENT').update(DO_NPESO=12000)
