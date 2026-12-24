@@ -15632,6 +15632,52 @@ def _resumen_calidad_patio(citacion):
             'Observación resultado': toma.observacion_resultado}
 
 
+def _renovar_confirmacion_documental_estanque_sbh(request, citacion):
+    from apps.home.services.archivo_citacion import citacion_operable
+    from apps.home.services import sbh_transporte
+    if not ingreso_sbh.aplica(citacion):
+        return JsonResponse({'success': False, 'message': 'La renovación documental solo aplica a Recepción Estanque SBH.'}, status=409)
+    if not (usuario_es_asistente_cd(request.user) or request.user.is_superuser):
+        return JsonResponse({'success': False, 'message': 'Solo Asistente C/D puede renovar la confirmación documental.'}, status=403)
+    with transaction.atomic():
+        citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
+        registro = INGRESO_SAP_SBH.objects.select_for_update().filter(CI_NID=citacion).first()
+        if (not citacion_operable(citacion) or citacion.CI_CESTADO == CIT_TERMINADO or citacion.CI_FFECHATERMINO
+                or not ingreso_sbh.aplica(citacion) or not registro or not registro.preparacion.get('confirmado')):
+            return JsonResponse({'success': False, 'message': 'La citación debe estar vigente y tener el estanque confirmado.'}, status=409)
+        if not ingreso_sbh.confirmacion_documental_editable(citacion, registro):
+            return JsonResponse({'success': False, 'message': 'El borrador SAP ya existe o hay un envío pendiente de conciliación.'}, status=409)
+        if ingreso_sbh.confirmacion_documental_vigente(citacion, registro):
+            return JsonResponse({'success': False, 'message': 'La confirmación documental ya está vigente.'}, status=409)
+        if str(request.POST.get('documentos_revisados') or '').lower() not in ('1', 'true', 'on', 'si', 'sí'):
+            return JsonResponse({'success': False, 'message': 'Debe confirmar que revisó los documentos antes de guardar.'}, status=400)
+        try:
+            estanque = ingreso_sbh.validar_estanque_confirmado(citacion, registro)
+            _, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
+            if error_destino:
+                raise ValueError(error_destino)
+            peso, error_peso = _validar_peso_informado_guia(obtener_peso_informado_guia(citacion))
+            if error_peso:
+                raise ValueError(error_peso)
+            if requiere_ruta_transportista_revision(citacion) and not ruta_transportista_asistente_guardada(citacion):
+                raise ValueError('Debe guardar la ruta del transportista antes de confirmar los documentos.')
+            sbh_transporte.cabecera(citacion)
+            error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, peso, 'kg')
+            if error_saldo is not None:
+                return error_saldo
+            payload = ingreso_sbh.construir_borrador(citacion)
+            if payload['DocumentLines'][0].get('WarehouseCode') != estanque:
+                raise ValueError('El destino SAP difiere del estanque confirmado. Concilie antes de renovar.')
+            ingreso_sbh.confirmar(citacion, request.user)
+        except (ValueError, SapConfigError) as exc:
+            return JsonResponse({'success': False, 'message': str(exc)}, status=409)
+        return JsonResponse({'success': True, 'message': 'Confirmación documental renovada.',
+                             'estanque': estanque, 'estanque_confirmado': True,
+                             'confirmacion_documental_vigente': True,
+                             'peso_informado_guia': peso_guia_para_presentacion(citacion, format(peso, 'f'), modal_estanque=True),
+                             'peso_unidad': 'kg'})
+
+
 def PLANIFICACION_CITACION_ESTANQUE(request, pk):
     if request.method not in ['GET', 'POST']:
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -15724,8 +15770,12 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             and dato_estanque
             and str(dato_estanque.DO_CVALOR or '').strip()
         )
-        if ingreso_sbh.aplica(citacion):
-            estanque_confirmado = ingreso_sbh.presentacion(citacion)['confirmado_estanque']
+        preparacion_sbh = ingreso_sbh.presentacion(citacion)
+        if preparacion_sbh:
+            estanque_confirmado = preparacion_sbh['confirmado_estanque']
+        puede_renovar_documental = bool(preparacion_sbh.get('puede_renovar_confirmacion_documental')
+            and citacion.CI_CESTADO != CIT_TERMINADO and not citacion.CI_FFECHATERMINO and not citacion.CI_BARCHIVADO
+            and (usuario_es_asistente_cd(request.user) or request.user.is_superuser))
         valores_ingreso = obtener_valores_ingreso_camion(citacion)
         patente = texto_sin_informacion(valores_ingreso.get('patente'))
 
@@ -15921,6 +15971,10 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 'preview': preview,
             })
         if request.method == 'POST':
+            accion = request.POST.get('accion')
+            if accion == 'renovar_confirmacion_documental' or (not accion and preparacion_sbh.get('confirmado_estanque')
+                    and not preparacion_sbh.get('confirmacion_documental_vigente')):
+                return _renovar_confirmacion_documental_estanque_sbh(request, citacion)
             if enviado_siguiente:
                 return JsonResponse({'success': False, 'message': 'Esta citacion ya fue enviada a la siguiente etapa.'}, status=409)
 
@@ -16452,7 +16506,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'es_recepcion_sbh': es_recepcion_sbh,
             'bloqueo_muestreo_patio': mp.motivo_bloqueo(citacion),
             'ingreso_sap_definitivo': ingreso_sbh.estado(citacion),
-            'preparacion_ingreso_sbh': ingreso_sbh.presentacion(citacion),
+            'preparacion_ingreso_sbh': preparacion_sbh,
             'calidad_patio': _resumen_calidad_patio(citacion),
             'es_recepcion_transferencia_sbh': es_flujo_recepcion_transferencia_sbh(citacion),
             'es_despacho_sbh': es_despacho_sbh,
@@ -16526,9 +16580,11 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             'sap_despacho_draft': {} if es_despacho_sbh else sap_despacho_draft,
             'sap_recepcion_draft': sap_recepcion_draft,
             'estanque_confirmado': estanque_confirmado,
+            'confirmacion_documental_vigente': preparacion_sbh.get('confirmacion_documental_vigente', estanque_confirmado),
+            'puede_renovar_confirmacion_documental': puede_renovar_documental,
             'peso_informado_guia': peso_guia_para_presentacion(citacion, peso_informado_recepcion, modal_estanque=True),
             'saldo_peso_guia_sap': (saldo_peso_guia.consultar(citacion)
-                if not es_despacho and not enviado_siguiente and not (
+                if not es_despacho and (not enviado_siguiente or puede_renovar_documental) and not (
                     (es_recepcion_new_jersey_p1_sap or es_recepcion_prosesa_piso_1_sap)
                     and ((sap_recepcion_draft or {}).get('sent') or (sap_recepcion_draft or {}).get('outcome_unknown')))
                 else {'aplica': False}),

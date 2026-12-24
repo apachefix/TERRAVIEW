@@ -313,7 +313,8 @@ class RecepcionSbhPesoWorkflowTests(SimpleTestCase):
             'apps/templates/home/PLANIFICACION/pla_listone.html'
         ).read_text(encoding='utf-8')
         self.assertIn('estanqueCamionConfirmado = estanqueCamionEsRecepcionEstanqueSbh', template)
-        self.assertIn("${confirmada ? 'checked disabled' : disabled}", template)
+        self.assertIn("${documentosVigentes ? 'checked disabled' : renovar ? '' : disabled}", template)
+        self.assertIn('estanqueCamionPuedeRenovarDocumental = !!response.puede_renovar_confirmacion_documental', template)
         self.assertIn(
             "if (estanqueCamionEsRecepcionEstanqueSbh && response.estanque_confirmado)",
             template,

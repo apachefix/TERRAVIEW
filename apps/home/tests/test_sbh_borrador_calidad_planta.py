@@ -429,15 +429,15 @@ class BorradorPlantaModalTests(SimpleTestCase):
         funcion = '\n'.join(re.search(rf'    function {nombre}\(.*?\n    \}}', source, re.S).group() for nombre in nombres)
         checks = r"""
 function escapeHtml(v){let d=document.createElement('div');d.textContent=String(v??'');return d.innerHTML;}
-var estanqueCamionPuedeEditar=true, ingresoPatioOcupado=false;
-var ingresoPatio={aplica:true,borrador_tras_calidad:true,confirmado_estanque:false,preview_enabled:true,estado:'NUEVO'};
+var estanqueCamionPuedeEditar=true, estanqueCamionPuedeRenovarDocumental=false, ingresoPatioOcupado=false;
+var ingresoPatio={aplica:true,borrador_tras_calidad:true,confirmado_estanque:false,confirmacion_documental_vigente:false,preview_enabled:true,estado:'NUEVO'};
 let passed=[];
 function check(v,m){if(!v)throw Error(m);passed.push(m);}
 renderIngresoPatio();
 check($('#btn_enviar_estanque').prop('disabled'),'Confirmar es obligatorio');
 check(getComputedStyle(document.getElementById('btn_patio_ingreso')).display==='none','No se ofrece generar antes de Calidad');
 check(getComputedStyle(document.getElementById('btn_patio_preview')).display==='none','No exige preview para avanzar');
-ingresoPatio.confirmado_estanque=true;renderIngresoPatio();
+ingresoPatio.confirmado_estanque=true; ingresoPatio.confirmacion_documental_vigente=true;renderIngresoPatio();
 check(!$('#btn_enviar_estanque').prop('disabled'),'Confirmado permite avanzar a planta sin borrador');
 check($('#ingreso_patio_panel').text().includes('Calidad'),'Explica que espera aprobacion de Calidad');
 ingresoPatio.borrador_tras_calidad=false;renderIngresoPatio();

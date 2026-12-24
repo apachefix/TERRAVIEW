@@ -3442,6 +3442,7 @@
     let estanqueCamionPuedeEditar = false;
     let estanqueCamionGuardando = false;
     let estanqueCamionConfirmado = false;
+    let estanqueCamionPuedeRenovarDocumental = false;
     let ingresoPatio = {};
     let ingresoPatioOcupado = false;
 
@@ -3452,19 +3453,21 @@
         const trasCalidad = !!p.borrador_tras_calidad;
         const conciliando = ['ENVIANDO', 'INCIERTO'].includes(p.estado);
         const editable = estanqueCamionPuedeEditar && !ingresoPatioOcupado;
+        const vigente = !!p.confirmacion_documental_vigente;
+        const renovar = estanqueCamionPuedeRenovarDocumental && !ingresoPatioOcupado;
         const saldoValido = validarSaldoGuiaEstanque();
-        $('#btn_patio_preview').toggle(!!p.revision_enabled && !trasCalidad).prop('disabled', !editable || !p.confirmado_estanque || confirmado || conciliando);
-        $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!p.preview_token || !p.revision_enabled)))
+        $('#btn_patio_preview').toggle(!!p.revision_enabled && !trasCalidad).prop('disabled', !editable || !vigente || confirmado || conciliando);
+        $('#btn_patio_ingreso').toggle(!trasCalidad).prop('disabled', !editable || confirmado || (!conciliando && (!vigente || !p.preview_token || !p.revision_enabled)))
             .text(conciliando && p.docentry ? 'Conciliar borrador SAP' : 'Generar borrador SAP');
-        $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && p.confirmado_estanque)));
-        $('#btn_guardar_estanque').prop('disabled', !editable || !!p.confirmado_estanque || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
+        $('#btn_enviar_estanque').prop('disabled', !editable || !(confirmado || (trasCalidad && vigente)));
+        $('#btn_guardar_estanque').prop('disabled', !(renovar || (editable && !p.confirmado_estanque)) || vigente || confirmado || conciliando || !$('#recepcion_documentos_revisados').is(':checked') || !$('#estanque_operacional').val());
         if (!saldoValido) {
             $('#btn_patio_preview, #btn_guardar_estanque, #btn_enviar_estanque').prop('disabled', true);
             if (!conciliando) $('#btn_patio_ingreso').prop('disabled', true);
         }
         const rows = (p.candidatos || []).map(b => '<tr>' + ['BatchNumber','Quantity','ManufacturingDate','ExpiryDate','U_SUI','U_ItemSerna'].map(k => '<td>' + escapeHtml(b[k]) + '</td>').join('') + '</tr>').join('');
         $('#ingreso_patio_panel').prop('hidden', false).html(
-            '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : p.confirmado_estanque ? (trasCalidad ? 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.' : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
+            '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : conciliando ? 'Borrador SAP pendiente de conciliación.' : p.confirmado_estanque && !vigente ? (renovar ? 'Destino confirmado. La revisión documental perdió vigencia. Revise y confirme nuevamente los documentos.' : 'Destino confirmado. La revisión documental requiere conciliación.') : p.confirmado_estanque ? (trasCalidad ? (p.calidad_aprobada ? 'Calidad aprobada. Borrador SAP pendiente.' : 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.') : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
             + '<p><strong>RUT del transportista:</strong> ' + escapeHtml(p.rut_transportista || 'Sin registrar') + '</p>'
             + '<p><strong>Ambiente SAP:</strong> ' + escapeHtml(p.sap_environment || '') + '</p>'
             + (!p.revision_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La revisión SAP no está disponible. Revise la configuración de la empresa.</p>' : '')
@@ -8234,6 +8237,8 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     function renderFormularioEstanqueRecepcion(response) {
         const datos = response || {};
         const confirmada = !!datos.es_flujo_recepcion_estanque_sbh && !!datos.estanque_confirmado;
+        const renovar = !!datos.puede_renovar_confirmacion_documental;
+        const documentosVigentes = confirmada && !!datos.confirmacion_documental_vigente;
         const disabled = datos.puede_editar === false || confirmada ? 'disabled' : '';
         const documentos = datos.documentos || [];
         const documentosHtml = renderRevisionDocuments(documentos);
@@ -8339,7 +8344,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 </div>
             </div>`}
             <div class="custom-control custom-checkbox mb-0">
-                <input type="checkbox" class="custom-control-input" id="recepcion_documentos_revisados" ${confirmada ? 'checked disabled' : disabled}>
+                <input type="checkbox" class="custom-control-input" id="recepcion_documentos_revisados" ${documentosVigentes ? 'checked disabled' : renovar ? '' : disabled}>
                 <label class="custom-control-label" for="recepcion_documentos_revisados">He revisado los documentos y confirmo que los datos de recepcion son correctos.</label>
             </div>
         `;
@@ -8358,8 +8363,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         }
         const saldoValido = validarSaldoGuiaEstanque();
         if (estanqueCamionEsRecepcionEstanqueSbh && estanqueCamionConfirmado) {
-            $('#recepcion_documentos_revisados').prop('checked', true).prop('disabled', true);
-            $('#btn_guardar_estanque').prop('disabled', true);
+            const vigente = !!ingresoPatio.confirmacion_documental_vigente;
+            const renovar = estanqueCamionPuedeRenovarDocumental && !vigente;
+            const documentos = $('#recepcion_documentos_revisados');
+            if (vigente) documentos.prop('checked', true);
+            documentos.prop('disabled', !renovar);
+            $('#btn_guardar_estanque').prop('disabled', !renovar || !documentos.is(':checked') || !saldoValido || estanqueCamionGuardando);
             return;
         }
         const selectorBloqueado = $('#estanque_operacional').prop('disabled');
@@ -9036,6 +9045,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         estanqueCamionPuedeEditar = false;
         estanqueCamionGuardando = false;
         estanqueCamionConfirmado = false;
+        estanqueCamionPuedeRenovarDocumental = false;
         $('#estanque_camion_subtitulo').text(`Citación #${citacionId}`);
         $('#estanque_camion_alert').hide().text('');
         $('#estanque_camion_contenido').html('<div class="text-center p-3">Cargando...</div>');
@@ -9088,6 +9098,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 $('#btn_guardar_di_nj_p1').prop('disabled', !puedeGuardarDi);
                 response.di_ingreso_sap = diInformada;
                 estanqueCamionPuedeEditar = puedeEditar;
+                estanqueCamionPuedeRenovarDocumental = !!response.puede_renovar_confirmacion_documental;
                 estanqueCamionAlmacenOriginal = response.almacen_codigo || '';
                 estanqueCamionAlmacenOriginalTexto = response.almacen || estanqueCamionAlmacenOriginal;
                 estanqueCamionOriginalPlanificacion = response.es_recepcion_sbh ? (response.estanque_destino || '') : '';
@@ -9286,10 +9297,12 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 }
 
                 if (estanqueCamionConfirmado) {
-                    $('#estanque_operacional, #recepcion_documentos_revisados, #btn_editar_estanque_planificacion, #btn_editar_datos_recepcion')
+                    $('#estanque_operacional, #btn_editar_estanque_planificacion, #btn_editar_datos_recepcion')
                         .prop('disabled', true);
-                    $('#recepcion_documentos_revisados').prop('checked', true);
-                    $('#btn_guardar_estanque').prop('disabled', true);
+                    $('#recepcion_documentos_revisados').prop('checked', !!response.confirmacion_documental_vigente)
+                        .prop('disabled', !estanqueCamionPuedeRenovarDocumental);
+                    if (estanqueCamionPuedeRenovarDocumental) $('#btn_guardar_estanque').text('Renovar confirmación documental');
+                    actualizarEstadoGuardarRecepcion();
                 }
 
                 if (esRecepcion) {
@@ -9301,7 +9314,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 }
 
                 if (response.enviado_siguiente) {
-                    $('#estanque_camion_alert').show().text('Esta citación ya fue enviada a la siguiente etapa.');
+                    $('#estanque_camion_alert').show().text(estanqueCamionPuedeRenovarDocumental
+                        ? 'Estanque confirmado. Renueve la revisión documental para continuar en la etapa actual.'
+                        : 'Esta citación ya fue enviada a la siguiente etapa.');
                 }
                 const regresoIngreso = new URL(window.location.href);
                 if (response.es_recepcion_new_jersey_p1 && regresoIngreso.searchParams.get('abrir_ingreso') === '1'
@@ -10398,6 +10413,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 url: `/pla-citacion-estanque/${estanqueCamionCitacionId}/`,
                 type: 'POST',
                 data: {
+                    accion: estanqueCamionPuedeRenovarDocumental ? 'renovar_confirmacion_documental' : '',
                     almacen: almacenRecepcion,
                     estanque: estanque,
                     peso_informado: $('#recepcion_peso_informado').attr('data-capturado-revision') === 'true' ? '' : pesoRecepcion,
@@ -10482,7 +10498,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 complete: function () {
                     estanqueCamionGuardando = false;
                     $('#btn_guardar_estanque').text(
-                        estanqueCamionEsRecepcionEstanqueSbh ? 'Confirmar estanque' : 'Guardar estanque'
+                        estanqueCamionPuedeRenovarDocumental ? 'Renovar confirmación documental' : (estanqueCamionEsRecepcionEstanqueSbh ? 'Confirmar estanque' : 'Guardar estanque')
                     );
                     actualizarEstadoGuardarRecepcion();
                 }

@@ -836,14 +836,40 @@ def confirmacion_documental_vigente(citacion, registro=None):
     return bool(prep.get('confirmado') and prep.get('fuentes') == fuentes(citacion))
 
 
+def confirmacion_documental_editable(citacion, registro):
+    """Una nueva confirmación solo es segura antes de iniciar el envío SAP."""
+    prep = registro.preparacion
+    if (registro.estado not in ('NUEVO', 'ERROR') or registro.docentry or registro.payload
+            or prep.get('borrador_docentry') or prep.get('borrador_estado', 'NUEVO') != 'NUEVO'):
+        return False
+    borrador = sap.get_goods_receipt_draft_guide_status(citacion)
+    return not (borrador.get('sent') or borrador.get('docentry') or borrador.get('outcome_unknown'))
+
+
+def validar_estanque_confirmado(citacion, registro):
+    from apps.home.views import obtener_dato_estanque_operacional, validar_estanque_recepcion_persistido
+    estanque, error = validar_estanque_recepcion_persistido(citacion)
+    if error:
+        raise ValueError(error)
+    dato = obtener_dato_estanque_operacional(citacion)
+    registrado = registro.preparacion.get('codigo_estanque_confirmado') or str(getattr(dato, 'DO_CVALOR', '') or '').strip()
+    if registrado and registrado != estanque:
+        raise ValueError('El estanque persistido difiere del confirmado. Concilie el destino antes de renovar los documentos.')
+    return estanque
+
+
 def presentacion(citacion):
     if not aplica(citacion):
         return {}
     validar_destino_actual(citacion)
     registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
     prep = registro.preparacion if registro else {}
-    vigente = prep.get('fuentes') == fuentes(citacion)
-    return {'aplica': True, 'confirmado_estanque': bool(vigente and prep.get('confirmado')),
+    confirmado = bool(prep.get('confirmado'))
+    vigente = confirmado and prep.get('fuentes') == fuentes(citacion)
+    return {'aplica': True, 'confirmado_estanque': confirmado,
+            'confirmacion_documental_vigente': vigente,
+            'puede_renovar_confirmacion_documental': bool(confirmado and not vigente and confirmacion_documental_editable(citacion, registro)),
+            'calidad_aprobada': calidad_planta_aprobada(citacion),
             'sap_environment': normalize_sap_environment(empresa_id=citacion.EP_NID_id),
             'borrador_tras_calidad': requiere_calidad_planta(citacion),
             'rut_transportista': CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION','-id').values_list('CPA_CRUT_TRANSPORTISTA',flat=True).first() or '',
@@ -862,12 +888,15 @@ def presentacion(citacion):
 def confirmar(citacion, usuario):
     CITACION.objects.select_for_update().get(pk=citacion.pk)
     registro, _ = INGRESO_SAP_SBH.objects.get_or_create(CI_NID=citacion, defaults={'clave': uuid.uuid4()})
-    if registro.estado not in ('NUEVO', 'ERROR'):
-        raise ValueError('El ingreso ya fue enviado o requiere conciliación. No cambie su preparación.')
+    if not confirmacion_documental_editable(citacion, registro):
+        raise ValueError('El borrador o ingreso SAP ya existe o requiere conciliación. No cambie su preparación.')
     _validar_destino_registro(citacion, registro)
+    estanque = validar_estanque_confirmado(citacion, registro)
     registro.preparacion = {**{k:v for k,v in registro.preparacion.items() if k.startswith('borrador_')},
                            'destino_sap': sap_destination(citacion.EP_NID_id),
-                           'confirmado': True, 'fuentes': fuentes(citacion), 'usuario': usuario.pk}
+                           'confirmado': True, 'codigo_estanque_confirmado': estanque,
+                           'fuentes': fuentes(citacion), 'usuario': usuario.pk,
+                           'fecha_confirmacion': timezone.now().isoformat()}
     registro.save(update_fields=['preparacion', 'actualizado'])
     if requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion):
         from functools import partial
