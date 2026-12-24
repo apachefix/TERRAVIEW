@@ -5096,6 +5096,9 @@
                                                     {% endif %}
                                                     <div class="sap-update-result-line">DocEntry definitivo: <strong>{{ paso.trasvasije_cierre.docentry|default:'Pendiente' }}</strong>{% if paso.trasvasije_cierre.verificado %} · Verificado{% endif %}</div>
                                                     {% if paso.trasvasije_cierre.error %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.error }}</div>{% endif %}
+                                                    {% if paso.trasvasije_cierre.aviso_transporte %}
+                                                        <div class="alert alert-warning mt-2 mb-0">{{ paso.trasvasije_cierre.aviso_transporte }}</div>
+                                                    {% endif %}
                                                     {% if paso.trasvasije_cierre.aviso_saldo %}<div class="alert alert-warning mt-2 mb-0" role="alert">{{ paso.trasvasije_cierre.aviso_saldo }}</div>{% endif %}
                                                 </div>
                                                 <small class="text-muted">Al autorizar se verificar&aacute; el lote del mismo borrador y se contabilizar&aacute; el ingreso.</small>

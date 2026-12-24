@@ -40,6 +40,9 @@ class CierreBorradorTests(TransactionTestCase):
             batch['U_SUI'] = '123456'
         self.client_sap.patch_json.return_value = {'status_code': 204}
         self.client_sap.post_json.return_value = {'status_code': 204, 'data': {}}
+        # Estos cierres simulan el constructor y la lectura del SAL validado.
+        self.sal = self.enterContext(patch.object(s.borrador_sbh, 'sal_confirmado', return_value={'folio': '00070021'}))
+        self.payload['DocumentLines'][0]['U_NXTicket'] = '00070021'
         self.vinculo = patch.object(s, '_verificar_vinculo_conversion', autospec=True).start()
 
     def test_disparador_anticipado_bloqueado(self):
@@ -541,6 +544,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.assertEqual(INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion).preparacion['borrador_docentry'],700)
 
     def test_sin_ticket_no_contabiliza(self):
+        self.sal.side_effect = ValueError('Falta SAL')
         r=s.registrar(self.citacion,self.cd,cierre=True)
         self.assertFalse(r['success'])
         self.client_sap.post_json.assert_not_called()

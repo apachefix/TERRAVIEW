@@ -6,18 +6,22 @@ from requests import HTTPError
 from apps.home.models import OPERACION_PLANTA_LOG
 from apps.home.services.saldo_peso_guia import linea_guardada
 from . import recepcion_valorizacion as comercial
+from apps.home.services import sbh_transporte
 from . import sap_recepcion as sap
 from .document_destination import validate_citation_destination
 from .sap_config import SapConfigError
 from .service_layer_probe import SapServiceLayerProbeError
 
 
-def sal_confirmado(citacion):
+def sal_confirmado(citacion, *, opcional=False):
     metadata, dato = sap._ticket_salida_metadata(citacion)
+    if opcional and not dato:
+        return None
     peso = sap._as_decimal((metadata or {}).get('peso_neto'))
-    if (not dato or not metadata.get('folio') or peso is None or not peso.is_finite() or peso <= 0
+    if (not dato or not metadata or not metadata.get('folio') or peso is None or not peso.is_finite() or peso <= 0
             or str(metadata.get('citacion_id') or citacion.id) != str(citacion.id)
             or str(metadata.get('tipo_ticket') or 'SAL').upper() != 'SAL'
+            or metadata.get('paso_operacion', sap.PASO_PESAJE_SALIDA) != sap.PASO_PESAJE_SALIDA
             or metadata.get('confirmado_por_operador', True) is not True
             or (dato.DO_NPESO and sap._as_decimal(dato.DO_NPESO) != peso)
             or not OPERACION_PLANTA_LOG.objects.filter(
@@ -25,7 +29,8 @@ def sal_confirmado(citacion):
                 OPL_CPASO=sap.PASO_PESAJE_SALIDA,
                 OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).exists()):
         raise ValueError('Debe completar Pesaje Salida con un ticket SAL confirmado y positivo.')
-    return {'dato_id': dato.pk, 'folio': str(metadata['folio']), 'peso_kg': format(peso.normalize(), 'f'),
+    folio = sap.validar_folio_sal(metadata['folio'])
+    return {'dato_id': dato.pk, 'folio': folio, 'peso_kg': format(peso.normalize(), 'f'),
             'archivo': str(metadata.get('nombre_archivo_pdf') or ''),
             'fecha_ticket': str(metadata.get('fecha_hora_ticket') or ''),
             'fecha_confirmacion': str(metadata.get('fecha_confirmacion') or '')}
@@ -103,7 +108,10 @@ def verificar_destino_descarga(citacion, destino):
 def vigencia(citacion, draft, respuesta):
     try:
         docentry, identidad = referencia(citacion, draft)
-        return (respuesta.get('sal_confirmado') == sal_confirmado(citacion)
+        sal = sal_confirmado(citacion)
+        lineas = (respuesta.get('documento') or {}).get('DocumentLines') or []
+        return (respuesta.get('sal_confirmado') == sal
+                and len(lineas) == 1 and lineas[0].get('U_NXTicket') == sal['folio']
                 and respuesta.get('docentry_verificado') == docentry
                 and respuesta.get('identidad_verificada') == identidad)
     except (ValueError, TypeError, KeyError):
@@ -120,6 +128,11 @@ def diferencias(documento, docentry, esperado, *, cantidad=True):
         lotes = documento['DocumentLines'][0].get('BatchNumbers') or []
         if lotes_por_codigo(lotes) != esperado['lotes']:
             errores.append('Los lotes del borrador no coinciden con las cantidades verificadas.')
+    if cantidad and 'folio_sal' in esperado:
+        lineas = documento.get('DocumentLines') or []
+        if len(lineas) != 1 or lineas[0].get('U_NXTicket') != esperado['folio_sal']:
+            errores.append('El ticket SAL del borrador no coincide.')
+        errores.extend(sbh_transporte.diferencias(documento, esperado['transporte']))
     return errores
 
 
@@ -169,6 +182,11 @@ def preparar(citacion, client):
              f'({numero_exceso:f} {unidad}). SAP decidirá si acepta la actualización.' if numero_exceso else '')
     payload = {'DocumentLines': [{**identidad, **comercial.campos_linea(esperado),
                                   'Quantity': sap._json_safe(cantidad)}]}
+    sap.incluir_ticket_sal(payload['DocumentLines'][0], sal['folio'])
+    esperado['folio_sal'] = sal['folio']
+    recorte = sbh_transporte.completar_cabecera(citacion, payload)
+    sbh_transporte.verificar_compatibilidad(documento, payload)
+    esperado['transporte'] = {k: payload[k] for k in sbh_transporte.CAMPOS_SAP if k in payload}
     modo_lote = sap.MODO_LOTE_MANUAL_SAP
     lote_automatico = ''
     if sap._enviar_lote_en_update_draft_recepcion(citacion):
@@ -189,6 +207,8 @@ def preparar(citacion, client):
     if cantidades_lotes and sum(cantidades_lotes.values()) != cantidad:
         raise ValueError('Los lotes asignados en SAP no suman el peso de romana. Revise el mismo borrador en SAP.')
     esperado['lotes'] = cantidades_lotes
+    if recorte:
+        aviso = ' '.join(filter(None, (aviso, sbh_transporte.aviso_recorte({'borrador_recorte_transporte': recorte}))))
     fuente = {'draft_docentry': docentry, 'draft_docnum': draft.get('docnum'), 'item_code': identidad['ItemCode'],
               'warehouse_code': identidad['WarehouseCode'], 'peso_salida_kg': sap._json_safe(Decimal(sal['peso_kg'])),
               'cantidad_sap': sap._json_safe(cantidad), 'unidad_sap': unidad, 'endpoint': f'/Drafts({docentry})',

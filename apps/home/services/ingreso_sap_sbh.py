@@ -598,6 +598,8 @@ def _construir_trasvasije(citacion, registro, draft, client):
         raise ValueError(motivo)
     unidad = linea.get('UoMCode') or linea.get('MeasureUnit')
     payload = deepcopy(draft['request_json'])
+    recorte = sbh_transporte.completar_cabecera(citacion, payload)
+    registro.preparacion['borrador_recorte_transporte'] = recorte
     original = payload['DocumentLines'][0]
     if original.get('UoMCode') and original['UoMCode'] != unidad:
         raise ValueError('La unidad del pedido SAP cambió respecto del borrador confirmado.')
@@ -620,6 +622,7 @@ def _construir_trasvasije(citacion, registro, draft, client):
     if cantidad > saldo:
         aviso = (f'El peso de romana supera el saldo abierto del pedido en {(cantidad - saldo) / factor:f} kg '
                  f'({cantidad - saldo:f} {unidad}). SAP decidirá si acepta el ingreso.')
+    sap.incluir_ticket_sal(original, sal['folio'])
     registro.preparacion.update(sal_confirmado=sal, aviso_saldo_cierre=aviso, vencimiento_trasvasije=vencimiento)
     return payload
 
@@ -679,6 +682,7 @@ def trasvasije_verificado(citacion):
                 and sap._clean_int(registro.respuesta.get('DocEntry')) == registro.docentry
                 and int(registro.preparacion['borrador_docentry']) == draft_id
                 and registro.preparacion.get('sal_confirmado') == sal
+                and registro.payload['DocumentLines'][0].get('U_NXTicket') == sal['folio']
                 and destino['confirmado'] and destino['destino'] == identidad['WarehouseCode']
                 and (not destino['eta3'] or destino['eta3'] == destino['destino'])
                 and cantidad == Decimal(str(linea['Quantity']))
@@ -715,7 +719,8 @@ def presentacion_trasvasije(citacion):
             'unidad': linea.get('UoMCode'), 'lote': (preparacion.get('lote_automatico_cierre') or {}).get('batch_number'),
             'estado': estado, 'docentry': registro.docentry if registro else None,
             'verificado': verificado, 'error': error,
-            'aviso_saldo': preparacion.get('aviso_saldo_cierre', '')}
+            'aviso_saldo': preparacion.get('aviso_saldo_cierre', ''),
+            'aviso_transporte': sbh_transporte.aviso_recorte(preparacion)}
 
 
 def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True, avisos_saldo=None):
@@ -970,6 +975,8 @@ def verificar(documento, payload, *, sui_comun=None, lote_automatico=False):
     if len(lineas) != 1:
         return ['No coincide la línea del ingreso SAP.']
     actual = lineas[0]
+    if 'U_NXTicket' in esperada and actual.get('U_NXTicket') != esperada['U_NXTicket']:
+        errores.append('Línea: U_NXTicket')
     for campo in ('ItemCode', 'WarehouseCode', 'BaseType', 'BaseEntry', 'BaseLine'):
         if actual.get(campo) != esperada.get(campo):
             errores.append(f'Línea: {campo}')
@@ -1524,6 +1531,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 if not trasvasije:
                     sbh_transporte.aplicar_recorte_borrador(intento.payload, intento.preparacion)
                     validar_destino(c, intento.payload)
+                    sal = borrador_sbh.sal_confirmado(c)
+                    sap.incluir_ticket_sal(intento.payload['DocumentLines'][0], sal['folio'])
+                    intento.preparacion['sal_confirmado'] = sal
                 intento.estado, intento.error = 'ENVIANDO', ''
                 intento.save()
         envio_iniciado = nuevo
@@ -1566,7 +1576,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         or (existentes and [b.get('BatchNumber') for b in existentes]
                             != [linea_final['BatchNumbers'][0]['BatchNumber']])):
                     raise ValueError('El borrador tiene otra asignación de lotes. Concilie antes del cierre automático.')
-            sbh_transporte.verificar_borrador(draft, intento.payload)
+            if trasvasije:
+                sbh_transporte.verificar_compatibilidad(draft, intento.payload)
+            else:
+                sbh_transporte.verificar_borrador(draft, intento.payload)
             actualizacion = deepcopy(intento.payload)
             actualizacion.pop('Series', None)
             fase = 'validacion_comercial'
@@ -1586,12 +1599,14 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH'))
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
             sbh_transporte.verificar_borrador(borrador_actualizado, intento.payload)
+            sap.verificar_ticket(borrador_actualizado, intento.payload)
+            sal_intento = intento.preparacion.get('sal_confirmado')
+            if sal_intento and borrador_sbh.sal_confirmado(citacion) != sal_intento:
+                raise ValueError('Cambió el SAL durante la actualización. Concilie antes de convertir.')
             if trasvasije:
                 errores = _errores_documento_trasvasije(borrador_actualizado, intento, borrador=True)
                 if errores:
                     raise ValueError('Borrador pendiente de conciliación: ' + '; '.join(errores))
-                if borrador_sbh.sal_confirmado(citacion) != intento.preparacion['sal_confirmado']:
-                    raise ValueError('Cambió el SAL durante la actualización. Concilie antes de convertir.')
                 vencimiento = resolver_vencimiento_trasvasije(
                     CITACION.objects.get(pk=citacion.pk), sap.get_goods_receipt_draft_guide_status(citacion), intento)
                 if vencimiento.get('valor_sap') != linea_final.get('U_NXFlote') or vencimiento.get('error'):

@@ -858,6 +858,38 @@ def _ticket_salida_metadata(citacion: CITACION) -> Tuple[Optional[Dict[str, Any]
     return metadata, dato
 
 
+def validar_folio_sal(folio):
+    '''DRF1 y PDN1 en SBH QA: NVARCHAR(20). No convertir a entero ni recortar.'''
+    if not isinstance(folio, (str, int)) or isinstance(folio, bool):
+        raise ValueError('Falta el folio del ticket SAL confirmado.')
+    texto = str(folio).strip()
+    if not texto.strip('0') or len(texto) > 20:
+        raise ValueError('Revise el folio del ticket SAL confirmado (máximo 20 caracteres).')
+    return texto
+
+
+def incluir_ticket_sal(linea, folio):
+    linea['U_NXTicket'] = validar_folio_sal(folio)
+
+
+def agregar_sal_disponible(citacion, linea):
+    '''Los ingresos por guía pueden contabilizarse antes de Pesaje Salida.'''
+    if not isinstance(citacion, CITACION) or citacion.EP_NID_id != 2:
+        return
+    from apps.integrations.sap_b1.recepcion_borrador_sbh import sal_confirmado
+    sal = sal_confirmado(citacion, opcional=True)
+    if sal:
+        incluir_ticket_sal(linea, sal['folio'])
+
+
+def verificar_ticket(documento, payload):
+    esperadas = payload.get('DocumentLines') or []
+    actuales = documento.get('DocumentLines') or []
+    for i, linea in enumerate(esperadas):
+        if 'U_NXTicket' in linea and (i >= len(actuales) or actuales[i].get('U_NXTicket') != linea['U_NXTicket']):
+            raise ValueError(f'SAP no conservó el folio SAL en la línea {i + 1} (U_NXTicket). Concilie antes de continuar.')
+
+
 def get_exit_weight_from_citation(citacion: CITACION) -> Optional[Decimal]:
     metadata, dato = _ticket_salida_metadata(citacion)
     if metadata:
@@ -1377,6 +1409,10 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             for campo_sap, valor in udf_documentales_confirmados.items()
             if _clean_text(valor)
         })
+        try:
+            agregar_sal_disponible(citacion, document_line)
+        except ValueError as exc:
+            errors.append(str(exc))
         fecha_accion = fecha_sistema_sap
         payload = {
             "DocType": "dDocument_Items",
@@ -1392,6 +1428,8 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             "TaxDate": fecha_accion,
             "DocumentLines": [document_line],
         }
+        if errors:
+            payload = None
 
     document_boundary = {
         "status": "READY" if payload else "INVALID",
@@ -1519,6 +1557,16 @@ def _purchase_delivery_note_piso_1_log(
     )
 
 
+def _bloqueo_ingreso_directo(citacion):
+    # Conservar la intención del primer envío, incluido su SAL si ya existía.
+    intento = _purchase_delivery_note_piso_1_log(citacion)
+    if intento and (_parse_log_json(intento).get('sap_error') or {}).get('outcome_unknown'):
+        return {'success': False, 'outcome_unknown': True,
+                'message': 'Resultado SAP incierto. Concilie la entrada, pedido y guía antes de otro POST.',
+                'status': get_purchase_delivery_note_prosesa_piso_1_status(citacion)}
+    return None
+
+
 def get_purchase_delivery_note_prosesa_piso_1_status(
     citacion: CITACION,
 ) -> Dict[str, Any]:
@@ -1540,12 +1588,15 @@ def get_purchase_delivery_note_prosesa_piso_1_status(
     success = bool(data.get("success")) and (
         log.OPL_CESTADO == OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
     )
+    pendiente = bool((data.get('sap_error') or {}).get('outcome_unknown'))
+    etiqueta = "Ingreso SAP creado" if success else "Error al crear Ingreso SAP"
     return {
         "sent": success,
         "created": success,
-        "local_status": "Ingreso SAP creado" if success else "Error al crear Ingreso SAP",
-        "sap_status": "Creado en SAP" if success else "Rechazado/no creado en SAP",
-        "label": "Ingreso SAP creado" if success else "Error al crear Ingreso SAP",
+        "outcome_unknown": pendiente,
+        "local_status": "Pendiente de conciliación" if pendiente else etiqueta,
+        "sap_status": "Resultado incierto" if pendiente else ("Creado en SAP" if success else "Rechazado/no creado en SAP"),
+        "label": "Pendiente de conciliación" if pendiente else etiqueta,
         "status_code": data.get("status_code"),
         "endpoint": data.get("endpoint") or "/PurchaseDeliveryNotes",
         "docentry": response.get("DocEntry") or response.get("docentry"),
@@ -1692,6 +1743,7 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         "batch_number": batch.get("BatchNumber") or "",
         "base_entry": line.get("BaseEntry") or "",
         "base_line": line.get("BaseLine") if line.get("BaseLine") is not None else "",
+        'aviso_transporte': data.get('aviso_transporte', ''),
         "outcome_unknown": bool((data.get('sap_error') or {}).get('outcome_unknown')),
     }
 
@@ -1737,6 +1789,14 @@ def build_goods_receipt_draft_preview(
         else {}
     )
     cabecera_transporte_sbh = {}
+    aviso_transporte = ''
+    if aplica_borrador_sbh:
+        from apps.home.services.sbh_transporte import completar_cabecera, aviso_recorte
+        try:
+            recorte = completar_cabecera(citacion, cabecera_transporte_sbh)
+            aviso_transporte = aviso_recorte({'borrador_recorte_transporte': recorte})
+        except ValueError as exc:
+            errors.append(str(exc))
     if aplica_documentos_estanque_sbh:
         from apps.home.services.sbh_transporte import cabecera
         try:
@@ -2365,8 +2425,14 @@ def build_goods_receipt_draft_preview(
                 })
             if aplica_documentos_estanque_sbh and _clean_text(datos_documentales.get("bl")):
                 payload["U_HCO_BL"] = datos_documentales["bl"]
-            if aplica_documentos_estanque_sbh:
+            if aplica_documentos_estanque_sbh or aplica_borrador_sbh:
                 payload.update(cabecera_transporte_sbh)
+            if origen_cantidad == ORIGEN_CANTIDAD_PESAJE_SALIDA:
+                try:
+                    agregar_sal_disponible(citacion, document_line)
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    payload = None
 
     if aplica_documentos_estanque_sbh:
         if purchase_order and errors:
@@ -2389,7 +2455,10 @@ def build_goods_receipt_draft_preview(
             errors,
         )
 
+    if aviso_transporte:
+        warnings.append(aviso_transporte)
     return {
+        'aviso_transporte': aviso_transporte,
         "payload": payload,
         "source_data": source_data,
         "validations": validations,
@@ -2422,6 +2491,7 @@ def _save_guide_send_log(
     payload: Dict[str, Any],
     response: Optional[Dict[str, Any]] = None,
     status_code: Optional[int] = None,
+    aviso_transporte: str = "",
     sap_error: Optional[Dict[str, Any]] = None,
 ) -> OPERACION_PLANTA_LOG:
     sap_error_message = _sap_error_message(sap_error) if sap_error else ""
@@ -2433,6 +2503,7 @@ def _save_guide_send_log(
         "endpoint": "/Drafts",
         "citacion": citacion.id,
         "status_code": status_code,
+        "aviso_transporte": aviso_transporte,
         "payload": payload,
         "response": response or {},
         "sap_error": sap_error or {},
@@ -2849,6 +2920,12 @@ def build_goods_receipt_draft_update_with_salida_lote(
             ):
                 if line.get(campo) not in [None, ""]:
                     document_line[campo] = line[campo]
+        if getattr(citacion, 'EP_NID_id', None) == 2:
+            try:
+                agregar_sal_disponible(citacion, document_line)
+            except ValueError as exc:
+                errors.append(str(exc))
+                payload = None
     return {
         "payload": payload,
         "source_data": {
@@ -3104,8 +3181,13 @@ def _send_goods_receipt_draft_update_to_sap_locked(
         sap_response = client.patch_draft(docentry, preview["payload"], replace_collections=apertura_con_lotes)
         status_code = sap_response.get("status_code")
         response_payload = sap_response.get("data") or {}
-        if apertura_con_lotes:
+        if apertura_con_lotes or 'U_NXTicket' in preview['payload']['DocumentLines'][0]:
             documento_despues = client.get_json(f'Drafts({int(docentry)})', 'Verificación de pesaje y lotes SBH')
+            try:
+                verificar_ticket(documento_despues, preview['payload'])
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+        if apertura_con_lotes:
             diferencias = apertura_lote_sap.diferencias_lectura(documento_despues, preview['payload'], documento_antes)
             if diferencias:
                 raise ValidationError('SAP no conservó el ajuste: ' + '; '.join(diferencias))
@@ -3352,6 +3434,17 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         response_payload = sap_response.get("data") or {}
         if borrador_sbh and not _clean_int(response_payload.get('DocEntry')):
             raise SapServiceLayerProbeError('SAP no informó DocEntry. Conciliar la creación antes de reintentar.')
+        aviso = preview.get('aviso_transporte', '')
+        if borrador_sbh:
+            from apps.home.services.sbh_transporte import verificar_borrador
+            try:
+                documento = client.get_json(f"Drafts({int(response_payload['DocEntry'])})", 'Verificar transporte del borrador')
+                if _clean_int(documento.get('DocEntry')) != int(response_payload['DocEntry']):
+                    raise ValueError('SAP devolvió otro borrador al verificar el transporte.')
+                verificar_borrador(documento, preview['payload'])
+            except (ValueError, HTTPError, SapServiceLayerProbeError):
+                # El POST devolvió un identificador. Conservarlo aunque falle la relectura.
+                aviso = f'{aviso} Revise el transporte del borrador creado antes de cerrar.'.strip()
         print("[Borrador SAP][Peso guia][Enviar QA] Respuesta SAP:")
         print(json.dumps(response_payload, indent=2, ensure_ascii=False))
     except HTTPError as exc:
@@ -3421,11 +3514,13 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         sap_username=config.username,
         payload=preview["payload"],
         response=response_payload,
+        aviso_transporte=aviso,
         status_code=status_code,
     )
     return {
+        'aviso_transporte': aviso,
         "success": True,
-        "message": "Borrador creado en SAP QA.",
+        "message": " ".join(filter(None, ["Borrador creado en SAP QA.", aviso])),
         "status_code": status_code,
         "response": response_payload,
         "preview": preview,
@@ -3470,6 +3565,10 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             ) % (status.get("docentry") or "sin DocEntry informado"),
             "existing": status,
         }
+
+    pendiente = _bloqueo_ingreso_directo(citacion)
+    if pendiente:
+        return pendiente
 
     preview = build_purchase_delivery_note_prosesa_contenedor_piso_1(citacion)
     if preview.get("errors") or not preview.get("payload"):
@@ -3517,6 +3616,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
     client = SapServiceLayerClient(config)
     response_payload: Dict[str, Any] = {}
     status_code: Optional[int] = None
+    post_iniciado = False
     try:
         print(
             f"\n[Ingreso SAP][PurchaseDeliveryNotes][Citacion {citacion.id}] "
@@ -3535,9 +3635,35 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             str(folio_source.get("destino_sap_inicial") or ""),
         )
         client.login()
+        with transaction.atomic(durable=True):
+            CITACION.objects.select_for_update().get(pk=citacion.pk, EP_NID_id=2)
+            if _purchase_delivery_note_piso_1_log(citacion, completed_only=True):
+                return {'success': False, 'message': 'El ingreso ya fue creado. Actualice la citación.'}
+            pendiente = _bloqueo_ingreso_directo(citacion)
+            if pendiente:
+                return pendiente
+            _save_purchase_delivery_note_piso_1_log(
+                citacion, user, success=False, payload=preview['payload'],
+                sap_error={'outcome_unknown': True, 'message': 'Ingreso enviado o pendiente de conciliación.'},
+                company_db=config.company_db, sap_username=config.username)
+        post_iniciado = True
         response = client.post_purchase_delivery_note(preview["payload"])
         status_code = response.get("status_code")
         response_payload = response.get("data") or {}
+        aviso_ticket = ''
+        if not _clean_int(response_payload.get('DocEntry')):
+            return {'success': False, 'outcome_unknown': True,
+                    'message': 'SAP no informó DocEntry. Concilie el ingreso antes de reintentar.'}
+        if 'U_NXTicket' in preview['payload']['DocumentLines'][0]:
+            # Tras un POST aceptado se debe conservar el DocEntry incluso si falla su lectura.
+            try:
+                docentry = int(response_payload['DocEntry'])
+                documento = client.get_json(f'PurchaseDeliveryNotes({docentry})', 'Verificar SAL del ingreso directo')
+                if _clean_int(documento.get('DocEntry')) != docentry:
+                    raise ValueError('DocEntry inesperado al verificar el SAL.')
+                verificar_ticket(documento, preview['payload'])
+            except (KeyError, ValueError, TypeError, HTTPError, SapServiceLayerProbeError, TimeoutError):
+                aviso_ticket = 'Concilie el ticket SAL del ingreso creado en SAP antes de avanzar.'
         print(
             f"[Ingreso SAP][PurchaseDeliveryNotes][Citacion {citacion.id}] "
             f"status_code={status_code}, "
@@ -3547,6 +3673,9 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
         )
     except HTTPError as exc:
         error_data = _extract_sap_error(exc)
+        codigo = _clean_int(error_data.get('status_code'))
+        if post_iniciado and (not codigo or codigo >= 500 or codigo == 408):
+            error_data['outcome_unknown'] = True
         _save_purchase_delivery_note_piso_1_log(
             citacion,
             user,
@@ -3569,7 +3698,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             "endpoint": "/PurchaseDeliveryNotes",
         }
     except SapServiceLayerProbeError as exc:
-        error_data = {"message": str(exc)}
+        error_data = {"message": str(exc), "outcome_unknown": post_iniciado}
         _save_purchase_delivery_note_piso_1_log(
             citacion,
             user,
@@ -3601,8 +3730,9 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
     )
     return {
         "success": True,
-        "message": "Ingreso SAP creado.",
+        "message": aviso_ticket or "Ingreso SAP creado.",
         "status_code": status_code,
+        "aviso_ticket": aviso_ticket,
         "response": response_payload,
         "preview": preview,
         "endpoint": "/PurchaseDeliveryNotes",

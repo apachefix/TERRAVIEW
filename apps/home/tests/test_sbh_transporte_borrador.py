@@ -193,6 +193,8 @@ class CorreccionTransporteTests(TransactionTestCase):
         headers={'U_NXRutTransporte':'76000000-0','U_NXNombreTransporte':'Transporte prueba',
                  'U_NXRutChofer':'12345678-5','U_NXNombreChofer':'Conductor prueba',
                  'U_NXTelefonoChofer':'+56912345678','U_NXPatente':'QA1234','U_NXSemi':'QA5678'}
+        self.enterContext(patch.object(ingreso.borrador_sbh, 'sal_confirmado', return_value={'folio': '00070021'}))
+        self.payload['DocumentLines'][0]['U_NXTicket'] = '00070021'
         self.payload.update(headers)
         self.payload['DocumentLines'][0].pop('BatchNumbers')
         self.client_sap.post_json.return_value={'status_code':204,'data':{}}

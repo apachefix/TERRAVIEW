@@ -49,7 +49,7 @@ class SapConversionSimulado(SapSimulado):
         if path == 'PurchaseDeliveryNotes(924072)':
             self.lecturas.append(path)
             return deepcopy(self.documento)
-        if path == "Warehouses('CISTER18')":
+        if path == f"Warehouses('{self.bodega_sl['WarehouseCode']}')":
             self.lecturas.append(path)
             return deepcopy(self.bodega_sl)
         return super().get_json(path, context)
@@ -118,16 +118,16 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         if '."OWHS"' in sql:
             self.assertIn('"SBO_TST_SBH_USD"."OWHS"', sql)
             self.assertEqual(kwargs.get('empresa_id'), 2)
-            self.assertEqual(params, ['CISTER18'])
+            self.assertEqual(params, [self.remote.bodega_sl['WarehouseCode']])
             return [deepcopy(self.remote.bodega_hana)] if self.remote.bodega_hana else []
         if 'FROM "OPDN"' in sql:
             if not self.remote.documento or not self.remote.visible:
                 return []
-            return [{'DocEntry': self.remote.documento['DocEntry'], 'draftKey': 3577,
+            return [{'DocEntry': self.remote.documento['DocEntry'], 'draftKey': self.remote.docentry,
                      'CANCELED': 'N', 'DocStatus': 'C', 'Comments': self.remote.documento.get('Comments')}]
         if '"DRF16"' in sql:
-            return [{'DistNumber': b['BatchNumber'], 'DocEntry': 3577, 'DocStatus': 'O', 'BaseEntry': 6866,
-                     'BaseLine': 0, 'WhsCode': 'CISTER18'} for b in self.remote.draft['DocumentLines'][0].get('BatchNumbers', [])]
+            return [{'DistNumber': b['BatchNumber'], 'DocEntry': self.remote.docentry, 'DocStatus': 'O', 'BaseEntry': 6866,
+                     'BaseLine': 0, 'WhsCode': self.remote.bodega_hana['WhsCode']} for b in self.remote.draft['DocumentLines'][0].get('BatchNumbers', [])]
         if '"ODBN"' in sql:
             return [{'DistNumber': codigo} for codigo in self.remote.reservados]
         if '"OBTN"' in sql:
@@ -136,8 +136,8 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
             return [{'CUENTA': 119}]
         raise AssertionError('Consulta HANA inesperada: ' + sql)
 
-    def iniciar(self, unidad='MT'):
-        self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', unidad=unidad)
+    def iniciar(self, unidad='MT', almacen='CISTERNA', destino='CISTER18'):
+        self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', almacen, destino, unidad=unidad)
         self.citacion.CI_CFECHAVENCIMIENTOPRODUCTO = '15052027'
         self.citacion.save(update_fields=['CI_CFECHAVENCIMIENTOPRODUCTO'])
         CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(CPA_CFECHAVENCIMIENTOPRODUCTO='15052027')
@@ -166,6 +166,7 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         registro = self.estado()
         self.assertEqual((registro.estado, registro.docentry), ('CONFIRMADO', 924072))
         linea = self.remote.documento['DocumentLines'][0]
+        self.assertEqual(linea['U_NXTicket'], '356086')
         self.assertEqual(linea['Quantity'], cantidad)
         self.assertEqual(linea['UoMCode'], unidad)
         self.assertEqual(linea['WarehouseCode'], 'CISTER18')
@@ -214,6 +215,65 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
         self.assertEqual(confirmacion.status_code, 200, confirmacion.content)
         self.citacion.refresh_from_db()
         self.assertEqual(self.citacion.CI_CESTADO, views.CIT_TERMINADO)
+
+    def test_40345_trasvasije_destino_patio_borrador_historico_sin_transporte(self):
+        from apps.home.services import sbh_transporte
+        self.citacion_id, self.guia_numero, self.borrador_id = 40345, '251024', 3621
+        self.iniciar(almacen='PATIO SBH', destino='PATIO_LF')
+        self.remote.bodega_sl['WarehouseCode'] = 'PATIO_LF'
+        self.remote.bodega_hana['WhsCode'] = 'PATIO_LF'
+        original = sap.get_goods_receipt_draft_guide_status(self.citacion)['request_json']
+        nombre = 'Transportes de Carga y Servicios del Sur Limitada X'
+        CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(
+            CPA_CRUT_TRANSPORTISTA='76000000-0', CPA_CTRANSPORTISTA_DECLARADO=nombre,
+            CPA_CRUT_CONDUCTOR='12345678-5', CPA_CNOMBRE_CONDUCTOR='Conductor QA',
+            CPA_CTELEFONO_CONDUCTOR='912345678', CPA_CCODIGO_PAIS_TELEFONO='+56',
+            CPA_CPATENTE_RAMPLA='QA5678')
+        for campo in sbh_transporte.CAMPOS_SAP:
+            self.remote.draft[campo] = ''
+            original.pop(campo, None)
+        self.assertEqual(len(nombre), 51)
+        self.assertFalse(INGRESO_SAP_SBH.objects.filter(CI_NID=self.citacion).exists())
+        INGRESO_SAP_SBH.objects.create(
+            pk=96, CI_NID=self.citacion, clave='b2a7210d-d333-4af7-94eb-629141888ba9', estado='ERROR',
+            preparacion={'destino_sap': ingreso.sap_destination(2), 'borrador_docentry': 3621,
+                         'borrador_payload': deepcopy(original)})
+        with patch.object(sap, 'get_goods_receipt_draft_guide_status', return_value={
+                'sent': True, 'docentry': self.remote.docentry, 'request_json': original}):
+            respuesta = self.autorizar()
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            self.assertEqual(self.autorizar().status_code, 200)
+        self.assertEqual(self.estado().pk, 96)
+        self.assertIn('51 a 40', ingreso.presentacion_trasvasije(self.citacion)['aviso_transporte'])
+        self.assertEqual(self.estado().preparacion['borrador_docentry'], 3621)
+        self.assertEqual(self.remote.patches[0][0], 3621)
+        self.assertEqual(self.estado().payload['FolioNumber'], 251024)
+        self.assertEqual(self.estado().preparacion['borrador_payload'], original)
+        datos = sbh_transporte.cabecera(self.citacion)
+        self.assertEqual(datos['U_NXNombreTransporte'], nombre)
+        datos['U_NXNombreTransporte'] = nombre[:40]
+        self.assertEqual(set(datos), set(sbh_transporte.CAMPOS_SAP))
+        self.assertEqual(self.estado().preparacion['sal_confirmado']['folio'], '356086')
+        for obj in (self.remote.patches[0][1], self.remote.draft, self.remote.documento):
+            self.assertEqual({k: obj[k] for k in datos}, datos)
+            self.assertEqual(obj['DocumentLines'][0]['U_NXTicket'], '356086')
+            self.assertEqual(obj['DocumentLines'][0]['WarehouseCode'], 'PATIO_LF')
+        self.assertEqual(len(self.remote.posts), 1)
+        self.assertEqual(len(self.remote.conversiones), 1)
+
+    def test_ticket_perdido_en_patch_impide_convertir(self):
+        self.iniciar()
+        original = self.remote.patch_json
+
+        def perder_ticket(*args, **kwargs):
+            respuesta = original(*args, **kwargs)
+            self.remote.draft['DocumentLines'][0].pop('U_NXTicket')
+            return respuesta
+
+        self.remote.patch_json = perder_ticket
+        respuesta = self.autorizar()
+        self.assertIn('U_NXTicket', json.loads(respuesta.content)['message'])
+        self.assertFalse(self.remote.conversiones)
 
     def test_linea_kg_lote_con_peso_total(self):
         self.iniciar('KG')

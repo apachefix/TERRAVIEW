@@ -237,7 +237,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         for peso in (27410, 23120):
             with self.subTest(peso=peso):
                 self.ticket.DO_CVALOR = json.dumps({
-                    'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida', 'peso_neto': peso,
+                    'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida', 'peso_neto': peso, 'folio': '00039821',
                 })
                 self.ticket.save(update_fields=['DO_CVALOR'])
                 if peso != 27410:
@@ -250,6 +250,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
                     self.client_sap.reset_mock()
                 respuesta = self.cerrar()
                 self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                self.assertEqual(self.documento['DocumentLines'][0]['U_NXTicket'], '00039821')
                 self._confirmado()
                 self.assertEqual(self.cerrar().status_code, 200)
                 ruta, enviado = self.client_sap.patch_json.call_args.args[:2]
@@ -372,7 +373,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         codigo = self.registro.preparacion['lote_automatico_cierre']['batch_number']
         self.contador = 999
         self.ticket.DO_CVALOR = json.dumps({
-            'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida', 'peso_neto': 28345,
+            'tipo_ticket': 'SAL', 'paso_operacion': 'Pesaje Salida', 'peso_neto': 28345, 'folio': '00039822',
         })
         self.ticket.save(update_fields=['DO_CVALOR'])
         self.client_sap.post_json.side_effect = self._convertir
@@ -416,14 +417,33 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.assertEqual(self.registro.estado, 'INCIERTO')
         self.client_sap.post_json.assert_called_once()
 
+    def test_ticket_distinto_en_ingreso_bloquea_sin_reconvertir(self):
+        convertir = self._convertir
+
+        def otro_sal(*args, **kwargs):
+            respuesta = convertir(*args, **kwargs)
+            self.documento['DocumentLines'][0]['U_NXTicket'] = 'otro-sal'
+            return respuesta
+
+        self.client_sap.post_json.side_effect = otro_sal
+        for _ in range(2):
+            respuesta = self.cerrar()
+            self.assertEqual(respuesta.status_code, 409)
+            self.assertIn('U_NXTicket', respuesta.json()['message'])
+        self.registro.refresh_from_db()
+        self.assertEqual(self.registro.docentry, 90001)
+        self.client_sap.post_json.assert_called_once()
+
     def test_ingreso_existente_se_verifica_sin_patch_ni_conversion(self):
         self.documento = s.construir(self.citacion, final=True, requiere_apertura=False)
         linea = self.documento['DocumentLines'][0]
+        linea['U_NXTicket'] = s.borrador_sbh.sal_confirmado(self.citacion)['folio']
         linea['LineTotal'] = float((Decimal(str(linea['Quantity'])) * Decimal(str(linea['UnitPrice']))
             * (1 - Decimal(str(linea['DiscountPercent'])) / 100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
         self.documento.update(DocEntry=90001, Comments=f'TerraView SBH ingreso {self.registro.clave}')
         self.visible = True
-        self.assertEqual(self.cerrar().status_code, 200)
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self._confirmado()
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()

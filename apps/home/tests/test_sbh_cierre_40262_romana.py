@@ -108,6 +108,10 @@ class Cierre40262RomanaTests(CierreRomanaFixture, TransactionTestCase):
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self._confirmado()
         linea = self.documento['DocumentLines'][0]
+        self.assertEqual(linea['U_NXTicket'], self.folio_sal)
+        self.assertEqual(self.borrador['DocumentLines'][0]['U_NXTicket'], self.folio_sal)
+        self.assertNotIn('U_NXTicket', linea['BatchNumbers'][0])
+        self.assertNotEqual(self.documento['FolioNumber'], self.folio_sal)
         self.assertEqual(Decimal(str(linea['Quantity'])), Decimal('22.050'))
         self.assertEqual([Decimal(str(b['Quantity'])) for b in linea['BatchNumbers']], [Decimal('22.050')])
         self.assertEqual(s.apertura.cargar(self.citacion), original)

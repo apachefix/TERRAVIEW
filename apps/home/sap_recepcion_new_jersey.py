@@ -510,6 +510,12 @@ def build_purchase_delivery_note_new_jersey_p1(citacion: CITACION) -> dict[str, 
             'Reference1': 'TV_NJ_P1', 'Reference2': str(citacion.pk),
             "DocumentLines": [document_line],
         }
+        try:
+            technical.agregar_sal_disponible(citacion, document_line)
+        except ValueError as exc:
+            result['payload'] = None
+            errors.append(str(exc))
+            return result
         transporte = datos_ingreso["transporte"]
         udf_cabecera = {
             "U_NXNombreTransporte": transporte["nombre_transporte"],

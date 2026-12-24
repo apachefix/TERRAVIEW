@@ -4,6 +4,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
@@ -395,6 +396,11 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
             "DATO_OPERACION.SAP_PESO_INFORMADO_GUIA / 1000",
         )
 
+    def test_ingreso_con_sal_usa_folio_linea(self):
+        with patch.object(sap_recepcion, 'agregar_sal_disponible', side_effect=lambda c, l: sap_recepcion.incluir_ticket_sal(l, '000452')):
+            preview, _ = self._build()
+        self.assertEqual(preview['payload']['DocumentLines'][0]['U_NXTicket'], '000452')
+
     def test_payload_real_purchase_delivery_note_basado_en_purchase_order(self):
         preview, _ = self._build()
         payload = preview["payload"]
@@ -609,6 +615,8 @@ class PurchaseDeliveryNoteClientTests(SimpleTestCase):
 
 class ProsesaContenedorPiso1SenderTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch.object(sap_recepcion.transaction, 'atomic', return_value=nullcontext()))
+        self.enterContext(patch.object(sap_recepcion.CITACION.objects, 'select_for_update'))
         self.citacion = citation()
         self.user = SimpleNamespace(username="tester")
         self.batch_data = {
@@ -650,12 +658,14 @@ class ProsesaContenedorPiso1SenderTests(SimpleTestCase):
         self.addCleanup(patch.stopall)
 
     def test_sender_usa_purchase_delivery_notes_y_payload_del_preview(self):
+        sap_recepcion.incluir_ticket_sal(self.payload['DocumentLines'][0], '0000458')
         preview = {
             "payload": self.payload,
             "errors": [],
             "source_data": {"lote_sap": dict(self.batch_data)},
         }
         client = MagicMock()
+        client.get_json.return_value = {'DocEntry': 9001, 'DocumentLines': [{'U_NXTicket': '0000458'}]}
         client.post_purchase_delivery_note.return_value = {
             "status_code": 201,
             "data": {"DocEntry": 9001, "DocNum": 8001},
@@ -691,10 +701,30 @@ class ProsesaContenedorPiso1SenderTests(SimpleTestCase):
         self.assertEqual(result["endpoint"], "/PurchaseDeliveryNotes")
         load_config.assert_called_once_with(2, for_write=True)
         client.post_purchase_delivery_note.assert_called_once_with(self.payload)
+        client.get_json.assert_called_once()
+        self.assertEqual(client.get_json.call_args.args[0], 'PurchaseDeliveryNotes(9001)')
+        self.assertEqual(result['aviso_ticket'], '')
         client.post_draft.assert_not_called()
         self.guardar_lote.assert_called_once()
-        save_log.assert_called_once()
+        self.assertEqual(save_log.call_count, 2)
+        self.assertTrue(save_log.call_args_list[0].kwargs["sap_error"]["outcome_unknown"])
+        self.assertEqual(save_log.call_args_list[0].kwargs['payload'], self.payload)
         self.assertTrue(save_log.call_args.kwargs["success"])
+
+    def test_respuesta_perdida_no_habilita_segundo_post_con_otro_folio(self):
+        doc = {'payload': self.payload, 'sap_error': {'outcome_unknown': True}}
+        sap_recepcion.incluir_ticket_sal(doc['payload']['DocumentLines'][0], '000092')
+        log = SimpleNamespace(OPL_COBSERVACION=json.dumps(doc))
+        with patch.object(sap_recepcion, '_purchase_delivery_note_piso_1_log',
+                          side_effect=lambda c, **k: None if k.get('completed_only') else log), \
+             patch.object(sap_recepcion, 'get_purchase_delivery_note_prosesa_piso_1_status', return_value=doc), \
+             patch.object(sap_recepcion, 'SapServiceLayerClient') as client:
+            response = sap_recepcion.send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
+                self.citacion, self.user)
+        self.assertFalse(response['success'])
+        self.assertTrue(response['outcome_unknown'])
+        self.assertEqual(response['status']['payload']['DocumentLines'][0]['U_NXTicket'], '000092')
+        client.assert_not_called()
 
     def test_sender_bloquea_duplicado(self):
         with patch.object(

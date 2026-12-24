@@ -80,6 +80,7 @@ class SapSimulado:
             respuesta.status_code = 400
             respuesta._content = b'{"error":{"message":{"value":"Saldo rechazado por SAP simulado"}}}'
             raise HTTPError('SAP rechazó', response=respuesta)
+        self.draft.update({k: v for k, v in payload.items() if k != 'DocumentLines'})
         self.draft['DocumentLines'][0].update(deepcopy(payload['DocumentLines'][0]))
         self.calcular_neto()
         if self.cerrar_al_actualizar:
@@ -115,9 +116,10 @@ class RecepcionBorradorSbhTests(TestCase):
             self.etapas.append(etapa)
             DETALLE_SECUENCIA.objects.create(US_NID=self.user, EP_NID=self.empresa, SC_NID=self.secuencia,
                 ET_NID=etapa, SE_NPASO=numero, SE_BOBLIGATORIO=True, SE_BHABILITADO=True)
-        self.citacion = CITACION.objects.create(id=40295, US_NID=self.user, EP_NID=self.empresa, PL_NID=self.plan,
+        self.citacion = CITACION.objects.create(
+            id=getattr(self, 'citacion_id', 40295), US_NID=self.user, EP_NID=self.empresa, PL_NID=self.plan,
             SC_NID=self.secuencia, CI_FFECHAREGISTRO=timezone.now(), CI_FFECHACITACION=timezone.now(), CI_NCUPO=1,
-            CI_CTIPO='RECEPCION', CI_CESTADO='EN PROCESO', CI_CTIPODOCUMENTO='GD', CI_CNUMERODOCUMENTO='6545454')
+            CI_CTIPO='RECEPCION', CI_CESTADO='EN PROCESO', CI_CTIPODOCUMENTO='GD', CI_CNUMERODOCUMENTO=getattr(self, 'guia_numero', '6545454'))
         ETAPA_LOG.objects.create(CI_NID=self.citacion, EP_NID=self.empresa, SC_NID=self.secuencia,
             ET_NID=self.etapas[1], US_INICIO_ID=self.user, EL_FFECHAINICIO=timezone.now())
         self.detalle = CITACION_DETALLE_OPERACIONAL.objects.create(CI_NID=self.citacion, EP_NID=self.empresa,
@@ -129,6 +131,8 @@ class RecepcionBorradorSbhTests(TestCase):
             transporte_a_cargo='CLIENTE', US_GUARDIA_ID=self.user)
         CITACION_DOCUMENTO.objects.create(CI_NID=self.citacion, EP_NID=self.empresa, CD_CTIPO=CITACION_DOCUMENTO.TIPO_GUIA,
             CD_CRUTA_ARCHIVO='guia-sim.pdf', CD_CNOMBRE_ARCHIVO='guia-sim.pdf', US_SUBE_NID=self.user)
+        self.enterContext(patch('apps.home.services.sbh_transporte.limite_nombre_transporte',
+                                return_value=(40, 'QA', 'metadatos SAP')))
         self.dato('PLAN_LINEA_PEDIDO_SAP', json.dumps({'docentry': '6866', 'item_code': '980047', 'line_num': 0}))
         self.remote = self.sap_simulado(unidad)
         self.stack = ExitStack()
@@ -237,11 +241,13 @@ class RecepcionBorradorSbhTests(TestCase):
         self.citacion.refresh_from_db()
         self.assertEqual(self.citacion.CI_CESTADO, views.CIT_TERMINADO)
         self.assertEqual(self.remote.draft['DocumentStatus'], 'bost_Open')
+        metadata, _ = sap._ticket_salida_metadata(self.citacion)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['U_NXTicket'], metadata['folio'])
         self.assertEqual(len(self.remote.posts), 1)
 
     def preparar_descarga_confirmada(self, codigo, almacen, destino, con_calidad=True, unidad='MT'):
         self.preparar(codigo, almacen, destino, unidad)
-        self.remote.docentry = 3577
+        self.remote.docentry = getattr(self, 'borrador_id', 3577)
         self.assertEqual(self.guia(20000).status_code, 200)
         creacion = self.crear(almacen, destino)
         self.assertEqual(creacion.status_code, 200, creacion.content)
@@ -268,6 +274,64 @@ class RecepcionBorradorSbhTests(TestCase):
             'sitio_descarga': 'Sitio 2', 'bomba_descarga': 'Bomba 3',
             'observaciones_descarga': 'Conexiones revisadas', **datos,
         })
+
+    def test_sal_invalido_no_usa_guia_id_ni_numero_sap(self):
+        from apps.integrations.sap_b1.recepcion_borrador_sbh import sal_confirmado
+        self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
+        metadata, dato = sap._ticket_salida_metadata(self.citacion)
+        for cambios in ({'folio': ''}, {'folio': '9' * 21}, {'tipo_ticket': 'ENT'},
+                        {'confirmado_por_operador': False}, {'citacion_id': self.citacion.pk + 1}):
+            with self.subTest(cambio=cambios):
+                dato.DO_CVALOR = json.dumps({**metadata, **cambios})
+                dato.save(update_fields=['DO_CVALOR'])
+                with self.assertRaises(ValueError):
+                    sal_confirmado(self.citacion)
+        self.assertFalse(self.remote.patches)
+
+    def test_reintento_con_nuevo_sal_antes_de_autorizar_actualiza_mismo_folio(self):
+        self.operacion('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
+        self.assertEqual(self.actualizar().status_code, 200)
+        self.salida(20050, '000123')
+        self.assertFalse(sap.get_goods_receipt_draft_update_status(self.citacion)['updated'])
+        self.assertEqual(self.actualizar().status_code, 200)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['U_NXTicket'], '000123')
+        self.assertNotIn('U_NXTicket', self.remote.draft)
+        self.assertEqual(len(self.remote.posts), 1)
+
+    def test_patio_no_da_por_verificado_un_draft_que_perdio_el_ticket(self):
+        self.operacion('RECEPCION_PATIO_LF_SIN_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
+        aplicar = self.remote.patch_draft
+
+        def descartar_folio(*args, **kwargs):
+            r = aplicar(*args, **kwargs)
+            self.remote.draft['DocumentLines'][0].pop('U_NXTicket')
+            return r
+
+        with patch.object(self.remote, 'patch_draft', side_effect=descartar_folio):
+            self.assertNotEqual(self.actualizar().status_code, 200)
+        self.assertEqual(self.actualizar().status_code, 200)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['U_NXTicket'], '356090')
+        self.assertEqual(len(self.remote.posts), 1)
+
+    def test_trasvasije_post_incluye_cabecera_sin_inventar_ticket(self):
+        from apps.home.services import sbh_transporte
+        self.preparar('RECEPCION_TRASVASIJE', 'PATIO SBH', 'PATIO_LF', 'MT')
+        self.assertEqual(self.guia(20000).status_code, 200)
+        nombre = 'Transportes de Carga y Servicios del Sur Limitada X'
+        CAMION_PATIO.objects.filter(CI_NID=self.citacion).update(
+            CPA_CRUT_TRANSPORTISTA='76000000-0', CPA_CTRANSPORTISTA_DECLARADO=nombre,
+            CPA_CRUT_CONDUCTOR='12345678-5', CPA_CNOMBRE_CONDUCTOR='Conductor QA',
+            CPA_CTELEFONO_CONDUCTOR='912345678', CPA_CCODIGO_PAIS_TELEFONO='+56', CPA_CPATENTE_RAMPLA='QA5678')
+        respuesta = self.crear('PATIO SBH', 'PATIO_LF')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('51 a 40', json.loads(respuesta.content)['message'])
+        esperado = sbh_transporte.cabecera(self.citacion)
+        self.assertEqual(esperado['U_NXNombreTransporte'], nombre)
+        esperado['U_NXNombreTransporte'] = nombre[:40]
+        self.assertEqual(set(esperado), set(sbh_transporte.CAMPOS_SAP))
+        sbh_transporte.verificar_borrador(self.remote.posts[0], esperado)
+        sbh_transporte.verificar_borrador(self.remote.draft, esperado)
+        self.assertNotIn('U_NXTicket', self.remote.posts[0]['DocumentLines'][0])
 
     def test_40295_preparacion_descarga_con_destino_confirmado_y_borrador_3577(self):
         preparacion = self.preparar_descarga_confirmada('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18')

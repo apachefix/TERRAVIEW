@@ -27,23 +27,25 @@ def resolver_rut_ingreso(rut_informado, transportista=None):
     return validar_rut(rut_maestro or rut_informado)
 
 
-def cabecera(citacion):
+def cabecera(citacion, *, parcial=False):
     from apps.home.models import CAMION_PATIO
     from apps.integrations.sap_b1.sap_recepcion import resolver_datos_transporte_recepcion, _dato_valor
     camion = CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION','-id').first()
     datos = resolver_datos_transporte_recepcion(citacion)
-    rut = validar_rut(getattr(camion, 'CPA_CRUT_TRANSPORTISTA', '') or _dato_valor(citacion, 'ING_RUT_TRANSPORTISTA'))
+    rut = getattr(camion, 'CPA_CRUT_TRANSPORTISTA', '') or _dato_valor(citacion, 'ING_RUT_TRANSPORTISTA')
+    if rut or not parcial:
+        rut = validar_rut(rut)
     campos = {'U_NXRutTransporte':rut, 'U_NXNombreTransporte':datos.get('nombre_transporte'),
               'U_NXRutChofer':datos.get('rut_conductor'), 'U_NXNombreChofer':datos.get('nombre_conductor'),
               'U_NXTelefonoChofer':datos.get('telefono_conductor'), 'U_NXPatente':datos.get('patente')}
     etiquetas = {'U_NXNombreTransporte':'Nombre del transportista','U_NXRutChofer':'RUT del conductor',
                  'U_NXNombreChofer':'Nombre del conductor','U_NXTelefonoChofer':'Teléfono del conductor','U_NXPatente':'Patente del camión'}
     for campo, etiqueta in etiquetas.items():
-        if not str(campos[campo] or '').strip():
+        if not parcial and not str(campos[campo] or '').strip():
             raise ValueError(f'Falta {etiqueta}. Corríjalo en Ingreso de camión / Datos de transporte.')
     if camion and camion.CPA_CPATENTE_RAMPLA:
         campos['U_NXSemi'] = camion.CPA_CPATENTE_RAMPLA.strip().upper()
-    return campos
+    return {campo: valor for campo, valor in campos.items() if valor}
 
 
 class VerificacionTransporteError(ValueError):
@@ -137,6 +139,21 @@ def preparar_nombre_sap(payload, empresa_id):
     return {**payload, campo: nombre[:limite]}, recorte
 
 
+def completar_cabecera(citacion, payload):
+    # Los históricos de patio pueden tener solo parte de la cabecera o estar vacíos.
+    datos, recorte = preparar_nombre_sap(cabecera(citacion, parcial=True), citacion.EP_NID_id)
+    for campo, valor in datos.items():
+        if payload.get(campo) and payload[campo] != valor:
+            raise ValueError(f'El campo {campo} cambió respecto del borrador. Concilie antes de continuar.')
+        payload[campo] = valor
+    return recorte
+
+
+def verificar_compatibilidad(documento, payload):
+    # Un Draft histórico puede estar incompleto. Nunca sobrescribir un dato distinto.
+    verificar_borrador(documento, {k: v for k, v in payload.items() if documento.get(k)})
+
+
 def aviso_recorte(preparacion):
     recorte = preparacion.get('borrador_recorte_transporte')
     if not recorte:
@@ -148,9 +165,9 @@ def aviso_recorte(preparacion):
 def aplicar_recorte_borrador(payload, preparacion):
     # El cierre debe usar el mismo límite que el POST, incluso si cambió el esquema SAP.
     recorte = preparacion.get('borrador_recorte_transporte')
-    if recorte:
+    if recorte and preparacion.get('payload'):
         campo = 'U_NXNombreTransporte'
         nombre = payload.get(campo) or ''
-        if nombre != preparacion['payload'][campo]:
+        if nombre != preparacion['payload'].get(campo):
             raise ValueError('Cambió el nombre del transportista. Concilie el borrador SAP antes de cerrar.')
         payload[campo] = nombre[:recorte['limite']]

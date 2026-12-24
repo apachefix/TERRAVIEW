@@ -438,10 +438,28 @@ class ProsesaDocumentLineBuilderTests(SimpleTestCase):
             sap_recepcion, 'SapServiceLayerClient', return_value=client
         ), patch.object(
             sap_recepcion.timezone, 'localdate', return_value=date(2026, 9, 24)
-        ):
+        ), patch('apps.integrations.sap_b1.recepcion_valorizacion.condiciones', return_value=None):
             preview = sap_recepcion.build_goods_receipt_draft_preview_from_peso_guia(caso)
             self.resolver_transporte = resolver_transporte
         return preview, resolver, client
+
+    def test_actualizacion_fuera_de_estanque_preserva_ceros_y_bloquea_otro_folio(self):
+        # El nombre del campo de cabecera de la guía no es el folio del SAL.
+        lote = {'BatchNumber': 'QA-01', 'Quantity': 1}
+        payload = {'FolioNumber': 251024, 'DocumentLines': [{'BatchNumbers': [lote]}]}
+        linea = payload['DocumentLines'][0]
+        sap_recepcion.incluir_ticket_sal(linea, '000356090')
+        self.assertEqual(linea['U_NXTicket'], '000356090')
+        self.assertNotIn('U_NXTicket', lote)
+        sap_recepcion.verificar_ticket(payload, payload)
+        for lectura in ({}, {'U_NXTicket': '251024'}, {'U_NXTicket': 356090}):
+            with self.assertRaisesRegex(ValueError, 'U_NXTicket'):
+                sap_recepcion.verificar_ticket({'DocumentLines':[lectura]}, payload)
+
+    def test_camion_por_guia_no_inventa_ticket(self):
+        preview, _, _ = self._build({})
+        self.assertFalse(preview['errors'], preview['errors'])
+        self.assertNotIn('U_NXTicket', preview['payload']['DocumentLines'][0])
 
     def test_cantidad_mt_se_usa_directamente_sin_conversion(self):
         documentos = {

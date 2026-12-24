@@ -9391,7 +9391,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
             ? '<div>DocEntry: ' + escapeHtml(docentry) + (docnum ? ' / DocNum: ' + escapeHtml(docnum) : '') + '</div>'
             : '';
         filaEstado.html(
-            '<strong>Borrador SAP creado</strong>' + detalleDocumento
+            '<strong>Borrador SAP creado</strong>' + detalleDocumento +
+            (estado.aviso_transporte ? '<div class="alert alert-warning" role="status">' +
+                escapeHtml(estado.aviso_transporte) + '</div>' : '')
         );
         const boton = $('.js-avanzar-asistente[data-citacion="' + citacionId + '"]');
         boton.attr('data-sap-enviado', 'true')

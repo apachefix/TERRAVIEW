@@ -18,6 +18,10 @@ def citation(sequence="RECEPCION_NEW_JERSEY_P1_CON_CALIDAD"):
 
 
 class DatosIngresoMercaderiaSbhTests(SimpleTestCase):
+    def setUp(self):
+        # La revisión del contenedor consulta DATO_OPERACION independientemente del detalle.
+        self.enterContext(patch.object(nj.technical, '_dato_valor', return_value=''))
+
     def test_helper_compone_fuentes_y_normaliza_fechas(self):
         cit = citation()
         cit.CI_CTIPODOCUMENTO = "GD"
@@ -176,6 +180,13 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
              patch.object(nj.technical, "generar_lote_sap_recepcion_prosesa_piso_1") as lote:
             result = nj.build_purchase_delivery_note_new_jersey_p1(self.citacion)
         return result, lote
+
+    def test_linea_directa_usa_folio_de_sal_si_ya_existe(self):
+        with patch.object(nj.technical, 'agregar_sal_disponible',
+                          side_effect=lambda c, l: nj.technical.incluir_ticket_sal(l, '000912')):
+            result, _ = self.build()
+        self.assertTrue(result['ready_for_post'], result['errors'])
+        self.assertEqual(result['payload']['DocumentLines'][0]['U_NXTicket'], '000912')
 
     def test_ambas_modalidades_usan_po_kg_mt_hana_y_bodega_new_jersey(self):
         for code in nj.SECUENCIAS_NEW_JERSEY_P1:
