@@ -39,6 +39,13 @@ class CitacionArchivadaMiddleware:
                     # El servicio confirma ENVIANDO antes del POST SAP y concilia
                     # los reintentos. process_view sigue bloqueando archivadas.
                     return self.get_response(request)
+                if match.url_name == 'ajax_operacion_planta_reintentar_draft_sap_recepcion' and request.method == 'POST':
+                    from apps.home.services import ingreso_sap_sbh
+                    ci = CITACION.objects.select_related('SC_NID').filter(pk=citacion_id).first()
+                    if ci and ingreso_sap_sbh.requiere_calidad_planta(ci):
+                        # process_view bloquea archivadas. El servicio vuelve a comprobar
+                        # la citación bajo lock y confirma ENVIANDO antes del POST SAP.
+                        return self.get_response(request)
                 if match.url_name == 'ajax_operacion_planta_autorizar_salida':
                     from apps.home.services import ingreso_sap_sbh
                     ci = CITACION.objects.select_related('SC_NID').filter(pk=citacion_id).first()

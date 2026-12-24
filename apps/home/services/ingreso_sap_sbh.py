@@ -922,13 +922,25 @@ def validar_destino(citacion, payload):
         client.logout()
 
 
+def _bloquear_citacion_borrador(citacion, *, envio=False):
+    from apps.home.services.archivo_citacion import citacion_operable
+    from apps.home.vars import CIT_TERMINADO
+    actual = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
+    if envio and requiere_calidad_planta(actual) and not calidad_planta_aprobada(actual):
+        raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
+    if (not citacion_operable(actual) or actual.CI_FFECHATERMINO or actual.CI_CESTADO == CIT_TERMINADO
+            or actual.EP_NID_id != citacion.EP_NID_id or not aplica(actual)):
+        raise ValueError('La citación ya no está vigente para crear el borrador de recepción Estanque SBH.')
+    return actual
+
+
 @transaction.atomic
 def preparar(citacion, accion):
     if accion == 'preview' and not preview_habilitado():
         raise ValueError('Previsualización SAP QA deshabilitada.')
     if not revision_habilitada(citacion):
         raise ValueError('Se requiere Recepcion Estanque SBH.')
-    CITACION.objects.select_for_update().get(pk=citacion.pk)
+    citacion = _bloquear_citacion_borrador(citacion)
     registro = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
     _validar_destino_registro(citacion, registro)
     prep = registro.preparacion
@@ -1127,9 +1139,7 @@ def generar_borrador(citacion, usuario, token):
         if error_saldo:
             raise saldo_peso_guia.SaldoGuiaError(error_saldo, datos_saldo)
     with transaction.atomic():
-        citacion = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
-        if requiere_calidad_planta(citacion) and not calidad_planta_aprobada(citacion):
-            raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
+        citacion = _bloquear_citacion_borrador(citacion, envio=True)
         r = INGRESO_SAP_SBH.objects.select_for_update().get(CI_NID=citacion)
         if r.docentry or r.payload:
             raise ValueError('Existe un ingreso histórico. Requiere conciliación; no cree otro borrador.')
@@ -1147,6 +1157,8 @@ def generar_borrador(citacion, usuario, token):
             if not confirmacion_documental_vigente(citacion, r) or not token or token != p.get('token'):
                 raise ValueError('Confirme destino y revise una nueva vista previa del borrador.')
             payload = construir_borrador(citacion)
+            if payload['DocumentLines'][0].get('WarehouseCode') != validar_estanque_confirmado(citacion, r):
+                raise ValueError('La bodega SAP difiere del estanque confirmado. Concilie antes de enviar.')
             payload['Comments'] = f'TerraView SBH borrador {r.clave}'
             if huella(payload) != token:
                 raise ValueError('Los datos cambiaron. Revise una nueva vista previa.')
