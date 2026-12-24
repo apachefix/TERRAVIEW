@@ -3471,6 +3471,7 @@
             + '<p><strong>RUT del transportista:</strong> ' + escapeHtml(p.rut_transportista || 'Sin registrar') + '</p>'
             + '<p><strong>Ambiente SAP:</strong> ' + escapeHtml(p.sap_environment || '') + '</p>'
             + (!p.revision_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La revisión SAP no está disponible. Revise la configuración de la empresa.</p>' : '')
+            + (p.aviso_transporte ? '<p class="alert alert-warning" role="status">' + escapeHtml(p.aviso_transporte) + '</p>' : '')
             + (p.error ? '<p class="text-danger" role="alert">' + escapeHtml(p.error) + '</p>' : '')
             + (rows ? '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Lote candidato</th><th>Cantidad</th><th>Elaboración</th><th>Vencimiento</th><th>SUI / reporte</th><th>Producto Sernapesca</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '')
             + (p.preview_json ? '<details open><summary>JSON del borrador que se enviará</summary><pre class="border p-2" style="max-height:320px;overflow:auto">' + escapeHtml(JSON.stringify(p.preview_json, null, 2)) + '</pre></details>' : '')

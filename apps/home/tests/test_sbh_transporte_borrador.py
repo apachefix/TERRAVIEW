@@ -142,10 +142,13 @@ class CorreccionTransporteTests(TransactionTestCase):
     def test_vista_previa_y_post_conservan_cabecera_identica_40_caracteres(self):
         self._probar_nombre('T' * 40, 40)
 
-    def test_nombre_51_bloqueado_con_limite_40_y_permitido_tras_ampliar(self):
-        self._probar_nombre('T' * 51, 40, ampliado=80)
+    def test_nombre_51_se_recorta_solo_para_sap(self):
+        self._probar_nombre('T' * 51, 40)
 
-    def _probar_nombre(self, nombre, limite, ampliado=None):
+    def test_nombre_51_sin_recorte_si_sap_admite_80(self):
+        self._probar_nombre('T' * 51, 80)
+
+    def _probar_nombre(self, nombre, limite):
         self.truck.CPA_CRUT_TRANSPORTISTA='76000000-0'
         self.truck.CPA_CTRANSPORTISTA_DECLARADO=nombre
         self.truck.CPA_CRUT_CONDUCTOR='12345678-5'
@@ -156,38 +159,33 @@ class CorreccionTransporteTests(TransactionTestCase):
         draft['DocumentLines'][0].pop('BatchNumbers')
         draft.update(transporte.cabecera(self.citacion))
         self.client_sap.post_draft.return_value={'data':{'DocEntry':700,'DocNum':701}}
-        self.client_sap.get_json.side_effect=lambda path,*args: {'value':[]} if '?' in path else dict(DocEntry=700,DocNum=701,**draft)
+        self.client_sap.get_json.side_effect=lambda path,*args: {'value':[]} if '?' in path else dict(
+            DocEntry=700, DocNum=701, **self.client_sap.post_draft.call_args.args[0])
         with patch.object(ingreso,'construir_borrador',side_effect=lambda c:copy.deepcopy(draft)), \
              patch.object(ingreso,'validar_destino'),patch.object(ingreso,'preview_habilitado',return_value=True), \
              patch.object(ingreso.apertura,'requisito',return_value=False), \
              patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(limite, limite)) as metadatos:
             ingreso.confirmar(self.citacion,self.cd)
             p=ingreso.preparar(self.citacion,'preview')
-            if ampliado is not None:
-                with self.assertRaises(transporte.LongitudTransporteError) as exc:
-                    ingreso.generar_borrador(self.citacion, self.cd, p['preview_token'])
-                self.assertIn('U_NXNombreTransporte', str(exc.exception))
-                self.assertIn(f'{len(nombre)} caracteres', str(exc.exception))
-                self.assertIn(f'{limite} caracteres', str(exc.exception))
-                self.client_sap.post_draft.assert_not_called()
-                registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
-                clave = registro.clave
-                self.assertEqual(registro.preparacion['borrador_estado'], 'NUEVO')
-                self.assertIsNone(registro.preparacion.get('borrador_docentry'))
-                self.assertEqual(registro.preparacion['borrador_payload']['U_NXNombreTransporte'], nombre)
-                self.truck.refresh_from_db()
-                self.assertEqual(self.truck.CPA_CTRANSPORTISTA_DECLARADO, nombre)
-                metadatos.return_value = columnas_nombre_transporte(ampliado, ampliado)
             resultado = ingreso.generar_borrador(self.citacion,self.cd,p['preview_token'])
             self.assertEqual(resultado['estado'], 'CONFIRMADO')
             self.client_sap.post_draft.assert_called_once()
-            self.assertEqual(self.client_sap.post_draft.call_args.args[0],p['preview_json'])
-            self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], nombre)
+            campo = 'U_NXNombreTransporte'
+            enviado = self.client_sap.post_draft.call_args.args[0]
+            self.assertEqual(enviado, {**p['preview_json'], campo: nombre[:limite]})
+            self.assertEqual(p['preview_json'][campo], nombre)
+            self.truck.refresh_from_db()
+            self.assertEqual(self.truck.CPA_CTRANSPORTISTA_DECLARADO, nombre)
             registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
             self.assertNotIn('borrador_error_longitud', registro.preparacion)
-            if ampliado is not None:
-                self.assertEqual(registro.clave, clave)
-                self.assertEqual(metadatos.call_count, 2)
+            self.assertEqual(bool(resultado['aviso_transporte']), len(nombre) > limite)
+            self.assertEqual(metadatos.call_count, 1)
+            cierre = dict(draft)
+            transporte.aplicar_recorte_borrador(cierre, registro.preparacion)
+            transporte.verificar_borrador(enviado, cierre)
+            if len(nombre) > limite:
+                with self.assertRaisesRegex(ValueError, 'Cambió el nombre'):
+                    transporte.aplicar_recorte_borrador({campo: nombre[:-1] + 'X'}, registro.preparacion)
             self.client_sap.post_purchase_delivery_note.assert_not_called()
             self.client_sap.post_json.assert_not_called()
 

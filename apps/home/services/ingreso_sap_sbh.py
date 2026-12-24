@@ -880,6 +880,7 @@ def presentacion(citacion):
             'preview_json': prep.get('payload') if vigente and prep.get('token') else None,
             'estado': prep.get('borrador_estado', 'NUEVO'), 'docentry': prep.get('borrador_docentry'),
             'docnum': prep.get('borrador_docnum'),
+            'aviso_transporte': sbh_transporte.aviso_recorte(prep),
             'request_json': prep.get('borrador_payload', {}), 'response_json': prep.get('borrador_respuesta', {}),
             'error': prep.get('borrador_error', '')}
 
@@ -1097,6 +1098,7 @@ def generar_borrador_por_calidad(citacion, usuario):
         raise
     return {'success': True, 'reused': bool(resultado.get('reused')), 'status': {
         'sent': resultado['estado'] == 'CONFIRMADO', 'docentry': resultado.get('docentry'),
+        'aviso_transporte': resultado['aviso_transporte'],
         'docnum': resultado.get('docnum'),
     }}
 
@@ -1162,6 +1164,7 @@ def generar_borrador(citacion, usuario, token):
             payload['Comments'] = f'TerraView SBH borrador {r.clave}'
             if huella(payload) != token:
                 raise ValueError('Los datos cambiaron. Revise una nueva vista previa.')
+            p.pop('borrador_recorte_transporte', None)
             p['borrador_payload'] = payload
             p['borrador_estado'] = 'ENVIANDO'
             r.save(update_fields=['preparacion','actualizado'])
@@ -1186,8 +1189,12 @@ def generar_borrador(citacion, usuario, token):
                 reutilizado = True
             elif nuevo:
                 verificar_duplicados_borrador(client, r, p['borrador_payload'])
-                sbh_transporte.validar_longitud_nombre_transporte(p['borrador_payload'], citacion.EP_NID_id)
+                payload, recorte = sbh_transporte.preparar_nombre_sap(p['borrador_payload'], citacion.EP_NID_id)
                 p.pop('borrador_error_longitud', None)
+                if recorte:
+                    p.update(borrador_payload=payload, borrador_recorte_transporte=recorte)
+                    # La conciliación debe conocer el POST exacto aunque se pierda la respuesta.
+                    r.save(update_fields=['preparacion', 'actualizado'])
                 post_iniciado = True
                 respuesta = client.post_draft(p['borrador_payload'])
                 doc = respuesta.get('data') or {}
@@ -1328,7 +1335,10 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
                 for campo in ('ItemCode', 'BaseType', 'BaseEntry', 'BaseLine', 'WarehouseCode'))):
             raise ValueError('El borrador no coincide con la linea original del intento.')
         # El viaje es la fuente del transportista. No se altera el POST historico.
-        sbh_transporte.verificar_borrador(draft, registro.payload if aplica_trasvasije(c) else sbh_transporte.cabecera(c))
+        transporte = registro.payload if aplica_trasvasije(c) else sbh_transporte.cabecera(c)
+        if not aplica_trasvasije(c):
+            sbh_transporte.aplicar_recorte_borrador(transporte, registro.preparacion)
+        sbh_transporte.verificar_borrador(draft, transporte)
     finally:
         client.logout()
     historial = list(registro.preparacion.get('historial_cierre') or [])
@@ -1512,6 +1522,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         raise ValueError('La gestión de lotes del artículo cambió. Concilie el lote reservado antes de continuar.')
                 intento.payload['Comments'] = f'TerraView SBH ingreso {intento.clave}'
                 if not trasvasije:
+                    sbh_transporte.aplicar_recorte_borrador(intento.payload, intento.preparacion)
                     validar_destino(c, intento.payload)
                 intento.estado, intento.error = 'ENVIANDO', ''
                 intento.save()

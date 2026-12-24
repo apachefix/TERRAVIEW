@@ -165,34 +165,19 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.client_sap.post_draft.assert_called_once()
         self.client_sap.post_json.assert_not_called()
 
-    def test_longitud_invalida_post_calidad_bloquea_creacion_y_admite_ampliacion(self):
+    def test_nombre_largo_post_calidad_avisa_sin_bloquear(self):
         self.payload['U_NXNombreTransporte'] = 'T' * 51
         self.confirmar()
-        with patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40)) as metadatos:
+        with patch('apps.home.sap_di_api._rows', return_value=columnas_nombre_transporte(40, 40)):
             respuesta = self.decidir()
-            self.assertEqual(respuesta.status_code, 200, respuesta.content)
-            estado = ESTADO_BORRADOR(self.citacion)
-            self.assertFalse(estado['sent'])
-            self.assertIsNone(estado['docentry'])
-            self.assertIn('51 caracteres', estado['error_transporte'])
-            self.assertIn('40 caracteres', estado['error_transporte'])
-            self.assertEqual(json.loads(respuesta.content)['advertencia_borrador'], estado['error_transporte'])
-            self.client_sap.post_draft.assert_not_called()
-            request = RequestFactory().post('/', {'sitio_descarga': 'Sitio 1', 'bomba_descarga': 'Bomba 1'})
-            request.user = self.cd
-            with patch.object(views, 'Verificar_empresa', return_value=2), \
-                 patch.object(views, 'citacion_habilitada_operacion', return_value=True), \
-                 patch.object(views, '_leer_metadata_resultado_calidad', return_value={'resultado_calidad': 'APROBADO'}), \
-                 patch.object(views, 'obtener_paso_activo_operacion', return_value=(views.PASO_RESULTADO_CALIDAD, ['ASISTENTE_C_D'], set())), \
-                 patch.object(views, 'usuario_puede_paso_operacion', return_value=True):
-                respuesta = views.ajax_operacion_planta_guardar_preparacion_descarga(request, self.citacion.pk)
-            self.assertEqual(respuesta.status_code, 409, respuesta.content)
-            self.assertEqual(json.loads(respuesta.content)['message'], estado['error_transporte'])
-            metadatos.return_value = columnas_nombre_transporte(80, 80)
-            resultado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
-            self.assertTrue(resultado['success'], resultado)
-            self.client_sap.post_draft.assert_called_once()
-            self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], 'T' * 51)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        estado = ESTADO_BORRADOR(self.citacion)
+        self.assertTrue(estado['sent'])
+        self.assertEqual(estado['error_transporte'], '')
+        self.assertIn('51 a 40 caracteres', estado['aviso_transporte'])
+        self.assertEqual(json.loads(respuesta.content)['advertencia_borrador'], estado['aviso_transporte'])
+        self.client_sap.post_draft.assert_called_once()
+        self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], 'T' * 40)
 
     def test_saldo_cambia_tras_confirmar_estanque_y_bloquea_borrador(self):
         detalle = self.citacion.detalle_operacional
@@ -444,12 +429,15 @@ ingresoPatio.borrador_tras_calidad=false;renderIngresoPatio();
 check($('#btn_enviar_estanque').prop('disabled'),'Patio conserva exigencia de borrador');
 check(getComputedStyle(document.getElementById('btn_patio_ingreso')).display!=='none','Patio conserva generacion manual');
 ingresoPatio.request_json={U_NXNombreTransporte:'T'.repeat(51)};
-ingresoPatio.error='El campo U_NXNombreTransporte tiene 51 caracteres. El máximo permitido es 40 caracteres.';
+ingresoPatio.error='No se pudo verificar el límite del nombre del transportista en SAP.';
 renderIngresoPatio();
-check($('#ingreso_patio_panel').text().includes('JSON del borrador pendiente de envío'),'Longitud bloqueada muestra JSON pendiente');
+check($('#ingreso_patio_panel').text().includes('JSON del borrador pendiente de envío'),'Metadatos ausentes muestran JSON pendiente');
 check(!$('#ingreso_patio_panel').text().includes('Respuesta del Borrador SAP'),'Sin POST no se presenta respuesta SAP');
-check($('#btn_enviar_estanque').prop('disabled'),'Longitud excedida conserva el bloqueo');
-ingresoPatio.error='';ingresoPatio.estado='CONFIRMADO';ingresoPatio.docentry=700;renderIngresoPatio();
+check($('#btn_enviar_estanque').prop('disabled'),'Sin límite verificado sigue el bloqueo');
+ingresoPatio.error='';ingresoPatio.estado='CONFIRMADO';ingresoPatio.docentry=700;
+ingresoPatio.aviso_transporte='Para SAP se recortó el nombre del transportista de 51 a 40 caracteres.';
+ingresoPatio.request_json.U_NXNombreTransporte='T'.repeat(40);renderIngresoPatio();
+check($('#ingreso_patio_panel [role=status]').text().includes('51 a 40 caracteres'),'Recorte visible');
 check(!$('#btn_enviar_estanque').prop('disabled'),'Patio con borrador permite avanzar');
 document.getElementById('result').textContent=JSON.stringify(passed);
 """
@@ -469,4 +457,4 @@ document.getElementById('result').textContent=JSON.stringify(passed);
             match = re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.S)
             self.assertIsNotNone(match, result.stderr)
             self.assertTrue(match.group(1).startswith('['), match.group(1))
-            self.assertEqual(len(json.loads(match.group(1))), 11)
+            self.assertEqual(len(json.loads(match.group(1))), 12)

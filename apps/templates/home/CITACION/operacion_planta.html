@@ -3587,6 +3587,11 @@
                                                     <i class="fas fa-exclamation-triangle mr-1"></i>
                                                     Reintento manual Draft SAP
                                                 </h6>
+                                                {% if sap_recepcion_reintento_manual.aviso_transporte %}
+                                                    <div class="alert alert-warning" role="status">
+                                                        {{ sap_recepcion_reintento_manual.aviso_transporte }}
+                                                    </div>
+                                                {% endif %}
                                                 {% if sap_recepcion_reintento_manual.draft_existente %}
                                                     <div class="alert alert-success mb-0">
                                                         <strong>Draft SAP ya creado.</strong><br>
@@ -6476,9 +6481,10 @@
                 },
                 success: function (response) {
                     Swal.fire({
-                        icon: 'success',
+                        icon: response.aviso_transporte ? 'warning' : 'success',
                         title: response.reused ? 'Draft SAP existente' : 'Draft SAP creado correctamente',
                         html: '<p>' + escapeHtml(response.message || '') + '</p>' +
+                            (response.aviso_transporte ? '<p role="status">' + escapeHtml(response.aviso_transporte) + '</p>' : '') +
                             '<p class="mb-0">DocEntry: <strong>' + escapeHtml(response.docentry || '-') +
                             '</strong><br>DocNum: <strong>' + escapeHtml(response.docnum || '-') + '</strong></p>',
                         confirmButtonText: 'Aceptar'

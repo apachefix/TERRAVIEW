@@ -1629,6 +1629,7 @@ def _save_purchase_delivery_note_piso_1_log(
 
 def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
     if es_recepcion_estanque_sbh(citacion):
+        from apps.home.services.sbh_transporte import aviso_recorte
         from apps.home.models import INGRESO_SAP_SBH
         registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
         prep = registro.preparacion if registro else {}
@@ -1636,6 +1637,7 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
             error = prep.get('borrador_error', '')
             return {'sent': prep.get('borrador_estado') == 'CONFIRMADO' and bool(prep.get('borrador_docentry')),
                     'docentry': prep.get('borrador_docentry'), 'docnum': prep.get('borrador_docnum'),
+                    'aviso_transporte': aviso_recorte(prep),
                     'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta'),
                     'sap_error_message': error,
                     'diferencias_transporte': prep.get('borrador_diferencias_transporte', []),

@@ -17125,6 +17125,7 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         'draft_existente': draft_existente,
         'docentry': estado.get('docentry'),
         'docnum': estado.get('docnum'),
+        'aviso_transporte': estado.get('aviso_transporte', ''),
         'error_transporte': estado.get('error_transporte', ''),
         'error_borrador': estado.get('error_transporte') or estado.get('sap_error_message', ''),
     })
@@ -37604,7 +37605,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
         advertencia_borrador = ''
         if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and ingreso_sbh.requiere_calidad_planta(citacion):
-            advertencia_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
+            estado = get_goods_receipt_draft_guide_status(citacion)
+            advertencia_borrador = (estado.get('aviso_transporte', '') if estado.get('sent')
+                                    else error_borrador_estanque_sbh_para_avanzar(citacion))
         return JsonResponse({
             'success': True,
             'advertencia_borrador': advertencia_borrador,
@@ -40616,6 +40619,7 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
         ),
         'reused': es_reutilizado,
         'docentry': estado_final.get('docentry'),
+        'aviso_transporte': estado_final.get('aviso_transporte', ''),
         'docnum': estado_final.get('docnum'),
         'status_code': resultado.get('status_code'),
         'confirmation_required': bool(resultado.get('confirmation_required')),

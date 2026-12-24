@@ -74,7 +74,9 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
             CDO_CPROVEEDOR_CODIGO='P77620020', CDO_CTIPO_RECEPCION='IMPORTACION',
             CDO_BREQUIERE_APERTURA_LOTE=True)
         truck = self.camion(self.ci)
-        truck.CPA_CTRANSPORTISTA_DECLARADO = 'Transporte QA'
+        self.nombre = 'Transportes de Carga y Servicios del Sur Limitada X'
+        self.assertEqual(len(self.nombre), 51)
+        truck.CPA_CTRANSPORTISTA_DECLARADO = self.nombre
         truck.CPA_CRUT_TRANSPORTISTA = '76054309-8'
         truck.CPA_CRUT_CONDUCTOR = '12345678-5'
         truck.CPA_CTELEFONO_CONDUCTOR = '912345678'
@@ -119,7 +121,7 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
 
     def hana(self, sql, params, **kwargs):
         if '"SYS"."TABLE_COLUMNS"' in sql:
-            return columnas_nombre_transporte(80, 80)
+            return columnas_nombre_transporte(40, 40)
         if '"OPDN"' in sql:
             return []
         raise AssertionError('Consulta SAP inesperada: ' + sql)
@@ -145,6 +147,13 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
         self.assertEqual(respuesta.json()['docentry'], 4090)
         self.assertFalse(respuesta.json()['reused'])
         self.verificar_intento('CONFIRMADO')
+        aviso = respuesta.json()['aviso_transporte']
+        self.assertIn('51 a 40 caracteres', aviso)
+        self.assertIn('Portería', aviso)
+        campo = 'U_NXNombreTransporte'
+        self.assertEqual(self.remote.posts[0][campo], self.nombre[:40])
+        self.assertEqual(self.registro.preparacion['payload'][campo], self.nombre)
+        self.assertEqual(ingreso.sbh_transporte.cabecera(self.ci)[campo], self.nombre)
         linea = self.remote.posts[0]['DocumentLines'][0]
         self.assertEqual((linea['WarehouseCode'], linea['Quantity'], linea['BaseEntry']), ('TK03', 22, 7991))
         self.assertNotIn('BatchNumbers', linea)
@@ -152,6 +161,7 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
         self.assertEqual(repetido.status_code, 200, repetido.content)
         self.assertTrue(repetido.json()['reused'])
         self.assertEqual(repetido.json()['docentry'], 4090)
+        self.assertEqual(repetido.json()['aviso_transporte'], aviso)
         self.assertEqual(len(self.remote.posts), 1)
         self.verificar_intento('CONFIRMADO')
 
@@ -182,6 +192,7 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
         respuesta = self.reintentar()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self.assertEqual(respuesta.json()['docentry'], 4090)
+        self.assertIn('51 a 40 caracteres', respuesta.json()['aviso_transporte'])
         self.assertTrue(respuesta.json()['reused'])
         self.verificar_intento('CONFIRMADO')
         self.assertEqual(len(self.remote.posts), 1)

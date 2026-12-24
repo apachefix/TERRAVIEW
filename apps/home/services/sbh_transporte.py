@@ -125,15 +125,32 @@ def limite_nombre_transporte(empresa_id):
     return min([longitud_configurada, *limites.values()]), sociedad, f'configuración {variable}, metadatos incompletos'
 
 
-def validar_longitud_nombre_transporte(payload, empresa_id):
+def preparar_nombre_sap(payload, empresa_id):
     campo = 'U_NXNombreTransporte'
     if campo not in payload:
-        return
-    maximo, sociedad, origen = limite_nombre_transporte(empresa_id)
-    longitud = len(payload[campo])
-    if longitud > maximo:
-        raise LongitudTransporteError(
-            f'El campo {campo} (nombre del transportista) tiene {longitud} caracteres. '
-            f'El máximo permitido en {sociedad} es {maximo} caracteres ({origen}). '
-            'Solicite ampliar el campo en SAP antes de continuar.'
-        )
+        return payload, None
+    limite, _, _ = limite_nombre_transporte(empresa_id)
+    nombre = payload[campo]
+    if len(nombre) <= limite:
+        return payload, None
+    recorte = {'longitud': len(nombre), 'limite': limite}
+    return {**payload, campo: nombre[:limite]}, recorte
+
+
+def aviso_recorte(preparacion):
+    recorte = preparacion.get('borrador_recorte_transporte')
+    if not recorte:
+        return ''
+    return (f"Para SAP se recortó el nombre del transportista de {recorte['longitud']} "
+            f"a {recorte['limite']} caracteres. Portería conserva la razón social completa.")
+
+
+def aplicar_recorte_borrador(payload, preparacion):
+    # El cierre debe usar el mismo límite que el POST, incluso si cambió el esquema SAP.
+    recorte = preparacion.get('borrador_recorte_transporte')
+    if recorte:
+        campo = 'U_NXNombreTransporte'
+        nombre = payload.get(campo) or ''
+        if nombre != preparacion['payload'][campo]:
+            raise ValueError('Cambió el nombre del transportista. Concilie el borrador SAP antes de cerrar.')
+        payload[campo] = nombre[:recorte['limite']]

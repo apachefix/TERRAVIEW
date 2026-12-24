@@ -554,7 +554,7 @@ class CierreBorradorTests(TransactionTestCase):
     def test_modal_concilia_nombre_transportista_sin_otro_post(self):
         self._probar_modal(True, nombre_perdido=True)
 
-    def test_modal_bloquea_nombre_51_y_permite_revisar_despues_de_ampliar(self):
+    def test_modal_avisa_recorte_de_51_a_40_y_permite_avanzar(self):
         self._probar_modal(True, nombre_excede=True)
 
     def _probar_modal(self, patio, nombre_perdido=False, nombre_excede=False):
@@ -577,6 +577,8 @@ class CierreBorradorTests(TransactionTestCase):
         if nombre_excede:
             payload['U_NXNombreTransporte'] = 'T' * 51
         guardado = copy.deepcopy(payload)
+        if nombre_excede:
+            guardado['U_NXNombreTransporte'] = 'T' * 40
         if nombre_perdido:
             guardado['U_NXNombreTransporte'] = ''
         self.client_sap.post_draft.return_value={'data':{'DocEntry':700,'DocNum':701}}
@@ -599,27 +601,6 @@ class CierreBorradorTests(TransactionTestCase):
             self.assertEqual(respuesta.status_code,200,respuesta.content)
             preview=respuesta.json()['preparacion']
             url=reverse('ingreso_sbh_accion',args=[self.citacion.pk,'borrador'])
-            if nombre_excede:
-                etapa_original = self.citacion.ETAPA_ACTUAL.pk
-                respuesta = self.client.post(url, {'preview_token': preview['preview_token']})
-                self.assertEqual(respuesta.status_code, 409, respuesta.content)
-                self.assertIn('U_NXNombreTransporte', respuesta.json()['message'])
-                self.assertIn('51 caracteres', respuesta.json()['message'])
-                self.assertIn('40 caracteres', respuesta.json()['message'])
-                self.assertEqual(respuesta.json()['preparacion']['estado'], 'NUEVO')
-                self.assertIsNone(respuesta.json()['preparacion']['docentry'])
-                self.client_sap.post_draft.assert_not_called()
-                with patch.object(views, 'validar_estanque_recepcion_persistido', return_value=('TK18', '')), \
-                     patch.object(views, 'requiere_ruta_transportista_revision', return_value=False):
-                    avance = self.client.post(reverse('pla_citacion_estanque_avanzar', args=[self.citacion.pk]), {'estanque': 'TK18'})
-                self.assertEqual(avance.status_code, 409, avance.content)
-                self.assertIn('51 caracteres', avance.json()['message'])
-                self.citacion.refresh_from_db()
-                self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa_original)
-                metadatos.return_value = columnas_nombre_transporte(80, 80)
-                respuesta = self.client.post(reverse('ingreso_sbh_accion', args=[self.citacion.pk, 'preview']), {})
-                self.assertEqual(respuesta.status_code, 200, respuesta.content)
-                preview = respuesta.json()['preparacion']
             if nombre_perdido:
                 etapa_original = self.citacion.ETAPA_ACTUAL.pk
                 for _ in range(2):
@@ -646,6 +627,11 @@ class CierreBorradorTests(TransactionTestCase):
             for _ in range(2):
                 response=self.client.post(url,{'preview_token':preview['preview_token']})
                 self.assertEqual(response.status_code,200,response.content)
+                if nombre_excede:
+                    estado = response.json()['preparacion']
+                    self.assertIn('51 a 40 caracteres', estado['aviso_transporte'])
+                    self.assertEqual(estado['request_json']['U_NXNombreTransporte'], 'T' * 40)
+                    self.assertEqual(preview['preview_json']['U_NXNombreTransporte'], 'T' * 51)
             self.client_sap.post_draft.assert_called_once()
             self.client_sap.post_purchase_delivery_note.assert_not_called()
             self.client_sap.post_json.assert_not_called()
