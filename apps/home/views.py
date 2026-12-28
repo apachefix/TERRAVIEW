@@ -250,6 +250,7 @@ from .services import saldo_peso_guia
 from .planificacion_despacho_sbh import validar_lote_borradores_sbh
 from .despacho_sbh_transporte import (
     obtener_alternativas_transporte_sbh,
+    mensaje_sin_alternativas_sbh,
     resolver_destino_despacho_sap,
     validar_alternativa_transporte_sbh,
 )
@@ -9502,7 +9503,7 @@ def API_DESPACHO_SBH_ALTERNATIVAS_TRANSPORTE(request):
             'alias': destino['alias_ruta'],
         },
         'alternativas': alternativas,
-        'message': '' if alternativas else 'No existen tarifas habilitadas para el destino seleccionado.',
+        'message': '' if alternativas else mensaje_sin_alternativas_sbh(destino),
     })
 
 

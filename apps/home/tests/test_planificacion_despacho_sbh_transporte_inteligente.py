@@ -8,6 +8,7 @@ from django.test import RequestFactory, TestCase
 from apps.home import views
 from apps.home.despacho_sbh_transporte import (
     obtener_alternativas_transporte_sbh,
+    mensaje_sin_alternativas_sbh,
     resolver_destino_despacho_sap,
     validar_alternativa_transporte_sbh,
 )
@@ -211,6 +212,36 @@ class TransporteInteligenteDespachoSbhTests(TestCase):
             [Decimal(item['tarifa_valor']) for item in alternativas],
             sorted(Decimal(item['tarifa_valor']) for item in alternativas),
         )
+
+    def test_terramar_es_condicion_y_el_destino_sin_ruta_se_explica_para_empresa_2(self):
+        COMUNA.objects.create(
+            PV_NID=self.coronel.PV_NID, COM_CNOMBRE='Puerto Montt', COM_CCODIGO='PMT',
+        )
+        direccion = self.direccion('DESPACHO', ciudad='PUERTO MONTT', comuna_sap='PUERTO MONTT')
+        request = RequestFactory().get('/api/despacho-sbh/alternativas-transporte/', {
+            'cliente_codigo': 'C001', 'direccion_codigo': 'DESPACHO', '_empresa_id': '2',
+            'condicion_entrega': 'Terramar', 'bodega': 'SBH',
+        })
+        request.user = self.usuario
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, '_usuario_puede_consultar_transporte_despacho_sbh', return_value=True,
+        ), patch.object(views, 'consultar_direcciones_despacho_sap', return_value=[direccion]) as sap:
+            response = views.API_DESPACHO_SBH_ALTERNATIVAS_TRANSPORTE(request)
+        sap.assert_called_once_with('C001', empresa_id=2)
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['alternativas'], [])
+        self.assertIn('Falta registrar la ruta de Coronel a Puerto Montt', payload['message'])
+        self.assertIn('SBH (empresa 2)', payload['message'])
+
+    def test_distingue_ruta_inactiva_y_tarifa_no_disponible(self):
+        destino = resolver_destino_despacho_sap(self.direccion('OSORNO'))
+        RUTA.objects.filter(pk__in=[self.ruta_69.id, self.ruta_81.id]).update(RUT_BHABILITADO=False)
+        self.assertIn('deshabilitada', mensaje_sin_alternativas_sbh(destino))
+        RUTA.objects.filter(pk=self.ruta_69.id).update(RUT_BHABILITADO=True)
+        TARIFA_GLOBAL.objects.filter(RUT_NID=self.ruta_69).update(TAR_BHABILITADO=False)
+        self.assertEqual(obtener_alternativas_transporte_sbh(destino), [])
+        self.assertIn('tarifa', mensaje_sin_alternativas_sbh(destino))
 
     def test_endpoint_castro_devuelve_alternativas_no_vacias(self):
         direccion = self.direccion(

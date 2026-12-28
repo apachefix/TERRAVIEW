@@ -4,10 +4,11 @@ import unicodedata
 
 from django.db.models import QuerySet
 
-from .models import COMUNA, TARIFA_GLOBAL
+from .models import COMUNA, RUTA, TARIFA_GLOBAL
 
 
 EMPRESA_ACEITES_SBH_ID = 2
+ORIGEN_DESPACHO_SBH = 'Coronel'
 TARIFAS_EXCLUIDAS_SELECTOR_DESPACHO_SBH = frozenset({1080, 1112, 1134})
 
 # Las claves son códigos de dirección CRD1.Address normalizados. El alias se
@@ -99,26 +100,41 @@ def resolver_destino_despacho_sap(direccion_sap):
     }
 
 
-def queryset_alternativas_transporte_sbh(destino_resuelto) -> QuerySet:
-    """Tarifas reales, habilitadas y compatibles con origen/destino SBH."""
-    filtros = {
-        'EP_NID_id': EMPRESA_ACEITES_SBH_ID,
-        'TAR_BHABILITADO': True,
-        'RUT_NID__EP_NID_id': EMPRESA_ACEITES_SBH_ID,
-        'RUT_NID__RUT_BHABILITADO': True,
-        'RUT_NID__COM_NID_INICIO__COM_CNOMBRE__iexact': 'Coronel',
-        'RUT_NID__COM_NID_TERMINO_id': destino_resuelto['comuna_id'],
-        'SN_NID__EP_NID_id': EMPRESA_ACEITES_SBH_ID,
-        'SN_NID__SN_CTIPO': 'S',
-        'SN_NID__SN_BHABILITADO': True,
-    }
-    tarifas = TARIFA_GLOBAL.objects.filter(**filtros).exclude(
-        id__in=TARIFAS_EXCLUIDAS_SELECTOR_DESPACHO_SBH
+def rutas_despacho_sbh(destino_resuelto):
+    # La condición de entrega determina quién contrata el flete. El catálogo
+    # de planificación sigue siendo el de SBH con salida desde Coronel.
+    rutas = RUTA.objects.filter(
+        EP_NID_id=EMPRESA_ACEITES_SBH_ID,
+        COM_NID_INICIO__COM_CNOMBRE__iexact=ORIGEN_DESPACHO_SBH,
+        COM_NID_TERMINO_id=destino_resuelto['comuna_id'],
     )
     if destino_resuelto.get('alias_ruta'):
-        tarifas = tarifas.filter(
-            RUT_NID__RUT_CNOMBRE__icontains=destino_resuelto['alias_ruta']
-        )
+        rutas = rutas.filter(RUT_CNOMBRE__icontains=destino_resuelto['alias_ruta'])
+    return rutas
+
+
+def mensaje_sin_alternativas_sbh(destino):
+    trayecto = f"{ORIGEN_DESPACHO_SBH} a {destino['comuna_nombre']}"
+    if destino.get('alias_ruta'):
+        trayecto += f" ({destino['alias_ruta']})"
+    rutas = rutas_despacho_sbh(destino)
+    if not rutas.exists():
+        return f'Falta registrar la ruta de {trayecto} en el catálogo de SBH (empresa 2).'
+    if not rutas.filter(RUT_BHABILITADO=True).exists():
+        return f'La ruta de {trayecto} está deshabilitada en SBH (empresa 2). Solicite su habilitación.'
+    return f'La ruta de {trayecto} requiere una tarifa vigente con un transportista habilitado en SBH (empresa 2).'
+
+
+def queryset_alternativas_transporte_sbh(destino_resuelto) -> QuerySet:
+    """Mismos requisitos para mostrar una alternativa y para guardar su tarifa."""
+    tarifas = TARIFA_GLOBAL.objects.filter(
+        EP_NID_id=EMPRESA_ACEITES_SBH_ID,
+        TAR_BHABILITADO=True,
+        RUT_NID__in=rutas_despacho_sbh(destino_resuelto).filter(RUT_BHABILITADO=True),
+        SN_NID__EP_NID_id=EMPRESA_ACEITES_SBH_ID,
+        SN_NID__SN_CTIPO='S',
+        SN_NID__SN_BHABILITADO=True,
+    ).exclude(id__in=TARIFAS_EXCLUIDAS_SELECTOR_DESPACHO_SBH)
     return tarifas.select_related(
         'SN_NID', 'RUT_NID', 'RUT_NID__COM_NID_INICIO',
         'RUT_NID__COM_NID_TERMINO',

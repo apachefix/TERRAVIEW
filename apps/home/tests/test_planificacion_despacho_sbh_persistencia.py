@@ -226,6 +226,54 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
             self.assertEqual(response.status_code, 503, response.content)
             self.assertEqual(json.loads(response.content)['message'], MENSAJE_STOCK_CONSULTA)
 
+    def test_post_27_mt_terramar_conserva_ruta_y_tarifa_y_rechaza_otro_destino(self):
+        [item] = self.borradores(1)
+        item.update({
+            'condicion_entrega': 'Terramar', 'transportado_por': 'Terramar', 'inf_24hrs': 'Terramar',
+            'empresa_transporte_id': str(self.transportistas[0].id),
+            'ruta_id': str(self.ruta.id), 'tarifa_id': str(self.tarifas[0].id),
+            'bodega': 'SBH', 'total_planificado_despacho': '27.00000',
+            'cantidad_estimada': '27.00000', 'cantidad_intentada_despachar': '27.00000',
+            'asignaciones_planificacion_sap': [self.asignacion('27.00000')],
+            'asignaciones_sap': [self.asignacion('27.00000')],
+        })
+        contrato = dict(
+            sap_abs_id='10', sap_acuerdo_numero='AC-10', linea_acuerdo='0', codigo_insumo='ITEM-1',
+            cliente_codigo='C001', cliente_nombre='Cliente Uno', nombre_insumo='Aceite', oc_cliente='OC-1',
+            cantidad_planificada=100, cantidad_consumida=0, saldo_contrato_sap=100, unidad_medida='MT',
+        )
+        parches = self.parches_comunes()
+        self.client.force_login(self.usuario)
+        with parches[0], parches[2], parches[3], parches[4], patch.object(
+            views, 'consultar_acuerdos_despacho', return_value={'resultados': [contrato]},
+        ), patch.object(sap_despacho_carga, '_schema', return_value='SBO_TEST'), patch.object(
+            sap_despacho_carga, '_rows', return_value=[],
+        ):
+            def crear():
+                return self.client.post('/crear-planificacion-citacion/', self.request([item]).POST.dict())
+
+            sin_ruta = dict(item, ruta_id='')
+            respuesta = self.client.post('/crear-planificacion-citacion/', self.request([sin_ruta]).POST.dict())
+            self.assertEqual(respuesta.status_code, 400)
+            self.assertFalse(PLANIFICACION.objects.exists())
+            respuesta = crear()
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            self.assertEqual(len(respuesta.json()['advertencias_stock']), 1)
+            citacion = CITACION.objects.get(PL_NID_id=respuesta.json()['planificacion_id'])
+            self.assertEqual(citacion.EP_NID_id, 2)
+            self.assertEqual(citacion.RUT_NID_id, self.ruta.id)
+            self.assertEqual(citacion.TAR_NID_id, self.tarifas[0].id)
+            self.assertEqual(citacion.detalle_despacho.CDD_NCANTIDAD_INTENTADA_DESPACHAR, 27)
+            item['direccion_despacho_sap_codigo'] = 'PUERTO MONTT'
+            direccion = dict(cliente_codigo='C001', direccion_codigo='PUERTO MONTT',
+                             tipo_direccion='S', ciudad='Puerto Montt', comuna_sap='Puerto Montt')
+            COMUNA.objects.create(PV_NID=self.ruta.PV_NID_TERMINO, COM_CNOMBRE='Puerto Montt', COM_CCODIGO='PMT')
+            with patch.object(views, 'consultar_direcciones_despacho_sap', return_value=[direccion]):
+                respuesta = crear()
+            self.assertEqual(respuesta.status_code, 400)
+            self.assertIn('no corresponde', respuesta.json()['message'])
+            self.assertEqual(CITACION.objects.count(), 1)
+
     def test_crea_exactamente_una_citacion_y_transporte_por_borrador(self):
         borradores = self.borradores()
         borradores[0].update({

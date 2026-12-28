@@ -156,9 +156,11 @@ class InterfazTransportePorBorradorSbhTests(SimpleTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.fuente = Path(
-            'apps/templates/home/PLANIFICACION/pla_addone.html'
-        ).read_text(encoding='utf-8')
+        base = Path('apps/templates/home/PLANIFICACION')
+        cls.fuente = '\n'.join(
+            (base / archivo).read_text(encoding='utf-8')
+            for archivo in ('pla_addone.html', '_etapa0_despacho_form.html', '_etapa0_recepcion_scripts.html')
+        )
 
     def test_editor_expone_campos_y_acciones_por_borrador(self):
         for texto in (

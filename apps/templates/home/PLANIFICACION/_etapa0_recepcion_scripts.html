@@ -45,6 +45,8 @@
     let stockFisicoSapPorAsignacion = {};
     let direccionesDespachoSbh = [];
     let alternativasTransporteSbh = [];
+    let avisoRutasSbh = '';
+    let consultaRutasSbh = null;
     let clienteDireccionesDespachoSbh = '';
     let contadorAsignacionesSap = 1;
     let camionesPlanificadosDespachoSbh = [];
@@ -715,8 +717,8 @@
             $('#despacho_transportado_por, #despacho_empresa_transporte, #despacho_conductor, #despacho_patente').prop('required', false);
             inicializarEditorTransporteBorradorSbh();
             $('#despacho_formato').on('change', recalcularResumenDespachoSbh);
-            $('#despacho_direccion_sap').on('change', function () {
-                cargarAlternativasTransporteSbh($(this).val() || '');
+            $('#despacho_direccion_sap, #despacho_bodega, #despacho_secuencia_id').on('change', function () {
+                cargarAlternativasTransporteSbh($('#despacho_direccion_sap').val());
             });
 
             recalcularResumenDespachoSbh();
@@ -3003,8 +3005,8 @@
         despachoSapSeleccionado = null;
         if (ES_DESPACHO_SBH_ETAPA0 && !citacionesTemporales.some(function (item) { return item.despacho_sbh_etapa0; })) {
             direccionesDespachoSbh = [];
-            alternativasTransporteSbh = [];
             clienteDireccionesDespachoSbh = '';
+            cargarAlternativasTransporteSbh('');
             $('#despacho_direccion_sap')
                 .empty()
                 .append(new Option('Seleccione primero un acuerdo SAP', ''))
@@ -3277,7 +3279,7 @@
         if (!clienteCodigo || clienteCodigo === clienteDireccionesDespachoSbh && direccionesDespachoSbh.length) return;
         clienteDireccionesDespachoSbh = clienteCodigo;
         direccionesDespachoSbh = [];
-        alternativasTransporteSbh = [];
+        cargarAlternativasTransporteSbh('');
         const select = $('#despacho_direccion_sap');
         select.prop('disabled', true).empty().append(new Option('Consultando direcciones SAP...', ''));
         setValue('despacho_destino', '');
@@ -3286,6 +3288,7 @@
             type: 'GET',
             data: { cliente_codigo: clienteCodigo, _empresa_id: getValue('empresa_id') },
             success: function (response) {
+                if (clienteCodigo !== clienteDireccionesDespachoSbh) return;
                 direccionesDespachoSbh = response && response.success ? (response.direcciones || []) : [];
                 select.empty().append(new Option('Seleccione dirección de despacho', ''));
                 direccionesDespachoSbh.forEach(function (direccion) {
@@ -3299,6 +3302,7 @@
                 );
             },
             error: function (xhr) {
+                if (clienteCodigo !== clienteDireccionesDespachoSbh) return;
                 select.empty().append(new Option('No fue posible consultar direcciones SAP', '')).prop('disabled', true);
                 $('#despacho_direccion_sap_ayuda').text(
                     (xhr.responseJSON && xhr.responseJSON.message) || 'No fue posible consultar direcciones SAP.'
@@ -3307,19 +3311,54 @@
         });
     }
 
-    function cargarAlternativasTransporteSbh(direccionCodigo) {
+    function actualizarOpcionesRutaSbh() {
+        $('.despacho-camion-planificado').each(function (index) {
+            const camion = camionesPlanificadosDespachoSbh[index];
+            if (!camion) return;
+            const bloque = $(this);
+            const control = bloque.find('.js-camion-empresa');
+            if (control.hasClass('select2-hidden-accessible')) control.select2('close');
+            poblarAlternativasTransporteSbh(control, camion.tarifa_id);
+            bloque.find('.js-camion-empresa-id').val(camion.empresa_transporte_id);
+            bloque.find('.js-camion-ruta-id').val(camion.ruta_id);
+            bloque.find('.js-camion-tarifa-id').val(camion.tarifa_id);
+            bloque.find('.js-camion-tarifa-valor').val(camion.valor_tarifa);
+            actualizarModoCamionPlanificadoSbh(index);
+        });
+    }
+
+    function mensajeRutaSbh() {
+        return avisoRutasSbh || 'Seleccione una dirección de despacho SAP para consultar las rutas.';
+    }
+
+    function cargarAlternativasTransporteSbh(direccionCodigo, cambioTrayecto = true) {
         if (!ES_DESPACHO_SBH_ETAPA0) return;
         direccionCodigo = String(direccionCodigo || '').trim();
         setValue('despacho_destino', direccionCodigo);
-        alternativasTransporteSbh = [];
-        camionesPlanificadosDespachoSbh.forEach(function (camion) {
-            if (camion.condicion_entrega === 'Terramar') limpiarAlternativaTransporteCamionSbh(camion);
-        });
-        if (!direccionCodigo) {
-            if (camionesPlanificadosDespachoSbh.length) recalcularResumenDespachoSbh();
-            return;
+        if (consultaRutasSbh) consultaRutasSbh.abort();
+        const requiereRuta = camionesPlanificadosDespachoSbh.some(c => c.condicion_entrega === 'Terramar');
+        if (!direccionCodigo || cambioTrayecto || !requiereRuta) {
+            alternativasTransporteSbh = [];
+            camionesPlanificadosDespachoSbh.forEach(function (camion) {
+                if (camion.condicion_entrega === 'Terramar') limpiarAlternativaTransporteCamionSbh(camion);
+            });
         }
-        $.ajax({
+        avisoRutasSbh = direccionCodigo && requiereRuta ? 'Consultando rutas de SBH…' : '';
+        actualizarOpcionesRutaSbh();
+        if (!direccionCodigo || !requiereRuta) return;
+
+        function mostrarResultado(alternativas, mensaje) {
+            alternativasTransporteSbh = alternativas;
+            avisoRutasSbh = alternativas.length ? '' : mensaje;
+            camionesPlanificadosDespachoSbh.forEach(function (camion) {
+                if (camion.tarifa_id && !buscarAlternativaTransporteSbh(camion.tarifa_id)) {
+                    limpiarAlternativaTransporteCamionSbh(camion);
+                }
+            });
+            actualizarOpcionesRutaSbh();
+        }
+
+        consultaRutasSbh = $.ajax({
             url: '{% url "api_despacho_sbh_alternativas_transporte" %}',
             type: 'GET',
             data: {
@@ -3328,22 +3367,13 @@
                 _empresa_id: getValue('empresa_id')
             },
             success: function (response) {
-                alternativasTransporteSbh = response && response.success ? (response.alternativas || []) : [];
-                if (camionesPlanificadosDespachoSbh.length) {
-                    renderizarCamionesPlanificadosSbh(estadoTotalDespachoSbh().total, capacidadDespachoSbh());
-                }
-                $('#despacho_direccion_sap_ayuda').text(
-                    alternativasTransporteSbh.length
-                        ? alternativasTransporteSbh.length + ' alternativa(s) disponible(s), ordenadas por moneda y tarifa.'
-                        : (response.message || 'No existen tarifas habilitadas para esta dirección.')
-                );
+                mostrarResultado(response.success ? response.alternativas : [], response.message);
             },
-            error: function (xhr) {
-                $('#despacho_direccion_sap_ayuda').text(
-                    (xhr.responseJSON && xhr.responseJSON.message) || 'No fue posible resolver rutas y tarifas.'
-                );
-                if (camionesPlanificadosDespachoSbh.length) recalcularResumenDespachoSbh();
-            }
+            error: function (xhr, estado) {
+                if (estado === 'abort') return;
+                mostrarResultado([], (xhr.responseJSON && xhr.responseJSON.message) || 'No fue posible consultar rutas y tarifas de SBH. Vuelva a intentarlo.');
+            },
+            complete: function () { consultaRutasSbh = null; }
         });
     }
 
@@ -3401,6 +3431,9 @@
         const cliente = camion.condicion_entrega === 'Cliente';
         const bloque = $('.despacho-camion-planificado[data-camion-index="' + index + '"]');
         bloque.find('.js-camion-empresa-label').toggleClass('required-label', !cliente);
+        const aviso = camion.condicion_entrega === 'Terramar' ? avisoRutasSbh : '';
+        bloque.find('.js-camion-ruta-aviso').text(aviso).toggleClass('d-none', !aviso);
+        bloque.find('.js-camion-empresa').next('.select2').toggle(!cliente);
         bloque.find('.js-camion-empresa, .js-camion-conductor').prop('disabled', cliente);
         bloque.find('.js-camion-empresa-manual, .js-camion-conductor-manual').toggleClass('d-none', !cliente).prop('disabled', !cliente);
     }
@@ -3417,7 +3450,7 @@
                     </div>
                     <div class="row">
                         <div class="col-lg-3 col-md-6"><div class="form-group"><label class="required-label">Condici&oacute;n de entrega</label><select class="form-control js-camion-condicion"><option value="">Seleccione</option><option value="Terramar">Terramar</option><option value="Cliente">Cliente</option></select></div></div>
-                        <div class="col-lg-9 col-md-6"><div class="form-group"><label class="js-camion-empresa-label">Indicar Ruta</label><select class="form-control js-camion-empresa"></select><input class="form-control d-none js-camion-empresa-manual" placeholder="Empresa Transporte (opcional)"><input type="hidden" class="js-camion-empresa-id"><input type="hidden" class="js-camion-ruta-id"><input type="hidden" class="js-camion-tarifa-id"><input type="hidden" class="js-camion-tarifa-valor"></div></div>
+                        <div class="col-lg-9 col-md-6"><div class="form-group"><label class="js-camion-empresa-label">Indicar Ruta</label><select class="form-control js-camion-empresa"></select><small class="js-camion-ruta-aviso d-block text-danger mt-1 d-none" role="status" aria-live="polite"></small><input class="form-control d-none js-camion-empresa-manual" placeholder="Empresa Transporte (opcional)"><input type="hidden" class="js-camion-empresa-id"><input type="hidden" class="js-camion-ruta-id"><input type="hidden" class="js-camion-tarifa-id"><input type="hidden" class="js-camion-tarifa-valor"></div></div>
                         <div class="col-lg-6 col-md-6"><div class="form-group"><label>Conductor</label><select class="form-control js-camion-conductor"></select><input class="form-control d-none js-camion-conductor-manual" placeholder="Conductor (opcional)"><input type="hidden" class="js-camion-conductor-id"></div></div>
                         <div class="col-lg-6 col-md-6"><div class="form-group"><label>Patente</label><input class="form-control text-uppercase js-camion-patente" placeholder="Opcional en planificaci&oacute;n"></div></div>
                     </div>
@@ -3427,21 +3460,28 @@
                 camion.condicion_entrega = this.value;
                 camion.transportado_por = this.value;
                 camion.inf_24hrs = this.value;
+                limpiarAlternativaTransporteCamionSbh(camion);
                 if (this.value === 'Cliente') {
-                    limpiarAlternativaTransporteCamionSbh(camion);
                     camion.conductor_id = '';
                     camion.ingreso_manual_transporte = true;
                 } else {
                     camion.ingreso_manual_transporte = false;
                 }
                 actualizarModoCamionPlanificadoSbh(index);
+                cargarAlternativasTransporteSbh($('#despacho_direccion_sap').val(), false);
             });
             bloque.find('.js-camion-empresa-manual').val(camion.empresa_transporte || '').on('input', function () { camion.empresa_transporte = normalizarTextoDespachoManual(this.value); camion.empresa_transporte_manual = camion.empresa_transporte; });
             bloque.find('.js-camion-conductor-manual').val(camion.conductor || '').on('input', function () { camion.conductor = normalizarTextoDespachoManual(this.value); camion.conductor_manual = camion.conductor; });
             bloque.find('.js-camion-patente').val(camion.patente || '').on('input blur', function () { this.value = normalizarTextoDespachoManual(this.value).toUpperCase(); camion.patente = this.value; });
             const empresa = bloque.find('.js-camion-empresa');
             poblarAlternativasTransporteSbh(empresa, camion.tarifa_id);
-            empresa.select2({ placeholder: 'Indicar Ruta', allowClear: true, width: '100%', dropdownParent: $('#ModalCrearDespacho')
+            empresa.select2({
+                language: { noResults: function () {
+                    return alternativasTransporteSbh.length
+                        ? 'Ninguna alternativa coincide con la búsqueda.'
+                        : escapeHtml(mensajeRutaSbh());
+                } },
+                placeholder: 'Indicar Ruta', allowClear: true, width: '100%', dropdownParent: $('#ModalCrearDespacho')
             }).on('select2:select', function (event) {
                 aplicarAlternativaTransporteCamionSbh(camion, (event.params.data || {}).id);
                 bloque.find('.js-camion-empresa-id').val(camion.empresa_transporte_id || '');
@@ -3506,7 +3546,11 @@
                 return false;
             }
             if (camion.condicion_entrega === 'Terramar' && (!camion.empresa_transporte_id || !camion.ruta_id || !camion.tarifa_id)) {
-                swalFront({ title: 'Atenci\u00f3n', text: 'Debe seleccionar una alternativa de Transporte / Ruta / Tarifa para el cami\u00f3n ' + (index + 1) + '.', icon: 'warning' });
+                swalFront({
+                    title: 'Indicar Ruta',
+                    text: avisoRutasSbh || 'Seleccione una ruta y una tarifa para el camión ' + (index + 1) + '.',
+                    icon: 'warning'
+                });
                 return false;
             }
         }
