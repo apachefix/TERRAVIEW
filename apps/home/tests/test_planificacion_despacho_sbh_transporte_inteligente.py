@@ -56,22 +56,22 @@ class TransporteInteligenteDespachoSbhTests(TestCase):
             PV_NID=provincia, COM_CNOMBRE='Llanquihue', COM_CCODIGO='LLA'
         )
 
-        def ruta(pk, nombre, origen, destino, empresa=None, habilitada=True):
+        def ruta(pk, nombre, origen, destino, empresa=None, habilitada=True, codigo=None):
             return RUTA.objects.create(
                 id=pk, EP_NID=empresa or cls.sbh,
                 RG_NID_INICIO=region, PV_NID_INICIO=provincia, COM_NID_INICIO=origen,
                 RG_NID_TERMINO=region, PV_NID_TERMINO=provincia, COM_NID_TERMINO=destino,
                 RUT_NTIEMPOMAXIMOENTREGA=Decimal('1'),
                 RUT_NTIEMPOESTADIAPLANTA=Decimal('1'),
-                RUT_CNOMBRE=nombre, RUT_CCODIGO=f'R-{pk}',
+                RUT_CNOMBRE=nombre, RUT_CCODIGO=codigo or f'R-{pk}',
                 RUT_BHABILITADO=habilitada,
             )
 
         cls.ruta_69 = ruta(69, 'CORONEL -> OSORNO', cls.coronel, cls.osorno)
         cls.ruta_81 = ruta(81, 'CORONEL -> OSORNO (ACEITES)', cls.coronel, cls.osorno)
         cls.ruta_73 = ruta(73, 'LLANQUIHUE -> OSORNO', cls.llanquihue, cls.osorno)
-        cls.ruta_71 = ruta(71, 'CORONEL -> CALBUCO (PARGUA)', cls.coronel, cls.calbuco)
-        cls.ruta_99 = ruta(99, 'CORONEL -> PARGUA (ACEITES)', cls.coronel, cls.calbuco)
+        cls.ruta_71 = ruta(71, 'CORONEL -> CALBUCO (PARGUA)', cls.coronel, cls.calbuco, codigo='12')
+        cls.ruta_99 = ruta(99, 'CORONEL -> PARGUA (ACEITES)', cls.coronel, cls.calbuco, codigo='600')
         cls.ruta_calbuco = ruta(100, 'CORONEL -> CALBUCO', cls.coronel, cls.calbuco)
         cls.ruta_72 = ruta(72, 'CORONEL -> CASTRO', cls.coronel, cls.castro)
         cls.ruta_101 = ruta(
@@ -213,7 +213,53 @@ class TransporteInteligenteDespachoSbhTests(TestCase):
             sorted(Decimal(item['tarifa_valor']) for item in alternativas),
         )
 
+    def test_puerto_montt_valida_codigos_para_cualquier_direccion_sin_cambiar_destino(self):
+        comuna = COMUNA.objects.create(
+            PV_NID=self.coronel.PV_NID, COM_CNOMBRE='Puerto Montt', COM_CCODIGO='PMT',
+        )
+        for codigo in ('DESPACHO', 'SUCURSAL SUR', 'PARGUA'):
+            with self.subTest(codigo=codigo):
+                direccion = self.direccion(codigo, comuna_sap=' puerto  montt ')
+                destino = resolver_destino_despacho_sap(direccion)
+                self.assertEqual(destino['comuna_id'], comuna.id)
+                opciones = obtener_alternativas_transporte_sbh(destino)
+                self.assertEqual(
+                    [(op['ruta_codigo'], op['ruta_id']) for op in opciones],
+                    [('12', 71), ('600', 99)],
+                )
+                for opcion in opciones:
+                    self.assertEqual(opcion['destino'], 'Puerto Montt')
+                    item = {
+                        'cliente_codigo': 'C001', 'direccion_despacho_sap_codigo': codigo,
+                        'condicion_entrega': 'Terramar', 'salida_documento': 'FE',
+                        'empresa_transporte_id': str(opcion['transportista_id']),
+                        'ruta_id': str(opcion['ruta_id']), 'tarifa_id': str(opcion['tarifa_id']),
+                    }
+                    views.validar_transportes_borradores_despacho_sbh(
+                        [item], 2, resolver_direcciones=lambda cliente, empresa_id: [direccion],
+                    )
+                    self.assertEqual(item['destino'], codigo)
+                    self.assertEqual(item['_tarifa_planificacion'].RUT_NID_id, opcion['ruta_id'])
+
+    def test_puerto_montt_descarta_ruta_inactiva_otro_origen_y_otros_codigos(self):
+        COMUNA.objects.create(
+            PV_NID=self.coronel.PV_NID, COM_CNOMBRE='Puerto Montt', COM_CCODIGO='PMT',
+        )
+        destino = resolver_destino_despacho_sap(self.direccion('DESPACHO', ciudad='Puerto Montt'))
+        RUTA.objects.filter(pk=self.ruta_99.pk).update(RUT_BHABILITADO=False)
+        RUTA.objects.filter(pk=self.ruta_73.pk).update(RUT_CCODIGO='600')
+        self.assertEqual([op['ruta_id'] for op in obtener_alternativas_transporte_sbh(destino)], [71])
+        for tarifa_id in (908, 909, 906):
+            enviada = TARIFA_GLOBAL.objects.get(pk=tarifa_id)
+            tarifa, error = validar_alternativa_transporte_sbh(
+                destino_resuelto=destino, transportista_id=enviada.SN_NID_id,
+                ruta_id=enviada.RUT_NID_id, tarifa_id=tarifa_id,
+            )
+            self.assertIsNone(tarifa)
+            self.assertIn('no corresponde', error)
+
     def test_terramar_es_condicion_y_el_destino_sin_ruta_se_explica_para_empresa_2(self):
+        RUTA.objects.filter(pk__in=[self.ruta_71.pk, self.ruta_99.pk]).update(RUT_CCODIGO='OTRO')
         COMUNA.objects.create(
             PV_NID=self.coronel.PV_NID, COM_CNOMBRE='Puerto Montt', COM_CCODIGO='PMT',
         )
@@ -321,7 +367,7 @@ class TransporteInteligenteDespachoSbhTests(TestCase):
             set(payload['alternativas'][0]),
             {
                 'transportista_id', 'transportista_nombre', 'transportista_rut',
-                'ruta_id', 'ruta_nombre', 'origen', 'destino', 'tarifa_id',
+                'ruta_id', 'ruta_codigo', 'ruta_nombre', 'origen', 'destino', 'tarifa_id',
                 'tarifa_valor', 'tarifa_moneda',
             },
         )

@@ -9,6 +9,8 @@ from .models import COMUNA, RUTA, TARIFA_GLOBAL
 
 EMPRESA_ACEITES_SBH_ID = 2
 ORIGEN_DESPACHO_SBH = 'Coronel'
+# En Etapa 0 SBH, Puerto Montt usa dos rutas del catálogo con término en Calbuco.
+CODIGOS_RUTA_PUERTO_MONTT = ('12', '600')
 TARIFAS_EXCLUIDAS_SELECTOR_DESPACHO_SBH = frozenset({1080, 1112, 1134})
 
 # Las claves son códigos de dirección CRD1.Address normalizados. El alias se
@@ -56,7 +58,11 @@ def resolver_destino_despacho_sap(direccion_sap):
             normalizar_texto_geografico(comuna.COM_CNOMBRE), []
         ).append(comuna)
 
-    if configuracion:
+    if normalizar_texto_geografico(comuna_sap) == 'PUERTO MONTT':
+        # Una dirección de esta comuna puede compartir código con un alias SAP.
+        claves_candidatas = ['PUERTO MONTT']
+        alias_ruta = ''
+    elif configuracion:
         claves_candidatas = [
             normalizar_texto_geografico(configuracion['comuna'])
         ]
@@ -106,8 +112,11 @@ def rutas_despacho_sbh(destino_resuelto):
     rutas = RUTA.objects.filter(
         EP_NID_id=EMPRESA_ACEITES_SBH_ID,
         COM_NID_INICIO__COM_CNOMBRE__iexact=ORIGEN_DESPACHO_SBH,
-        COM_NID_TERMINO_id=destino_resuelto['comuna_id'],
     )
+    if normalizar_texto_geografico(destino_resuelto['comuna_nombre']) == 'PUERTO MONTT':
+        return rutas.filter(RUT_CCODIGO__in=CODIGOS_RUTA_PUERTO_MONTT)
+
+    rutas = rutas.filter(COM_NID_TERMINO_id=destino_resuelto['comuna_id'])
     if destino_resuelto.get('alias_ruta'):
         rutas = rutas.filter(RUT_CNOMBRE__icontains=destino_resuelto['alias_ruta'])
     return rutas
@@ -137,14 +146,13 @@ def queryset_alternativas_transporte_sbh(destino_resuelto) -> QuerySet:
     ).exclude(id__in=TARIFAS_EXCLUIDAS_SELECTOR_DESPACHO_SBH)
     return tarifas.select_related(
         'SN_NID', 'RUT_NID', 'RUT_NID__COM_NID_INICIO',
-        'RUT_NID__COM_NID_TERMINO',
     ).order_by(
         'TAR_CDIVISA', 'TAR_NVALOR', 'SN_NID__SN_CRAZONSOCIAL',
         'RUT_NID__RUT_CNOMBRE', 'id',
     )
 
 
-def serializar_alternativa_transporte_sbh(tarifa):
+def serializar_alternativa_transporte_sbh(tarifa, destino_resuelto):
     ruta = tarifa.RUT_NID
     transportista = tarifa.SN_NID
     return {
@@ -152,9 +160,10 @@ def serializar_alternativa_transporte_sbh(tarifa):
         'transportista_nombre': transportista.SN_CRAZONSOCIAL,
         'transportista_rut': transportista.SN_CRUT,
         'ruta_id': ruta.id,
+        'ruta_codigo': ruta.RUT_CCODIGO,
         'ruta_nombre': ruta.RUT_CNOMBRE,
         'origen': ruta.COM_NID_INICIO.COM_CNOMBRE,
-        'destino': ruta.COM_NID_TERMINO.COM_CNOMBRE,
+        'destino': destino_resuelto['comuna_nombre'],
         'tarifa_id': tarifa.id,
         'tarifa_valor': str(tarifa.TAR_NVALOR),
         'tarifa_moneda': tarifa.TAR_CDIVISA,
@@ -163,7 +172,7 @@ def serializar_alternativa_transporte_sbh(tarifa):
 
 def obtener_alternativas_transporte_sbh(destino_resuelto):
     return [
-        serializar_alternativa_transporte_sbh(tarifa)
+        serializar_alternativa_transporte_sbh(tarifa, destino_resuelto)
         for tarifa in queryset_alternativas_transporte_sbh(destino_resuelto)
     ]
 

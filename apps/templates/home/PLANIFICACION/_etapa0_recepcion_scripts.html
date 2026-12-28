@@ -3215,6 +3215,7 @@
         if (!alternativa) return '';
         return String(alternativa.transportista_nombre || '') + ' | ' +
             String(alternativa.origen || '') + ' → ' + String(alternativa.destino || '') + ' | ' +
+            (alternativa.ruta_codigo ? 'Ruta ' + alternativa.ruta_codigo + ' | ' : '') +
             String(alternativa.ruta_nombre || '');
     }
 
