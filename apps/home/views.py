@@ -2555,9 +2555,9 @@ def CREAR_PLANIFICACION_CITACION(request):
                 ) == identidad), None)
 
             try:
-                validar_lote_borradores_sbh(
+                lote_sbh = validar_lote_borradores_sbh(
                     citaciones_data, resolver_acuerdo=resolver_acuerdo_sap,
-                    validar_stock=despacho_carga.validar_stock_planificacion,
+                    consultar_advertencias_stock=despacho_carga.advertencias_stock_planificacion,
                 )
                 validar_transportes_borradores_despacho_sbh(citaciones_data, Empresa)
             except ValueError as exc:
@@ -3270,6 +3270,8 @@ def CREAR_PLANIFICACION_CITACION(request):
             'citaciones': citaciones_creadas,
             'operaciones_new_jersey': operaciones_new_jersey_creadas,
         }
+        if es_despacho_sbh_etapa0:
+            respuesta['advertencias_stock'] = lote_sbh['advertencias_stock']
         if idempotency_key:
             SYSLOGGER.objects.create(
                 US_NID=usuario,

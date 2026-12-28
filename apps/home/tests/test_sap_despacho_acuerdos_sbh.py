@@ -119,7 +119,7 @@ class ConsultaAcuerdosDespachoSbhTests(SimpleTestCase):
 
     def test_select2_mantiene_sin_oc_visible_disabled_y_defensa_js(self):
         source = Path(
-            'apps/templates/home/PLANIFICACION/pla_addone.html'
+            'apps/templates/home/PLANIFICACION/_etapa0_recepcion_scripts.html'
         ).read_text(encoding='utf-8')
 
         self.assertIn("item.oc_cliente || 'Sin OC'", source)

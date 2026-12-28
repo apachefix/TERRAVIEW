@@ -623,7 +623,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
              patch.object(views, 'consultar_clientes_sap', return_value={
                  'clientes': [{'cardcode': 'C001', 'cardname': 'Cliente prueba'}],
              }), \
-             patch.object(views, 'validar_lote_borradores_sbh'), \
+             patch.object(views, 'validar_lote_borradores_sbh', return_value={'advertencias_stock': []}), \
              patch.object(views, 'validar_transportes_borradores_despacho_sbh'), \
              patch.object(views, 'validar_asignaciones_sap_planificadas'), \
              patch.object(views, 'validar_programacion_despacho_sbh_item'):

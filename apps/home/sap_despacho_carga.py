@@ -39,7 +39,7 @@ def consultar_productos_acuerdo(abs_id):
         FROM "{schema}"."OOAT" A
         JOIN "{schema}"."OAT1" L ON L."AgrNo" = A."AbsID"
         JOIN "{schema}"."OITM" I ON I."ItemCode" = L."ItemCode"
-        LEFT JOIN "{schema}"."OUOM" U ON U."AbsEntry" = L."UomEntry"
+        LEFT JOIN "{schema}"."OUOM" U ON U."UomEntry" = L."UomEntry"
         WHERE A."AbsID" = ? AND A."BpType" = 'C'
           AND A."Status" = 'A' AND L."LineStatus" = 'O'
         ORDER BY L."AgrLineNum"

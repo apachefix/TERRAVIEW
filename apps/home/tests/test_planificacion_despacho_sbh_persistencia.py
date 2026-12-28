@@ -6,7 +6,7 @@ from django.test import RequestFactory, TestCase
 
 from apps.home import views
 from apps.home import sap_despacho_carga
-from apps.home.sap_despacho_carga import MENSAJE_STOCK_BLOQUEADO, MENSAJE_STOCK_INSUFICIENTE, MENSAJE_STOCK_CONSULTA
+from apps.home.sap_despacho_carga import MENSAJE_STOCK_CONSULTA
 from apps.home.models import (
     CAMION, CITACION, CITACION_DESPACHO_ASIGNACION_SAP, COMUNA,
     CONDUCTOR, EMPRESA, ITEM, PLANIFICACION, PROVINCIA, REGION, RUTA,
@@ -164,7 +164,7 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
     def parches_comunes(self):
         return (
             patch('apps.home.views.Verificar_empresa', return_value=2),
-            patch('apps.home.views.validar_lote_borradores_sbh'),
+            patch('apps.home.views.validar_lote_borradores_sbh', return_value={'advertencias_stock': []}),
             patch('apps.home.views.guardar_detalle_operacional_citacion'),
             patch('apps.home.views.guardar_datos_planificacion_operacional'),
             patch('apps.home.views.consultar_direcciones_despacho_sap', return_value=[{
@@ -173,7 +173,7 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
             }]),
         )
 
-    def test_crear_reconsulta_estado_de_lotes_y_rechaza_bloqueo_posterior(self):
+    def test_post_etapa0_conserva_tonelaje_y_advierte_por_stock_vigente(self):
         filas = [
             dict(warehouse_code='TK01', item_code='ITEM-1', batch_number='900113',
                  stock=60, estado_sap='0', comprometido_sap=0, unit='MT', fecha_vencimiento=None),
@@ -193,20 +193,34 @@ class PersistenciaPlanificacionDespachoSbhTests(TestCase):
             request = RequestFactory().get('/api/sap/despacho-stock/', {'item_code': 'ITEM-1'})
             stock = json.loads(views.API_SAP_DESPACHO_STOCK(request).content)
             self.assertEqual(float(stock['stock_liberado']), 120)
-            filas[0]['estado_sap'] = '2'
-            antes = (PLANIFICACION.objects.count(), CITACION.objects.count())
-            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
-            self.assertEqual(response.status_code, 400, response.content)
-            self.assertEqual(json.loads(response.content)['message'], MENSAJE_STOCK_BLOQUEADO)
-            self.assertEqual((PLANIFICACION.objects.count(), CITACION.objects.count()), antes)
-            self.assertEqual(consulta.call_count, 2)
-            filas[0]['stock'] = 10
-            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
-            self.assertIn(MENSAJE_STOCK_INSUFICIENTE, json.loads(response.content)['message'])
-            filas[1]['stock'] = 100
-            response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
-            self.assertTrue(json.loads(response.content)['success'], response.content)
-            self.assertEqual(CITACION.objects.count(), antes[1] + 4)
+            self.client.force_login(self.usuario)
+            for estado, stock, liberado, aviso in (
+                ('0', 60, 60, None),
+                ('0', 0, 5.3132, 'Stock liberado insuficiente'),
+                ('2', 60, 0, 'bloqueados'),
+                ('0', 0, 0, 'Stock liberado insuficiente'),
+            ):
+                with self.subTest(estado=estado, liberado=liberado):
+                    filas[0].update(estado_sap=estado, stock=stock)
+                    filas[1]['stock'] = liberado
+                    respuesta = self.client.post(
+                        '/crear-planificacion-citacion/', self.request(self.borradores()).POST.dict(),
+                    )
+                    self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                    resultado = respuesta.json()
+                    self.assertTrue(resultado['success'])
+                    self.assertEqual(len(resultado['citaciones']), 4)
+                    avisos = resultado['advertencias_stock']
+                    if aviso:
+                        self.assertEqual(len(avisos), 1)
+                        self.assertIn(aviso, avisos[0])
+                    else:
+                        self.assertEqual(avisos, [])
+                    cantidades = CITACION_DESPACHO_ASIGNACION_SAP.objects.filter(
+                        CDD_NID__CI_NID_id__in=resultado['citaciones'],
+                    ).values_list('CDAS_NCANTIDAD_INTENTADA_DESPACHAR', flat=True)
+                    self.assertEqual(list(cantidades), [25] * 4)
+            self.assertEqual(consulta.call_count, 5)
             consulta.side_effect = TimeoutError('SAP simulado sin respuesta')
             response = views.CREAR_PLANIFICACION_CITACION(self.request(self.borradores()))
             self.assertEqual(response.status_code, 503, response.content)

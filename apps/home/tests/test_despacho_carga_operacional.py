@@ -597,6 +597,31 @@ class CargaOperacionalTests(TestCase):
             wrapper.index('_crear_borradores_sap_despacho'),
         )
 
+    def test_asistente_relee_lote_bloqueado_antes_de_autorizar_ingreso(self):
+        from apps.home import views
+        self._guardar_para_envio()
+        self.preparar_etapa()
+        self.client.force_login(self.user)
+
+        def stock_actual(item):
+            filas = self.stock(item)
+            for fila in filas:
+                if item == '980057' and fila['warehouse_code'] == 'TK01' and fila['batch_number'] == 'A':
+                    fila['estado_lote'] = 'BLOQUEADO'
+            return filas
+
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, 'usuario_es_asistente_cd', return_value=True,
+        ), patch.object(service, 'consultar_stock_producto', side_effect=stock_actual) as consulta, patch.object(
+            envio, '_crear_borradores_sap_despacho',
+        ) as enviar, patch.object(views, 'avanzar_citacion_a_siguiente_etapa') as avanzar:
+            response = self.client.post(f'/pla-citacion-estanque-avanzar/{self.citacion.pk}/')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['codigo'], 'VALIDACION_PRE_DRAFT_FALLIDA')
+        consulta.assert_any_call('980057')
+        enviar.assert_not_called()
+        avanzar.assert_not_called()
+
     def test_endpoint_contexto_obsoleto_responde_409_y_no_avanza(self):
         from apps.home import views
         self._guardar_para_envio()
@@ -964,7 +989,7 @@ class CargaOperacionalTests(TestCase):
             sap_catalogo.consultar_productos_acuerdo(4717)
         sql,args = leer.call_args.args
         self.assertEqual(args,[4717])
-        self.assertIn('L."UomEntry"',sql)
+        self.assertIn('U."UomEntry" = L."UomEntry"', sql)
         self.assertIn('L."UomCode"',sql)
         self.assertIn('L."AgrLineNum"',sql)
         self.assertNotIn('SUoMEntry',sql)

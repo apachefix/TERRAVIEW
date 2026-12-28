@@ -33,18 +33,19 @@ class StockFisicoDespachoSbhTests(SimpleTestCase):
             self.assertEqual(resumen['stock_liberado'], 25)
             self.assertEqual(resumen['stock_bloqueado'], 50)
             self.assertEqual(resumen['saldo_bloqueado'], 50)
-            despacho_carga.validar_stock_planificacion([
-                dict(codigo_producto_sap='P', cantidad_intentada_despachar='25'),
-            ])
+            def intencion(valor):
+                return dict(codigo_producto_sap='P', cantidad_intentada_despachar=valor)
+
+            self.assertEqual(despacho_carga.advertencias_stock_planificacion([intencion('25')]), [])
+            avisos = despacho_carga.advertencias_stock_planificacion([intencion('20'), intencion('10')])
+            self.assertEqual(len(avisos), 1)
+            self.assertIn('bloqueados', avisos[0])
+            self.assertIn('Asistente de Carga', avisos[0])
+            self.assertTrue(despacho_carga.advertencias_stock_planificacion([intencion('80')]))
             with self.assertRaisesMessage(despacho_carga.CargaInvalida, sap_despacho_carga.MENSAJE_STOCK_BLOQUEADO):
-                despacho_carga.validar_stock_planificacion([
-                    dict(codigo_producto_sap='P', cantidad_intentada_despachar='20'),
-                    dict(codigo_producto_sap='P', cantidad_intentada_despachar='10'),
-                ])
+                despacho_carga.validar_limite_stock(30, 25, 50, 'P')
             with self.assertRaisesMessage(despacho_carga.CargaInvalida, sap_despacho_carga.MENSAJE_STOCK_INSUFICIENTE):
-                despacho_carga.validar_stock_planificacion([
-                    dict(codigo_producto_sap='P', cantidad_intentada_despachar='80'),
-                ])
+                despacho_carga.validar_limite_stock(80, 25, 50, 'P')
 
     def test_estado_sap_desconocido_no_se_considera_liberado(self):
         with patch.object(sap_despacho_carga, '_schema', return_value='SBO_TEST'), patch.object(

@@ -2772,7 +2772,6 @@
         const warehouses = datos.warehouses || [];
         if (!warehouses.length) {
             $('<div>').text('Sin existencia física disponible en SAP.').appendTo(detalle);
-            return;
         }
         warehouses.forEach(function (warehouse) {
             $('<div>').text(
@@ -2785,22 +2784,22 @@
         });
         const conjunto = asignacionesSapPlanificadas.filter(a => a.ui_id !== asignacionId).concat(asignacion);
         const mensaje = mensajeStockDespacho(conjunto, asignacion.codigo_producto_sap);
-        if (mensaje) $('<div>', {class: 'text-danger mt-2', text: mensaje}).appendTo(detalle);
+        if (mensaje) $('<div>', {class: 'alert alert-warning mt-2 mb-0', text: mensaje}).appendTo(detalle);
     }
 
     function mensajeStockDespacho(asignaciones, itemCode) {
         if (!ES_DESPACHO_SBH_ETAPA0) return '';
         const filas = asignaciones.filter(a => a.codigo_producto_sap === itemCode);
         const stocks = filas.map(a => stockFisicoSapPorAsignacion[a.ui_id]);
-        if (stocks.some(s => !s || s.estado !== 'disponible')) return 'Debe confirmar la disponibilidad de lotes en SAP antes de continuar.';
+        if (stocks.some(s => !s || s.estado !== 'disponible')) return '';
         const cantidad = filas.reduce((suma, a) => suma + (normalizarDecimalDespacho(a.cantidad_intentada_despachar) || 0), 0);
         const datos = stocks[stocks.length - 1].datos;
         const liberado = Number(datos.stock_liberado);
         if (cantidad <= liberado + 0.0000001) return '';
-        if (cantidad <= liberado + Number(datos.saldo_bloqueado) + 0.0000001) {
-            return 'Stock bloqueado en SAP. Solicita la liberación del lote para continuar con este acuerdo';
-        }
-        return 'Stock liberado disponible insuficiente en SAP para la cantidad solicitada.';
+        const motivo = Number(datos.stock_bloqueado) > 0
+            ? 'Stock liberado insuficiente. Hay lotes bloqueados o no accesibles en SAP.'
+            : 'Stock liberado insuficiente para la cantidad solicitada.';
+        return motivo + ' Puede guardar la planificación. El Asistente de Carga verificará los lotes antes de autorizar el ingreso.';
     }
     function actualizarDetalleVisualAsignacionSap(asignacionId) {
         const confirmada = obtenerAsignacionSapPorId(asignacionId);
@@ -2857,11 +2856,6 @@
             return;
         }
 
-        const mensajeStock = mensajeStockDespacho(asignacionesSapPlanificadas.concat(vistaPrevia), vistaPrevia.codigo_producto_sap);
-        if (mensajeStock) {
-            swalFront({ title: 'Disponibilidad SAP', text: mensajeStock, icon: 'warning' });
-            return;
-        }
         const cliente = String($('#despacho_cliente').val() || '');
         if (!vistaPrevia.cliente_codigo || (cliente && vistaPrevia.cliente_codigo !== cliente)) {
             swalFront({ title: 'Cliente no coincide', text: 'El cliente del despacho debe coincidir con el contrato SAP.', icon: 'warning' });
@@ -2875,6 +2869,10 @@
         sincronizarPrimeraAsignacionSap();
         evaluarAdvertenciaSaldoDespacho();
         recalcularResumenDespachoSbh();
+        const aviso = mensajeStockDespacho(asignacionesSapPlanificadas, vistaPrevia.codigo_producto_sap);
+        if (aviso) {
+            swalFront({ title: 'Disponibilidad SAP', text: aviso, icon: 'info', confirmButtonText: 'Entendido' });
+        }
     }
 
     function reiniciarBloqueAsignacionSap(asignacionId) {
@@ -2983,11 +2981,6 @@
             }
             if (cantidad === null || cantidad <= 0) {
                 swalFront({ title: 'Cantidad no valida', text: 'Cada contrato SAP debe tener una cantidad intentada a despachar mayor que cero.', icon: 'warning' });
-                return false;
-            }
-            const mensajeStock = mensajeStockDespacho(asignacionesSapPlanificadas, asignacion.codigo_producto_sap);
-            if (mensajeStock) {
-                swalFront({ title: 'Disponibilidad SAP', text: mensajeStock, icon: 'warning' });
                 return false;
             }
         }
@@ -4182,10 +4175,11 @@
                     return;
                 }
 
+                const avisos = response.advertencias_stock || [];
                 swalFront({
                     title: 'Planificación creada',
-                    text: response.message || 'La planificación y sus citaciones fueron creadas correctamente.',
-                    icon: 'success',
+                    text: [response.message || 'La planificación y sus citaciones fueron creadas correctamente.', ...avisos].join('\n'),
+                    icon: avisos.length ? 'info' : 'success',
                     confirmButtonText: 'Aceptar'
                 }).then(function () {
                     window.location.href = PLANIFICACION_EXISTENTE_ID

@@ -3,7 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, TestCase
 
 from apps.home import views
 from apps.home.planificacion_despacho_sbh import (
@@ -100,7 +100,7 @@ def fila_sap_real(numero='423', abs_id='4031', oc_cliente=None):
     }
 
 
-class CalculoDespachoSbhEtapa0Tests(SimpleTestCase):
+class CalculoDespachoSbhEtapa0Tests(TestCase):
     def test_capacidades_y_camiones_obligatorios(self):
         self.assertEqual(camiones_requeridos('100', capacidad_despacho_sbh('Cisterna')), 4)
         self.assertEqual(camiones_requeridos('50', capacidad_despacho_sbh('Cisterna')), 2)

@@ -254,13 +254,23 @@ def resumen_stock_planificacion(item_code):
     }
 
 
-def validar_stock_planificacion(asignaciones):
+def advertencias_stock_planificacion(asignaciones):
+    """El stock orienta la planificación y se exige al asignar la carga operacional."""
     requeridos = defaultdict(Decimal)
     for asignacion in asignaciones:
         requeridos[asignacion['codigo_producto_sap']] += cantidad(asignacion['cantidad_intentada_despachar'])
+    advertencias = []
     for item, requerido in requeridos.items():
         resumen = resumen_stock_planificacion(item)
-        validar_limite_stock(requerido, resumen['stock_liberado'], resumen['saldo_bloqueado'], item)
+        if requerido <= resumen['stock_liberado']:
+            continue
+        motivo = 'Stock liberado insuficiente'
+        if resumen['stock_bloqueado'] > 0:
+            motivo += ' y hay lotes bloqueados o no accesibles'
+        advertencias.append(
+            f'{motivo} para el producto {item}. El Asistente de Carga verificará los lotes antes de autorizar el ingreso.'
+        )
+    return advertencias
 
 
 def validar_limite_stock(requerido, liberado, bloqueado, item):
