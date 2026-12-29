@@ -181,6 +181,18 @@ class NewJerseyP1BuilderTests(SimpleTestCase):
             result = nj.build_purchase_delivery_note_new_jersey_p1(self.citacion)
         return result, lote
 
+    def test_saldo_menor_no_reduce_cantidad_ni_lote_de_ingreso_directo(self):
+        self.order['DocumentLines'][0]['RemainingOpenQuantity'] = 19
+        for codigo in nj.SECUENCIAS_NEW_JERSEY_P1:
+            with self.subTest(secuencia=codigo):
+                self.citacion.SC_NID.SE_CCODIGO = codigo
+                preview, _ = self.build()
+                self.assertTrue(preview['ready_for_post'], preview['errors'])
+                self.assertTrue(any('RemainingOpenQuantity' in aviso for aviso in preview['warnings']))
+                linea = preview['payload']['DocumentLines'][0]
+                self.assertEqual(linea['Quantity'], 24)
+                self.assertEqual(linea['BatchNumbers'][0]['Quantity'], 24)
+
     def test_p1_contabiliza_por_guia_sin_consultar_sal(self):
         for codigo in nj.SECUENCIAS_NEW_JERSEY_P1:
             self.citacion.SC_NID.SE_CCODIGO = codigo

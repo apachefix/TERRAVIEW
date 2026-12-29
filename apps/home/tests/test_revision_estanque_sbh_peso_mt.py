@@ -129,39 +129,41 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
         self.consultar_saldo = consulta.start()
         self.addCleanup(consulta.stop)
 
-    def test_22000_con_saldo_21730_bloquea_modal_y_post_directo(self):
-        self.consultar_saldo.return_value['OpenQty'] = '21.73'
-        data = self.revision()
-        self.assertEqual(data['saldo_peso_guia_sap']['saldo_kg'], '21730.00')
-        casos = modal_en_chrome([{'data': data, 'entrada': p} for p in ('22', '21,73', '21')])
-        self.assertTrue(casos[0]['bloqueado'])
-        self.assertIsNone(casos[0]['enviado'])
-        self.assertIn('0,27 MT (270 kg)', casos[0]['saldoError'])
-        self.assertFalse(casos[1]['bloqueado'])
-        self.assertFalse(casos[2]['bloqueado'])
-        etapa = self.citacion.ETAPA_ACTUAL.pk
-        avisos = NOTIFICACION.objects.count()
-        respuesta = self.aprobar('22000')
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertIn('0,27 MT (270 kg)', json.loads(respuesta.content)['message'])
-        self.citacion.refresh_from_db()
-        self.assertEqual(self.citacion.ETAPA_ACTUAL.pk, etapa)
-        self.assertEqual(NOTIFICACION.objects.count(), avisos)
-        self.assertFalse(DATO_OPERACION.objects.filter(CI_NID=self.citacion, CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).exists())
-        log = SYSLOGGER.objects.get(LOG_COPERACION='BLOQUEO_SALDO_GUIA', LOG_CADD1=str(self.citacion.pk))
-        self.assertEqual(json.loads(log.LOG_CDESCRIPCION)['line_num'], 3)
+    def test_guia_inicial_19700_saldo_19000_avisa_en_chrome_y_guarda_post(self):
+        self.consultar_saldo.return_value['OpenQty'] = '19'
+        datos = self.revision()
+        casos = modal_en_chrome([{'data': datos, 'entrada': p} for p in ('19,700', '19', '18')])
+        for caso in casos:
+            self.assertFalse(caso['bloqueado'])
+        self.assertIn('700 kg', casos[0]['saldoError'])
+        self.assertEqual(casos[1]['saldoError'], '')
+        self.assertEqual(casos[2]['saldoError'], '')
+        self.assertEqual(Decimal(casos[0]['enviado']['peso_informado_guia']), Decimal('19700'))
+        respuesta = self.aprobar(casos[0]['enviado']['peso_informado_guia'])
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('700 kg', json.loads(respuesta.content)['aviso_saldo'])
+        self.assertEqual(Decimal(self.peso().DO_CVALOR), Decimal('19700'))
+        self.assertFalse(SYSLOGGER.objects.filter(LOG_COPERACION='BLOQUEO_SALDO_GUIA').exists())
+        self.assertEqual(saldo_peso_guia.linea_guardada(self.citacion, 6618, '800099'), 3)
 
-    def test_saldo_cambia_y_post_relee_misma_linea_con_igualdad_en_kg(self):
+    def test_saldo_se_relee_en_kg_y_permite_aviso_sin_cambiar_de_linea(self):
         saldo_peso_guia.guardar_identidad(self.citacion, self.ar, '6618', '800099', 3)
         self.consultar_saldo.return_value.update(OpenQty='22', unitMsr='MT')
         self.assertEqual(self.revision()['saldo_peso_guia_sap']['saldo'], '22')
         self.consultar_saldo.return_value.update(OpenQty='21730', unitMsr='kg')
         respuesta = self.aprobar('22000')
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertEqual(json.loads(respuesta.content)['saldo_peso_guia_sap']['saldo'], '21730')
-        self.assertEqual(self.aprobar('21730').status_code, 200)
-        self.assertEqual(Decimal(self.peso().DO_CVALOR), Decimal(21730))
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('270 kg', json.loads(respuesta.content)['aviso_saldo'])
+        self.assertEqual(Decimal(self.peso().DO_CVALOR), Decimal(22000))
         self.assertEqual(self.consultar_saldo.call_args.args, (6618, '800099', 3))
+
+    def test_linea_cerrada_no_es_un_exceso_de_peso(self):
+        self.consultar_saldo.return_value.update(LineStatus='C', OpenQty=0)
+        respuesta = self.aprobar('19700')
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('cerrado', json.loads(respuesta.content)['message'])
+        self.assertFalse(DATO_OPERACION.objects.filter(CI_NID=self.citacion,
+            CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).exists())
 
     def test_consulta_fallida_bloquea_sin_notificar(self):
         avisos = NOTIFICACION.objects.count()
@@ -172,7 +174,7 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
         self.assertEqual(respuesta.status_code, 503, respuesta.content)
         self.assertEqual(NOTIFICACION.objects.count(), avisos)
 
-    def test_peso_inferior_y_edicion_posterior_revalida(self):
+    def test_edicion_posterior_revalida_y_guarda_peso_completo(self):
         self.consultar_saldo.return_value['OpenQty'] = '21.73'
         self.assertEqual(self.aprobar('21000').status_code, 200)
         peso = self.peso()
@@ -181,9 +183,9 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
             respuesta = views.CITACION_EDITAR_ETAPA_TERMINADA(self.request(self.ar, data={
                 f'campo_{peso.pk}': '22000',
             }))
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
         peso.refresh_from_db()
-        self.assertEqual(peso.DO_CVALOR, '21000')
+        self.assertEqual(Decimal(peso.DO_CVALOR), Decimal('22000'))
         self.assertEqual(NOTIFICACION.objects.count(), avisos)
 
     def test_cd_reconsulta_peso_guardado_al_confirmar_estanque(self):
@@ -195,30 +197,31 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
             respuesta = views.PLANIFICACION_CITACION_ESTANQUE(self.request(self.cd, data={
                 'estanque': 'TK08', 'documentos_revisados': '1', 'peso_informado': '20000',
             }), self.citacion.pk)
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertEqual(json.loads(respuesta.content)['saldo_peso_guia_sap']['saldo'], '21.73')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('270 kg', json.loads(respuesta.content)['aviso_saldo'])
         self.assertEqual(self.peso().DO_CVALOR, '22000')
         self.assertEqual(NOTIFICACION.objects.count(), avisos)
 
-    def test_endpoint_borrador_no_guarda_peso_que_supera_saldo(self):
+    def test_endpoint_borrador_guarda_la_guia_completa_y_avisa(self):
         self.consultar_saldo.return_value['OpenQty'] = '21.73'
         with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
-            views, 'build_goods_receipt_draft_preview_from_peso_guia',
+            views, 'build_goods_receipt_draft_preview_from_peso_guia', return_value={'payload': {}, 'errors': []},
         ) as preview:
             respuesta = views.PLANIFICACION_BORRADOR_SAP_PESO_GUIA(self.request(self.ar, data={
                 'peso_informado_guia': '22000',
             }), self.citacion.pk)
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        preview.assert_not_called()
-        self.assertFalse(DATO_OPERACION.objects.filter(CI_NID=self.citacion, CAMP_NID__CA_CCODIGO=views.CAMPO_PESO_INFORMADO_GUIA).exists())
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('270 kg', json.loads(respuesta.content)['aviso_saldo'])
+        self.assertEqual(preview.call_args.args[1], Decimal('22000'))
+        self.assertEqual(Decimal(self.peso().DO_CVALOR), Decimal('22000'))
 
-    def test_reenvio_borrador_no_admite_confirmacion_forzada(self):
+    def test_reenvio_borrador_no_admite_confirmacion_de_linea_cerrada(self):
         self.secuencia.SE_CCODIGO = 'RECEPCION_BODEGA_EXTERNA'
         self.secuencia.save()
         self.detalle.CDO_CALMACEN_DESTINO = 'PROSESA'
         self.detalle.save()
         views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '22', self.ar)
-        self.consultar_saldo.return_value['OpenQty'] = '21.73'
+        self.consultar_saldo.return_value.update(OpenQty='21.73', LineStatus='C')
         with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
             views, 'validar_estanque_recepcion_persistido', return_value=('PROSESA', ''),
         ), patch.object(views, 'send_goods_receipt_draft_from_peso_guia_to_sap') as enviar:
@@ -226,8 +229,38 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
                 'confirm_quantity_exceeds': '1',
             }), self.citacion.pk)
         self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertEqual(json.loads(respuesta.content)['saldo_peso_guia_sap']['saldo'], '21.73')
+        self.assertIn('cerrado', json.loads(respuesta.content)['message'])
         enviar.assert_not_called()
+
+    def test_ingreso_directo_relee_saldo_y_solo_avisa_si_la_guia_guardada_lo_supera(self):
+        views.guardar_dato_operacion_codigo(self.citacion, views.CAMPO_PESO_INFORMADO_GUIA, '19700', self.ar)
+        for secuencia in ('RECEPCION_PROSESA_PISO_1', *views.SECUENCIAS_RECEPCION_NEW_JERSEY_P1):
+            with self.subTest(secuencia=secuencia):
+                self.secuencia.SE_CCODIGO = secuencia
+                self.secuencia.save(update_fields=['SE_CCODIGO'])
+                nj = secuencia in views.SECUENCIAS_RECEPCION_NEW_JERSEY_P1
+                enviar = ('send_purchase_delivery_note_new_jersey_p1_to_sap' if nj else
+                          'send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap')
+                with patch.object(views, 'Verificar_empresa', return_value=2), \
+                     patch.object(views, '_validar_borrador_sap_peso_guia_disponible', return_value=None), \
+                     patch.object(views, 'validar_estanque_recepcion_persistido', return_value=('TK08', '')), \
+                     patch.object(views, 'advertencia_reserva_estanque_recepcion', return_value=''), \
+                     patch.object(views, 'estado_sap_recepcion_para_citacion', return_value={}), \
+                     patch.object(views, 'get_purchase_delivery_note_prosesa_piso_1_status', return_value={}), \
+                     patch.object(views, enviar, return_value={'success': True}) as sender:
+                    endpoint = (views.PLANIFICACION_NEW_JERSEY_P1_CREAR_INGRESO_SAP if nj else
+                                views.PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR)
+                    self.consultar_saldo.return_value.update(OpenQty='19', unitMsr='MT')
+                    respuesta = endpoint(self.request(self.ar, data={}), self.citacion.pk)
+                    self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                    self.assertIn('700 kg', json.loads(respuesta.content)['aviso_saldo'])
+                    sender.assert_called_once()
+                    self.assertEqual(self.peso().DO_CVALOR, '19700')
+
+                    self.consultar_saldo.return_value.update(unitMsr='DESCONOCIDA')
+                    respuesta = endpoint(self.request(self.ar, data={}), self.citacion.pk)
+                    self.assertEqual(respuesta.status_code, 503, respuesta.content)
+                    sender.assert_called_once()
 
     def test_dos_lineas_mismo_articulo_no_elige_por_saldo(self):
         lineas = [dict(ItemCode='800099', LineNum=0, OpenQty=100, DocEntry=6618,

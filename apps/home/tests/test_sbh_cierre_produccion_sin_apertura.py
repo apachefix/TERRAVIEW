@@ -1,4 +1,5 @@
 """Cierre Estanque sin apertura con Calidad en Planta y SUI opcional."""
+import json
 from unittest.mock import patch
 
 from django.test import TransactionTestCase
@@ -35,6 +36,29 @@ class CierreProduccionSinAperturaTests(TransactionTestCase):
     test_respuesta_perdida_no_reconvierte = fixtures.CierrePatioSinSuiTests.test_respuesta_perdida_concilia_en_sap_sin_repetir_conversion
     test_204_sin_ingreso_no_autoriza = fixtures.CierrePatioSinSuiTests.test_204_sin_docentry_definitivo_no_autoriza_ni_repite
     test_ingreso_materializado_se_concilia_sin_reservar_otro_lote = fixtures.CierrePatioSinSuiTests.test_error_anterior_con_ingreso_materializado_concilia_antes_de_reservar
+
+    def test_40430_importacion_sin_apertura_pedido_19_mt_sal_19700_kg(self):
+        self.saldo_pedido = self.linea_pedido['OpenQuantity'] = 19
+        self.ticket.DO_CVALOR = json.dumps(dict(
+            tipo_ticket='SAL', paso_operacion='Pesaje Salida', peso_neto=19700, folio='356277',
+        ))
+        self.ticket.save(update_fields=['DO_CVALOR'])
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('700 kg de saldo insuficiente', respuesta.json()['aviso_saldo'])
+        self._confirmado()
+        self.assertEqual(self.registro.preparacion['aviso_saldo_cierre'], respuesta.json()['aviso_saldo'])
+        ruta, payload = self.client_sap.patch_json.call_args.args[:2]
+        self.assertEqual(ruta, f'Drafts({self.borrador_id})')
+        linea = payload['DocumentLines'][0]
+        self.assertEqual(linea['Quantity'], 19.7)
+        self.assertEqual([lote['Quantity'] for lote in linea['BatchNumbers']], [19.7])
+        self.assertEqual(self.cerrar().status_code, 200)
+        self.client_sap.patch_json.assert_called_once()
+        self.client_sap.post_json.assert_called_once_with(
+            'DraftsService_SaveDraftToDocument', {'Document': {'DocEntry': self.borrador_id}},
+            diagnostic_context='Contabilizar borrador SBH al cierre', allow_no_content=True,
+        )
 
     def test_39822_linea_y_lote_20870_mt_en_el_mismo_borrador(self):
         self.assertTrue(s.requiere_calidad_planta(self.citacion))

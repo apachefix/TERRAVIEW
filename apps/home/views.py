@@ -14747,6 +14747,7 @@ def _notificar_muestreo_derivado(citacion, usuario):
 
 
 def APROBAR_CAMION_ASISTENTE(request, pk):
+    avisos_saldo = []
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
 
@@ -14925,7 +14926,7 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
 
             if peso_guia_unidad_revision:
                 error_saldo = respuesta_bloqueo_saldo_guia(
-                    citacion, request.user, peso_informado_guia, peso_guia_unidad_revision,
+                    citacion, request.user, peso_informado_guia, peso_guia_unidad_revision, avisos_ingreso=avisos_saldo,
                 )
                 if error_saldo is not None:
                     return error_saldo
@@ -15189,7 +15190,8 @@ def APROBAR_CAMION_ASISTENTE(request, pk):
             )
         )
         return JsonResponse({
-            'success': True, 'message': mensaje_exito,
+            'success': True, 'message': ' '.join([mensaje_exito, *avisos_saldo]),
+            'aviso_saldo': ' '.join(avisos_saldo),
             'notificados_guardia_porteria': 0,
             'notificados_guardia': len(destinatarios) if es_prosesa_piso_2_aprobacion or es_new_jersey_p3_aprobacion else 0,
             'notificados_bodega': len(destinatarios) if es_flujo_terramar else 0,
@@ -15682,6 +15684,7 @@ def _renovar_confirmacion_documental_estanque_sbh(request, citacion):
 
 
 def PLANIFICACION_CITACION_ESTANQUE(request, pk):
+    avisos_saldo = []
     if request.method not in ['GET', 'POST']:
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
 
@@ -16169,7 +16172,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 error_saldo = respuesta_bloqueo_saldo_guia(
                     citacion, request.user, peso_informado,
                     peso_guia_unidad_revision or ('MT' if cantidad_informada_mt else 'kg'),
-                    permitir_ingreso_confirmado=True,
+                    permitir_ingreso_confirmado=True, avisos_ingreso=avisos_saldo,
                 )
                 if error_saldo is not None:
                     return error_saldo
@@ -16185,6 +16188,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     ingreso_sbh.confirmar(citacion, request.user)
                 return JsonResponse({
                     'success': True,
+                    'aviso_saldo': ' '.join(avisos_saldo),
                     'message': 'Estanque confirmado desde planificación. No se realizaron cambios.',
                     'estanque': estanque,
                     'estanque_confirmado': estanque_confirmado,
@@ -16205,6 +16209,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     }, status=409)
                 return JsonResponse({
                     'success': True,
+                    'aviso_saldo': ' '.join(avisos_saldo),
                     'message': 'Estanque confirmado correctamente.',
                     'estanque': estanque_guardado,
                     'estanque_confirmado': True,
@@ -16363,6 +16368,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             es_recepcion = tipo_citacion_actual == CIT_RECEPCION
             return JsonResponse({
                 'success': True,
+                'aviso_saldo': ' '.join(avisos_saldo),
                 'message': (
                     'Estanque confirmado correctamente.'
                     if es_flujo_recepcion_sbh else
@@ -16840,7 +16846,8 @@ def obtener_peso_informado_guia(citacion):
     ).strip()
 
 
-def respuesta_bloqueo_saldo_guia(citacion, usuario, peso, unidad, *, permitir_ingreso_confirmado=False):
+def respuesta_bloqueo_saldo_guia(citacion, usuario, peso, unidad, *, permitir_ingreso_confirmado=False,
+                                  avisos_ingreso=None):
     if permitir_ingreso_confirmado and (es_recepcion_prosesa_contenedor_piso_1(citacion)
                                        or es_recepcion_new_jersey_p1(citacion)):
         estado = estado_sap_recepcion_para_citacion(citacion)
@@ -16848,6 +16855,8 @@ def respuesta_bloqueo_saldo_guia(citacion, usuario, peso, unidad, *, permitir_in
         if (estado.get('sent') and estado.get('docentry')) or estado.get('outcome_unknown'):
             return None
     datos, mensaje = saldo_peso_guia.validar(citacion, usuario, peso, unidad)
+    if avisos_ingreso is not None and datos.get('aviso_saldo'):
+        avisos_ingreso.append(datos['aviso_saldo'])
     if mensaje:
         return JsonResponse({'success': False, 'field': 'peso_informado_guia',
                              'message': mensaje, 'saldo_peso_guia_sap': datos},
@@ -17398,8 +17407,10 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
     if not peso_guia.is_finite() or peso_guia <= 0:
         return JsonResponse({'success': False, 'message': 'El peso informado segun documentos debe ser mayor a 0.'}, status=400)
 
+    avisos_saldo = []
     error_saldo = respuesta_bloqueo_saldo_guia(
         citacion, request.user, peso_guia, unidad_peso_guia_revision_recepcion(citacion) or 'kg',
+        avisos_ingreso=avisos_saldo,
     )
     if error_saldo is not None:
         return error_saldo
@@ -17423,6 +17434,7 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
 
     return JsonResponse({
         'success': not bool(preview.get('errors')),
+        'aviso_saldo': ' '.join(avisos_saldo),
         'message': 'Borrador SAP generado.' if not preview.get('errors') else 'Peso guardado; el borrador contiene errores de validacion.',
         'citacion': citacion.id,
         'empresa': citacion.EP_NID_id,
@@ -17475,7 +17487,8 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
     if tipo_citacion != CIT_RECEPCION:
         return JsonResponse({'success': False, 'message': 'Este borrador SAP solo aplica para citaciones de RECEPCION.'}, status=400)
 
-    if es_recepcion_new_jersey_p1(citacion):
+    ingreso_nj = es_recepcion_new_jersey_p1(citacion)
+    if ingreso_nj:
         if getattr(getattr(request, 'resolver_match', None), 'url_name', None) == 'pla_citacion_borrador_sap_peso_guia_enviar':
             # Pestañas anteriores todavía pueden llamar esta ruta transaccional.
             # No entrar al sender durable ni redirigir/repetir el POST de ingreso.
@@ -17496,36 +17509,30 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
                 'status': estado,
                 'ingreso_sap_new_jersey_url': reverse('pla_citacion_new_jersey_p1_ingreso_sap', args=[citacion.pk]),
             }, status=409)
+    if ingreso_nj or es_recepcion_prosesa_contenedor_piso_1(citacion):
         mensaje_etapa = _validar_borrador_sap_peso_guia_disponible(citacion, request.user)
         if mensaje_etapa:
             return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
-        _, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
-        if error_destino:
-            return JsonResponse({'success': False, 'message': error_destino}, status=409)
-        error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, obtener_peso_informado_guia(citacion),
-                                                   'kg', permitir_ingreso_confirmado=True)
-        if error_saldo is not None:
-            return error_saldo
-        result = send_purchase_delivery_note_new_jersey_p1_to_sap(citacion, request.user)
-        result['advertencia_reserva_estanque'] = advertencia_reserva_estanque_recepcion(citacion)
-        return JsonResponse(result, status=200 if result.get('success') else 400)
-
-    if es_recepcion_prosesa_contenedor_piso_1(citacion):
-        mensaje_etapa = _validar_borrador_sap_peso_guia_disponible(citacion, request.user)
-        if mensaje_etapa:
-            return JsonResponse({'success': False, 'message': mensaje_etapa}, status=409)
-        error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, obtener_peso_informado_guia(citacion),
-                                                   'kg', permitir_ingreso_confirmado=True)
-        if error_saldo is not None:
-            return error_saldo
-        result = send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
-            citacion,
-            request.user,
+        if ingreso_nj:
+            _, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
+            if error_destino:
+                return JsonResponse({'success': False, 'message': error_destino}, status=409)
+        avisos = []
+        error_saldo = respuesta_bloqueo_saldo_guia(
+            citacion, request.user, obtener_peso_informado_guia(citacion), 'kg',
+            permitir_ingreso_confirmado=True, avisos_ingreso=avisos,
         )
-        if result.get('success'):
-            result['status'] = get_purchase_delivery_note_prosesa_piso_1_status(
-                citacion
-            )
+        if error_saldo is not None:
+            return error_saldo
+        if ingreso_nj:
+            result = send_purchase_delivery_note_new_jersey_p1_to_sap(citacion, request.user)
+            result['advertencia_reserva_estanque'] = advertencia_reserva_estanque_recepcion(citacion)
+        else:
+            result = send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(citacion, request.user)
+            if result.get('success'):
+                result['status'] = get_purchase_delivery_note_prosesa_piso_1_status(citacion)
+        if avisos:
+            result['aviso_saldo'] = ' '.join(avisos)
         return JsonResponse(result, status=200 if result.get('success') else 400)
 
     if usa_operacion_estanque_sbh(citacion):

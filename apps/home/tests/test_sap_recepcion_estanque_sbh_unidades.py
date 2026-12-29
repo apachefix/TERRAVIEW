@@ -189,6 +189,22 @@ class RecepcionEstanqueSbhUnidadDraftTests(SimpleTestCase):
         self.assertEqual(preview["payload"]["DocumentLines"][0]["Quantity"], 16000)
         self.assertNotIn("quantity_conversion_factor", preview["source_data"])
 
+    def test_exceso_desde_la_guia_envia_draft_con_cantidad_integra(self):
+        self.peso_guia = "19700"
+        self.linea["RemainingOpenQuantity"] = Decimal("19")
+        with self._dependencies(), patch.object(
+            sap_recepcion, "get_sap_company_db", return_value="TEST",
+        ), patch.object(sap_recepcion, "_save_guide_send_log"):
+            resultado = sap_recepcion.send_goods_receipt_draft_from_peso_guia_to_sap(
+                self.citacion, SimpleNamespace(id=7, username="asistente_cd"),
+            )
+        self.assertTrue(resultado["success"], resultado.get("message"))
+        self.assertNotIn("confirmation_required", resultado)
+        self.assertEqual(len(FakeSapServiceLayerClient.posted_payloads), 1)
+        linea = FakeSapServiceLayerClient.posted_payloads[0]["DocumentLines"][0]
+        self.assertEqual(Decimal(str(linea["Quantity"])), Decimal("19.700"))
+        self.assertEqual((linea["BaseEntry"], linea["BaseLine"]), (727, 0))
+
     def test_envio_corregido_llega_a_post_drafts_sin_confirmacion_forzada(self):
         with self._dependencies(), patch.object(
             sap_recepcion, "normalize_sap_environment", return_value="PROD",

@@ -6365,13 +6365,19 @@
             ? 'Saldo disponible pedido SAP: ' + formato(Number(datos.saldo)) + ' ' + datos.unidad
             : 'Saldo disponible pedido SAP: sin verificar');
         let mensaje = datos.verificado ? '' : (datos.mensaje || 'No se pudo verificar el saldo del pedido SAP.');
-        if (datos.verificado && Number.isFinite(pesoKg) && supera) {
+        const exceso = datos.verificado && Number.isFinite(pesoKg) && supera;
+        if (datos.pedido_cerrado) {
+            mensaje = 'El pedido o su línea SAP se encuentra cerrado.';
+        } else if (exceso) {
             const diferencia = pesoKg - saldoKg;
             mensaje = `El peso informado de guía (${formato(pesoKg / 1000)} MT) supera el saldo disponible del pedido SAP (${formato(saldoKg / 1000)} MT) en ${formato(diferencia / 1000)} MT (${formato(diferencia, 0)} kg)`;
         }
-        input.toggleClass('is-invalid', !!mensaje).attr('aria-invalid', String(!!mensaje));
-        $(errorSelector).text(mensaje).toggle(!!mensaje);
-        return !mensaje;
+        const aviso = exceso && datos.exceso_informativo && !datos.pedido_cerrado;
+        const bloqueo = !!mensaje && !aviso;
+        input.toggleClass('is-invalid', bloqueo).attr('aria-invalid', String(bloqueo));
+        $(errorSelector).text(aviso ? mensaje + '. SAP decidirá si acepta el ingreso.' : mensaje)
+            .toggleClass('text-warning', !!aviso).toggleClass('text-danger', !aviso).toggle(!!mensaje);
+        return !bloqueo;
     }
 
     function validarSaldoPesoGuiaRevision() {
@@ -9911,9 +9917,9 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     Swal.fire({
                         icon: 'success',
                         title: esIngresoSap ? 'Ingreso SAP creado' : 'Borrador SAP creado',
-                        text: response.message || (esIngresoSap
+                        text: [response.message || (esIngresoSap
                             ? 'Ingreso SAP creado correctamente.'
-                            : 'Borrador SAP de recepcion creado correctamente.')
+                            : 'Borrador SAP de recepcion creado correctamente.'), response.aviso_saldo].filter(Boolean).join('\n')
                     });
                 },
                 error: function (xhr) {
@@ -9927,7 +9933,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                             ? 'El servidor no pudo completar la solicitud de ingreso SAP (HTTP ' + xhr.status + '). Revise el estado del ingreso antes de reintentar.'
                             : esIngresoSap
                             ? 'No fue posible crear el Ingreso SAP.'
-                            : 'No fue posible crear el Borrador SAP.')) + '</div>',
+                            : 'No fue posible crear el Borrador SAP.')) + (response.aviso_saldo ? '\n' + escapeHtml(response.aviso_saldo) : '') + '</div>',
                         width: '720px'
                     });
                 },

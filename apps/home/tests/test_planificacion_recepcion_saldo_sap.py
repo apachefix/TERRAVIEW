@@ -38,7 +38,7 @@ class PlanificacionRecepcionSaldoSapTestCase(TestCase):
             'ItemCode': 'ITEM-1', 'OpenQty': Decimal(saldo),
         }) as consultar:
             response = views.CREAR_PLANIFICACION_CITACION.__wrapped__(request)
-        consultar.assert_called_once_with('6726', 'ITEM-1', '2')
+        consultar.assert_called_once_with('6726', 'ITEM-1', '2', empresa_id=2)
         return response
 
     def test_85_6_permite_planificar(self):

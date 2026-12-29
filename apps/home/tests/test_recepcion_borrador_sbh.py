@@ -505,24 +505,33 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20050)
         self.finalizar()
 
-    def test_bloqueo_guia_supera_saldo(self):
+    def test_guia_sobre_saldo_permite_borrador_por_todo_el_peso_en_mt_y_kg(self):
         self.preparar('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')
-        self.remote.linea['OpenQuantity'] = 19.99
-        resultado = self.guia(20000)
-        self.assertNotEqual(resultado.status_code, 200, resultado.content)
-        self.assertFalse(self.remote.posts)
+        self.remote.linea['OpenQuantity'] = 19
+        respuesta = self.guia(19700)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('700 kg', json.loads(respuesta.content)['aviso_saldo'])
+        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '19700')
+        creando = self.crear('CISTERNA', 'CISTER18')
+        self.assertEqual(creando.status_code, 200, creando.content)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 19.7)
+        self.assertEqual(len(self.remote.posts), 1)
 
-    def test_bloqueo_guia_patio_con_calidad_kg(self):
+    def test_guia_patio_con_calidad_kg_excede_saldo(self):
         self.preparar('RECEPCION_PATIO_LF_CON_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'KG')
-        self.remote.linea['OpenQuantity'] = 19999
-        self.assertNotEqual(self.guia(20000).status_code, 200)
-        self.assertFalse(self.remote.posts)
+        self.remote.linea['OpenQuantity'] = 19000
+        self.assertEqual(self.guia(19700).status_code, 200)
+        respuesta = self.crear('PATIO SBH', 'PATIO_LF')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 19700)
 
-    def test_bloqueo_guia_patio_sin_calidad_mt(self):
+    def test_guia_patio_sin_calidad_mt_excede_saldo(self):
         self.preparar('RECEPCION_PATIO_LF_SIN_CALIDAD', 'PATIO SBH', 'PATIO_LF', 'MT')
-        self.remote.linea['OpenQuantity'] = 19.99
-        self.assertNotEqual(self.guia(20000).status_code, 200)
-        self.assertFalse(self.remote.posts)
+        self.remote.linea['OpenQuantity'] = 19
+        self.assertEqual(self.guia(19700).status_code, 200)
+        respuesta = self.crear('PATIO SBH', 'PATIO_LF')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 19.7)
 
     def test_creacion_incierta_no_repite_post(self):
         self.preparar('RECEPCION_TRASVASIJE', 'CISTERNA', 'CISTER18', 'MT')
@@ -538,10 +547,11 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(self.guia(20000).status_code, 200)
         self.assertNotEqual(self.crear('CISTERNA', 'TK06').status_code, 200)
         self.remote.linea['OpenQuantity'] = 19.99
-        self.assertNotEqual(self.crear('CISTERNA', 'CISTER18').status_code, 200)
-        self.assertFalse(sap.send_goods_receipt_draft_from_peso_guia_to_sap(
-            self.citacion, self.user, confirm_quantity_exceeds=True)['success'])
         self.assertFalse(self.remote.posts)
+        respuesta = self.crear('CISTERNA', 'CISTER18')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20)
+        self.assertEqual(len(self.remote.posts), 1)
 
     @override_settings(SAP_RECEPCION_ENVIAR_LOTE_EN_UPDATE_DRAFT=True)
     def test_lote_automatico_configurado_conserva_identidad_ante_nuevo_sal(self):

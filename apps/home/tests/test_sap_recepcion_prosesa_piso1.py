@@ -526,7 +526,7 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
 
     def test_saldo_abierto_inferior_es_warning_no_bloqueo(self):
         preview, _ = self._build(remaining=Decimal("20"))
-        self.assertTrue(preview["payload"])
+        self.assertEqual(preview["payload"]["DocumentLines"][0]["Quantity"], 24)
         self.assertFalse(preview["errors"])
         self.assertTrue(any("supera" in item for item in preview["warnings"]))
 
@@ -1090,7 +1090,14 @@ class ProsesaContenedorPiso1EndpointTests(SimpleTestCase):
         queryset = MagicMock()
         queryset.get.return_value = citation()
         sender_result = {"success": True, "response": {"DocEntry": 9001}}
-        with patch.object(
+        with patch.object(views, "estado_sap_recepcion_para_citacion", return_value={}), patch.object(
+            views, "obtener_peso_informado_guia", return_value="24000",
+        ), patch.object(
+            views.saldo_peso_guia, "consultar", return_value={
+                "aplica": True, "verificado": True, "exceso_informativo": True, "saldo_kg": "19000",
+                "docentry": 6880, "item_code": "950105", "line_num": 0,
+            },
+        ), patch.object(views.saldo_peso_guia, "guardar_identidad"), patch.object(
             views, "Verificar_empresa", return_value=2
         ), patch.object(
             views.CITACION.objects, "select_related", return_value=queryset
@@ -1110,6 +1117,7 @@ class ProsesaContenedorPiso1EndpointTests(SimpleTestCase):
                 38724,
             )
         self.assertEqual(response.status_code, 200)
+        self.assertIn('5000 kg', json.loads(response.content)['aviso_saldo'])
         sender.assert_called_once_with(queryset.get.return_value, request.user)
 
 

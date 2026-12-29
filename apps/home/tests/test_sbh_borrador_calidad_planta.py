@@ -179,27 +179,22 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.client_sap.post_draft.assert_called_once()
         self.assertEqual(self.client_sap.post_draft.call_args.args[0]['U_NXNombreTransporte'], 'T' * 40)
 
-    def test_saldo_cambia_tras_confirmar_estanque_y_bloquea_borrador(self):
+    def test_saldo_insuficiente_desde_la_guia_crea_un_borrador_por_todo_el_peso(self):
         detalle = self.citacion.detalle_operacional
         detalle.CDO_CSAP_OPOR_ID = '100'
         detalle.CDO_CPEDIDO_SAP = '100'
         detalle.CDO_CCODIGO_SAP = 'QA'
         detalle.save(update_fields=['CDO_CSAP_OPOR_ID', 'CDO_CPEDIDO_SAP', 'CDO_CCODIGO_SAP'])
         linea = dict(DocEntry=100, LineNum=0, ItemCode='QA', unitMsr='MT',
-                     OpenQty=Decimal('21'), DocStatus='O', LineStatus='O')
+                     OpenQty=Decimal('19'), DocStatus='O', LineStatus='O')
         with patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value=linea):
             self.confirmar()
-            linea['OpenQty'] = Decimal('20')
             self.assertEqual(self.decidir().status_code, 200)
-            resultado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
-            self.assertFalse(resultado['success'])
-            self.assertEqual(resultado['saldo_peso_guia_sap']['saldo'], '20')
-            self.client_sap.post_draft.assert_not_called()
-            self.assertEqual(INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion).preparacion.get('borrador_estado', 'NUEVO'), 'NUEVO')
-            linea['OpenQty'] = Decimal('20.5')
             resultado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
             self.assertTrue(resultado['success'], resultado)
             self.client_sap.post_draft.assert_called_once()
+            linea = self.client_sap.post_draft.call_args.args[0]['DocumentLines'][0]
+            self.assertEqual(linea['Quantity'], 20.5)
 
     def test_aprobacion_repetida_y_reintento_reutilizan_borrador(self):
         self.confirmar()

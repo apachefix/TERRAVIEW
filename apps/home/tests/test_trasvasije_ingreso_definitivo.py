@@ -277,7 +277,10 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
 
     def test_linea_kg_lote_con_peso_total(self):
         self.iniciar('KG')
-        self.assertEqual(self.autorizar().status_code, 200)
+        self.remote.linea['OpenQuantity'] = 26000
+        respuesta = self.autorizar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('830', json.loads(respuesta.content)['aviso_saldo'])
         self.assert_confirmado(26830, 'KG')
         self.assertEqual(len(self.remote.conversiones), 1)
 

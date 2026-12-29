@@ -188,23 +188,22 @@ def _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad):
     }
 
 
-def _cantidad_validada(citacion, peso_kg, registro=None, *, validar_saldo=True, avisos_saldo=None):
+def _cantidad_validada(citacion, peso_kg, registro=None, *, avisos_saldo=None):
     linea = _linea_confirmada(citacion, registro)
     cantidad, factor = sap.convertir_peso_guia_kg_a_unidad_linea_sap(
         peso_kg, linea.get('unitMsr'))
     if cantidad is None:
         raise ValueError('La unidad de la línea SAP no permite convertir el peso en kg.')
-    saldo = Decimal(str(linea.get('OpenQty') or 0))
-    if cantidad <= 0:
+    saldo = sap._line_open_quantity(linea)
+    if saldo is None or not saldo.is_finite() or saldo < 0:
+        raise ValueError('Saldo SAP no verificable para la línea del pedido.')
+    if not cantidad.is_finite() or cantidad <= 0:
         raise ValueError('La cantidad SAP debe ser positiva.')
-    if saldo <= 0 or cantidad > saldo:
+    if cantidad > saldo and avisos_saldo is not None:
         faltante = (cantidad - saldo) / factor
         mensaje = (f'La cantidad {cantidad} {linea["unitMsr"]} supera el saldo SAP {saldo} {linea["unitMsr"]}. '
                    f'El pedido tiene {format(faltante.normalize(), "f")} kg de saldo insuficiente.')
-        if validar_saldo:
-            raise ValueError(mensaje)
-        if avisos_saldo is not None:
-            avisos_saldo.append(mensaje)
+        avisos_saldo.append(mensaje + ' SAP decide si acepta el ingreso.')
     if cantidad.as_tuple().exponent < -6:
         raise ValueError('La cantidad SAP no puede tener más de seis decimales.')
     return cantidad, str(linea['unitMsr'])
@@ -254,7 +253,7 @@ def presentacion_cierre(citacion):
     if requisito is True and peso_efectivo is not None and registro:
         try:
             cantidad, unidad = _cantidad_validada(citacion, peso_efectivo, registro,
-                                                 validar_saldo=False, avisos_saldo=avisos_saldo)
+                                                 avisos_saldo=avisos_saldo)
             detalle = apertura.cargar(citacion)
             ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
             fuentes = _fuentes_cierre(citacion, registro)
@@ -337,7 +336,7 @@ def preparar_lotes_cierre(citacion, usuario, *, token_confirmacion=None):
     if registro.estado not in ('NUEVO', 'ERROR'):
         raise ValueError('El ingreso ya fue enviado o requiere conciliación.')
     peso_kg = peso_efectivo_kg(citacion, registro)
-    cantidad, unidad = _cantidad_validada(citacion, peso_kg, registro, validar_saldo=False)
+    cantidad, unidad = _cantidad_validada(citacion, peso_kg, registro)
     detalle = apertura.cargar(citacion)
     ajuste = _ajuste_lotes_cierre(citacion, registro, detalle, cantidad, unidad)
     if ajuste['pendiente']:
@@ -346,7 +345,7 @@ def preparar_lotes_cierre(citacion, usuario, *, token_confirmacion=None):
     token = huella({'fuentes': fuentes, 'ajuste': ajuste})
     if token_confirmacion is not None and token_confirmacion != token:
         raise ValueError('El ticket o la distribución cambió. Recargue y confirme nuevamente el peso de romana.')
-    payload = construir(citacion, final=True, requiere_apertura=requisito, validar_saldo=False)
+    payload = construir(citacion, final=True, requiere_apertura=requisito)
     linea = payload['DocumentLines'][0]
     if Decimal(str(linea['Quantity'])) != cantidad:
         raise ValueError('El total de lotes no coincide con el peso efectivo.')
@@ -723,7 +722,7 @@ def presentacion_trasvasije(citacion):
             'aviso_transporte': sbh_transporte.aviso_recorte(preparacion)}
 
 
-def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., validar_saldo=True, avisos_saldo=None):
+def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertura=..., avisos_saldo=None):
     if requiere_apertura is ...:
         requiere_apertura = apertura.requisito(citacion, solo_planificacion=final)
     if requiere_apertura is None:
@@ -732,7 +731,7 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
     unidad_confirmada = ''
     if final:
         cantidad_validada, unidad_confirmada = _cantidad_validada(
-            citacion, peso_final, validar_saldo=validar_saldo, avisos_saldo=avisos_saldo)
+            citacion, peso_final, avisos_saldo=avisos_saldo)
     preview = sap.build_goods_receipt_draft_preview(citacion, origen_cantidad=sap.ORIGEN_CANTIDAD_PESO_GUIA,
                                                    cantidad_informada=peso_final,
                                                    lotes_locales=requiere_apertura is True)
@@ -1384,6 +1383,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
     docentry_conocido = None
     documento = None
     esperado_valorizacion = None
+    aviso_saldo = ''
     try:
         with transaction.atomic():
             # Serializa también la selección del correlativo entre citaciones.
@@ -1495,25 +1495,24 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         'batch_numbers': deepcopy(linea['BatchNumbers']),
                         'cantidad': str(linea['Quantity']), 'nomenclatura': nombres.VERSION, 'usuario_id': usuario.pk,
                     }
-                elif requisito is True:
-                    detalle = apertura.detalle_con_sui_comun(c, apertura.cargar(c), obligatorio=True)
-                    preparada = intento.preparacion.get('lotes_cierre') or {}
-                    if not preparada.get('confirmacion_peso') or preparada.get('fuentes') != _fuentes_cierre(c, intento):
-                        raise ValueError('Prepare nuevamente los lotes SAP y confirme el uso del peso de romana con el ticket y detalle vigentes.')
-                    cantidad, unidad = _cantidad_validada(c, peso_efectivo_kg(c, intento), intento, validar_saldo=False)
-                    ajuste = _ajuste_lotes_cierre(c, intento, detalle, cantidad, unidad)
-                    if ajuste['pendiente'] or preparada.get('token') != huella({'fuentes': preparada['fuentes'], 'ajuste': ajuste}):
-                        raise ValueError('La distribución cambió. Confirme nuevamente el peso de romana.')
-                    codigos = [lote['BatchNumber'] for lote in preparada['batch_numbers']]
+                else:
+                    codigos = None
                     avisos_saldo = []
+                    if requisito:
+                        detalle = apertura.detalle_con_sui_comun(c, apertura.cargar(c), obligatorio=True)
+                        preparada = intento.preparacion.get('lotes_cierre') or {}
+                        if not preparada.get('confirmacion_peso') or preparada.get('fuentes') != _fuentes_cierre(c, intento):
+                            raise ValueError('Prepare nuevamente los lotes SAP y confirme el uso del peso de romana con el ticket y detalle vigentes.')
+                        cantidad, unidad = _cantidad_validada(c, peso_efectivo_kg(c, intento), intento)
+                        ajuste = _ajuste_lotes_cierre(c, intento, detalle, cantidad, unidad)
+                        if ajuste['pendiente'] or preparada.get('token') != huella({'fuentes': preparada['fuentes'], 'ajuste': ajuste}):
+                            raise ValueError('La distribución cambió. Confirme nuevamente el peso de romana.')
+                        codigos = [lote['BatchNumber'] for lote in preparada['batch_numbers']]
                     intento.payload = construir(c, codigos_candidatos=codigos, final=True,
-                                                 requiere_apertura=requisito, validar_saldo=False,
-                                                 avisos_saldo=avisos_saldo)
-                    if intento.payload['DocumentLines'][0].get('BatchNumbers') != preparada['batch_numbers']:
+                                                 requiere_apertura=requisito, avisos_saldo=avisos_saldo)
+                    if requisito and intento.payload['DocumentLines'][0].get('BatchNumbers') != preparada['batch_numbers']:
                         raise ValueError('Los lotes preparados cambiaron. Prepare nuevamente los lotes SAP.')
                     intento.preparacion['aviso_saldo_cierre'] = ' '.join(avisos_saldo)
-                else:
-                    intento.payload = construir(c, final=True, requiere_apertura=requisito)
                     linea = intento.payload['DocumentLines'][0]
                     if lote_automatico_sin_apertura(c, requisito) and len(linea.get('BatchNumbers') or []) == 1:
                         _validar_lote_automatico(linea)
@@ -1536,6 +1535,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     intento.preparacion['sal_confirmado'] = sal
                 intento.estado, intento.error = 'ENVIANDO', ''
                 intento.save()
+        aviso_saldo = intento.preparacion.get('aviso_saldo_cierre', '')
         envio_iniciado = nuevo
         fase = 'conciliacion'
         if not sesion_iniciada:
@@ -1677,17 +1677,14 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             estado='CONFIRMADO', docentry=docentry, respuesta=documento,
             preparacion=preparacion, error='',
         )
-        aviso_saldo = intento.preparacion.get('aviso_saldo_cierre')
         return {'success': True, 'docentry': docentry,
                 **({'aviso_saldo': aviso_saldo} if aviso_saldo else {}),
                 'advertencias_fechas': advertencias}
     except Exception as exc:
         mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
-        aviso_saldo = ''
         # Un ingreso identificado conserva su DocEntry y queda pendiente de
         # revisión si falla una lectura o una verificación posterior.
         if envio_iniciado or docentry_conocido:
-            aviso_saldo = intento.preparacion.get('aviso_saldo_cierre', '')
             respuesta_http = exc.response if isinstance(exc, HTTPError) else None
             codigo_http = respuesta_http.status_code if respuesta_http is not None else None
             error_sap = {}
@@ -1697,12 +1694,12 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 except (ValueError, AttributeError):
                     pass
             codigo_sap = error_sap.get('code') if isinstance(error_sap, dict) else None
-            if intento.preparacion.get('lote_automatico_cierre') and isinstance(error_sap, dict):
-                detalle_sap = error_sap.get('message') or ''
-                if isinstance(detalle_sap, dict):
-                    detalle_sap = detalle_sap.get('value') or ''
-                if detalle_sap and str(detalle_sap) not in mensaje:
-                    mensaje += ': ' + str(detalle_sap)
+            detalle_sap = error_sap.get('message') if isinstance(error_sap, dict) else None
+            if isinstance(detalle_sap, dict):
+                detalle_sap = detalle_sap.get('value')
+            if detalle_sap and str(detalle_sap) not in mensaje:
+                mensaje += ': ' + str(detalle_sap)
+            if intento.preparacion.get('lote_automatico_cierre'):
                 lote = intento.payload['DocumentLines'][0]['BatchNumbers'][0]
                 for campo in ('ManufacturingDate', 'ExpiryDate', 'U_ItemSerna', 'U_FolioSerna'):
                     if campo not in lote and campo.lower() in str(detalle_sap).lower():

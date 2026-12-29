@@ -351,8 +351,10 @@ class CierreBorradorTests(TransactionTestCase):
 
     def test_saldo_sap_y_preparacion_solo_ultimo_lote(self):
         with patch.object(s, '_linea_confirmada', return_value={'OpenQty': 20.16, 'unitMsr': 'Toneladas Metricas'}):
-            with self.assertRaisesRegex(ValueError, 'supera el saldo'):
-                s._cantidad_validada(self.citacion, Decimal('26530'))
+            avisos = []
+            cantidad, _ = s._cantidad_validada(self.citacion, Decimal('26530'), avisos_saldo=avisos)
+            self.assertEqual(cantidad, Decimal('26.530'))
+            self.assertIn('6370 kg de saldo insuficiente', avisos[0])
             self.assertEqual(s._cantidad_validada(self.citacion, Decimal('19000'))[0], Decimal('19'))
         with patch.object(s, '_linea_confirmada', return_value={'OpenQty': 20000, 'unitMsr': 'Kilogramos'}):
             self.assertEqual(s._cantidad_validada(self.citacion, Decimal('19000'))[0], Decimal('19000'))

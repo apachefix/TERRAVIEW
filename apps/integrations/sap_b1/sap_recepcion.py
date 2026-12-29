@@ -3348,7 +3348,9 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
     if (
         source_data.get("quantity_exceeds_remaining")
         and not es_prosesa_camion
-        and (es_recepcion_borrador_sbh(citacion) or not confirm_quantity_exceeds)
+        and not es_recepcion_estanque_sbh(citacion)
+        and not es_recepcion_borrador_sbh(citacion)
+        and not confirm_quantity_exceeds
     ):
         return {
             "success": False,

@@ -25,6 +25,12 @@ class IngresoUnificadoNewJerseyTests(TestCase):
 
     def setUp(self):
         fixture.AperturaNewJerseyTests.setUp(self)
+        saldo = patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6880, 'LineNum': 0, 'ItemCode': '950105', 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': 30, 'unitMsr': 'MT',
+        })
+        self.consultar_saldo = saldo.start()
+        self.addCleanup(saldo.stop)
         self.sap_client = self.client
         self.citacion.CI_BMUESTREO_PATIO = False
         self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])

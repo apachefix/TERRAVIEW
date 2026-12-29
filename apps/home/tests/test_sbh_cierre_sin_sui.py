@@ -107,6 +107,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
                 'borrador_payload': copy.deepcopy(self.original),
             },
         )
+        self.saldo_pedido = 50
         self.documento = None
         self.visible = False
         self.reservas = set()
@@ -156,7 +157,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         if 'FROM OADM' in sql:
             return [{'moneda_local': 'USD', 'decimales': 2}]
         if '"POR1"' in sql:
-            return [{'ItemCode': '980047', 'OpenQty': 50, 'unitMsr': 'MT'}]
+            return [{'ItemCode': '980047', 'OpenQty': self.saldo_pedido, 'unitMsr': 'MT'}]
         if '"OPDN"' in sql:
             return [dict(DocEntry=90001, draftKey=self.borrador_id, CANCELED='N', DocStatus='C',
                          Comments=self.documento['Comments'])]
@@ -269,15 +270,25 @@ class CierrePatioSinSuiTests(TransactionTestCase):
                 self.client_sap.post_json.assert_called_once()
                 self.assertTrue(any('"OPDN"' in c.args[0] for c in self.lecturas_hana.call_args_list))
 
-    def test_sal_22070_kg_supera_saldo_2173_mt_y_bloquea_cierre(self):
-        datos = json.loads(self.ticket.DO_CVALOR)
-        datos['peso_neto'] = 22070
-        self.ticket.DO_CVALOR = json.dumps(datos)
-        self.ticket.save(update_fields=['DO_CVALOR'])
-        with patch.object(s, '_linea_confirmada', return_value={'OpenQty': '21.73', 'unitMsr': 'MT'}):
-            respuesta = self.cerrar()
-        self.assertEqual(respuesta.status_code, 409, respuesta.content)
-        self.assertIn('21.73', respuesta.json()['message'])
+    def test_sin_apertura_supera_saldo_y_sap_recibe_todo_el_sal(self):
+        self.saldo_pedido = self.linea_pedido['OpenQuantity'] = '21.73'
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('5680 kg de saldo insuficiente', respuesta.json()['aviso_saldo'])
+        self._confirmado()
+        linea = self.documento['DocumentLines'][0]
+        self.assertEqual(linea['Quantity'], 27.41)
+        self.assertEqual(linea['BatchNumbers'][0]['Quantity'], 27.41)
+        self.assertEqual(self.cerrar().status_code, 200)
+        self.client_sap.post_json.assert_called_once()
+
+    def test_saldo_invalido_impide_escribir_sap(self):
+        for saldo in (None, 'NaN', '-1', 'desconocido'):
+            with self.subTest(saldo=saldo):
+                self.saldo_pedido = saldo
+                respuesta = self.cerrar()
+                self.assertEqual(respuesta.status_code, 409)
+                self.assertIn('Saldo SAP no verificable', respuesta.json()['message'])
         self._sin_confirmacion()
         self.client_sap.patch_json.assert_not_called()
         self.client_sap.post_json.assert_not_called()
@@ -363,11 +374,15 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.client_sap.post_json.assert_not_called()
 
     def test_rechazo_sap_no_autoriza_y_reintento_concilia_antes_de_convertir(self):
+        self.saldo_pedido = self.linea_pedido['OpenQuantity'] = 19
         http = Response()
         http.status_code = 400
         http._content = b'{"error":{"code":-5002,"message":{"value":"Rechazo QA"}}}'
         self.client_sap.post_json.side_effect = HTTPError('Rechazo QA', response=http)
-        self.assertEqual(self.cerrar().status_code, 409)
+        respuesta = self.cerrar()
+        self.assertEqual(respuesta.status_code, 409)
+        self.assertIn('Rechazo QA', respuesta.json()['message'])
+        self.assertIn('saldo insuficiente', respuesta.json()['aviso_saldo'])
         self._sin_confirmacion()
         self.assertEqual(self.registro.estado, 'ERROR')
         codigo = self.registro.preparacion['lote_automatico_cierre']['batch_number']
@@ -390,6 +405,8 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.client_sap.post_json.assert_called_once()
 
     def test_respuesta_perdida_concilia_en_sap_sin_repetir_conversion(self):
+        self.saldo_pedido = self.linea_pedido['OpenQuantity'] = 19
+
         def respuesta_perdida(*args, **kwargs):
             self._convertir(*args, **kwargs)
             self.visible = False
@@ -398,7 +415,9 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self.assertEqual(self.cerrar().status_code, 409)
         self._sin_confirmacion()
         self.assertEqual(self.registro.estado, 'INCIERTO')
-        self.assertEqual(self.cerrar().status_code, 409)
+        pendiente = self.cerrar()
+        self.assertEqual(pendiente.status_code, 409)
+        self.assertIn('saldo insuficiente', pendiente.json()['aviso_saldo'])
         self.visible = True
         self.assertEqual(self.cerrar().status_code, 200)
         self._confirmado()

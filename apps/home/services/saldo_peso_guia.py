@@ -109,7 +109,15 @@ def consultar(citacion):
                 views.SECUENCIA_RECEPCION_NEW_JERSEY_P2, views.SECUENCIA_RECEPCION_NEW_JERSEY_P3,
             }):
         return {'aplica': False}
-    datos = {'aplica': True, 'verificado': False}
+    # Solo las recepciones contra pedido de la empresa 2 delegan la sobreentrega a SAP.
+    exceso_informativo = (
+        views.es_flujo_recepcion_estanque_sbh(citacion)
+        or sap.es_recepcion_borrador_sbh(citacion)
+        or views.es_recepcion_prosesa_contenedor_piso_1(citacion)
+        or views.es_recepcion_new_jersey_p1(citacion)
+        or views.es_recepcion_prosesa_descarga_camion(citacion)
+    )
+    datos = {'aplica': True, 'verificado': False, 'exceso_informativo': exceso_informativo}
     try:
         referencia = identidad(citacion)
         if referencia is None:
@@ -129,6 +137,7 @@ def consultar(citacion):
             raise ValueError('SAP devolvió un saldo abierto inválido.')
         if (str(linea.get('DocStatus') or '').upper() != 'O'
                 or str(linea.get('LineStatus') or '').upper() != 'O'):
+            datos['pedido_cerrado'] = True
             saldo = Decimal(0)
         datos.update(verificado=True, line_num=int(linea['LineNum']),
                      saldo=format(saldo, 'f'), unidad=unidad, saldo_kg=format(saldo * factor, 'f'))
@@ -157,13 +166,19 @@ def evaluar(datos, peso, unidad):
             raise ValueError
     except (InvalidOperation, ValueError, TypeError):
         return 'Ingrese un peso informado de guía válido y mayor a cero.'
+    if datos.get('pedido_cerrado'):
+        return 'El pedido o su línea SAP se encuentra cerrado.'
     saldo_kg = Decimal(datos['saldo_kg'])
     if peso_kg <= saldo_kg:
         return ''
     diferencia = peso_kg - saldo_kg
-    return (f'El peso informado de guía ({formato(peso_kg / 1000)} MT) supera el saldo disponible '
-            f'del pedido SAP ({formato(saldo_kg / 1000)} MT) en '
-            f'{formato(diferencia / 1000)} MT ({formato(diferencia, 0)} kg)')
+    mensaje = (f'El peso informado de guía ({formato(peso_kg / 1000)} MT) supera el saldo disponible '
+               f'del pedido SAP ({formato(saldo_kg / 1000)} MT) en '
+               f'{formato(diferencia / 1000)} MT ({formato(diferencia, 0)} kg)')
+    if datos.get('exceso_informativo'):
+        datos['aviso_saldo'] = mensaje + '. SAP decide si acepta el ingreso.'
+        return ''
+    return mensaje
 
 
 def guardar_identidad(citacion, usuario, docentry, item, linea):

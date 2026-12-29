@@ -1,8 +1,9 @@
 """Validación AR → CD: datos sintéticos, sin SAP ni registros operacionales."""
 import json
 from decimal import Decimal
+from unittest.mock import patch
 
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -30,6 +31,12 @@ class RevisionEnvioNewJerseyTests(TestCase):
 
     def setUp(self):
         fixture.IngresoUnificadoNewJerseyTests.setUp(self)
+        saldo = patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6880, 'LineNum': 0, 'ItemCode': '950105', 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': 30, 'unitMsr': 'MT',
+        })
+        self.consultar_saldo = saldo.start()
+        self.addCleanup(saldo.stop)
         self.preparar_ruta()
         self.http = Client()
         self.http.force_login(self.actor)
@@ -143,6 +150,37 @@ class RevisionEnvioNewJerseyTests(TestCase):
         self.assertIn('19 MT', response.json()['message'])
         self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
         self.assertEqual(self.citacion.ETAPA_ACTUAL, self.etapas[1])
+
+    @override_settings(BODEGA_VIRTUAL_NEW_JERSEY='B_NJ_QA')
+    def test_guia_inicial_sobre_saldo_avisa_y_conserva_peso_y_apertura(self):
+        self.consultar_saldo.return_value['OpenQty'] = 19
+        respuesta = self.envio()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn('1000 kg', respuesta.json()['aviso_saldo'])
+        self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
+        self.assertEqual(self.citacion.ETAPA_ACTUAL, self.etapas[2])
+        self.sap_client.post_purchase_delivery_note.assert_not_called()
+
+        def leer(path, *args):
+            datos = self.sap_get(path, *args)
+            if path.startswith('PurchaseOrders('):
+                datos['DocumentLines'][0]['RemainingOpenQuantity'] = 19
+            return datos
+
+        self.sap_client.get_json.side_effect = leer
+        self.http.force_login(self.cd)
+        url = reverse('pla_citacion_new_jersey_p1_ingreso_sap', args=[self.citacion.pk])
+        for vez in range(2):
+            ingreso = self.http.post(url, {
+                '_empresa_id': 2, 'almacen': 'SBH', 'estanque': 'TK18', 'documentos_revisados': '1',
+            })
+            self.assertEqual(ingreso.status_code, 200, ingreso.content)
+            if vez == 0:
+                self.assertIn('1000 kg', ingreso.json()['aviso_saldo'])
+        self.sap_client.post_purchase_delivery_note.assert_called_once()
+        linea = self.posted['DocumentLines'][0]
+        self.assertEqual(linea['Quantity'], 20)
+        self.assertEqual(sum(lote['Quantity'] for lote in linea['BatchNumbers']), 20)
 
     def test_envia_una_vez_notifica_cd_sin_ingreso_sap(self):
         self.comprobar_envio_unico('CONT-QA')
