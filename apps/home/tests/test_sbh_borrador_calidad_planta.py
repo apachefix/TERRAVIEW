@@ -209,6 +209,26 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.assertEqual(resultado['status']['docentry'], 700)
         self.client_sap.post_draft.assert_called_once()
 
+    def test_borrador_incierto_historico_recupera_por_uuid(self):
+        self.confirmar()
+        self.client_sap.post_draft.side_effect = TimeoutError('Perdido')
+        self.decidir()
+        registro = INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion)
+        payload = registro.preparacion['borrador_payload']
+        payload.pop('Reference2')
+        payload['Comments'] = f'TerraView SBH borrador {registro.clave}'
+        registro.save(update_fields=['preparacion'])
+        def leer(path, *args):
+            if path.startswith('Drafts?'):
+                self.assertIn(f"Comments eq '{payload['Comments']}'", path)
+                return {'value': [{'DocEntry': 700}]}
+            return dict(payload, DocEntry=700)
+        self.client_sap.get_json.side_effect = leer
+        resultado = calidad.crear_borrador_sap_recepcion_por_calidad_aprobada(self.citacion.pk, self.cd.pk)
+        self.assertTrue(resultado['success'], resultado)
+        self.assertEqual(resultado['status']['docentry'], 700)
+        self.client_sap.post_draft.assert_called_once()
+
     def test_aprobacion_sin_estanque_no_envia_y_confirmacion_posterior_crea(self):
         self.assertEqual(self.decidir().status_code, 200)
         self.client_sap.post_draft.assert_not_called()
@@ -319,7 +339,7 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         registro = self._preparar_caso_sin_borrador('60201', 7975, 22100)
         esperado = self.preview(self.citacion, origen_cantidad=ingreso.sap.ORIGEN_CANTIDAD_PESO_GUIA)['payload']
         esperado['DocumentLines'][0].pop('BatchNumbers')
-        esperado['Comments'] = f'TerraView SBH borrador {registro.clave}'
+        esperado['Reference2'] = f'TV{self.citacion.pk}'
         def leer(path, *args):
             if path.startswith('Drafts?'):
                 return {'value': [{'DocEntry': 702, 'DocNum': 703}]}
@@ -381,7 +401,8 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         respuesta = self._reintentar_en_cierre()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         registro.refresh_from_db()
-        self.assertEqual(registro.preparacion['borrador_payload']['Comments'], f'TerraView SBH borrador {registro.clave}')
+        self.assertNotIn('Comments', registro.preparacion['borrador_payload'])
+        self.assertEqual(registro.preparacion['borrador_payload']['Reference2'], f'TV{self.citacion.pk}')
         self.client_sap.post_draft.assert_called_once()
 
     def test_alcance_excluye_patio_empresa_uno_y_otras_secuencias(self):

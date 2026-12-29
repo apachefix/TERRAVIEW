@@ -160,7 +160,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
             return [{'ItemCode': '980047', 'OpenQty': self.saldo_pedido, 'unitMsr': 'MT'}]
         if '"OPDN"' in sql:
             return [dict(DocEntry=90001, draftKey=self.borrador_id, CANCELED='N', DocStatus='C',
-                         Comments=self.documento['Comments'])]
+                         Comments=self.documento.get('Comments'), Ref2=self.documento.get('Reference2'))]
         if '"Add conteo de entradas para lote"' in sql:
             return [{'CUENTA': self.contador}]
         if '"DRF16"' in sql:
@@ -413,6 +413,9 @@ class CierrePatioSinSuiTests(TransactionTestCase):
             raise TimeoutError('Respuesta perdida QA')
         self.client_sap.post_json.side_effect = respuesta_perdida
         self.assertEqual(self.cerrar().status_code, 409)
+        self.assertNotIn('Comments', self.borrador)
+        self.assertEqual(self.documento['Reference2'], f'TV{self.citacion.pk}')
+        self.documento['Comments'] = 'Producto comercial del pedido. Based On Purchase Orders 10001085.'
         self._sin_confirmacion()
         self.assertEqual(self.registro.estado, 'INCIERTO')
         pendiente = self.cerrar()
@@ -423,6 +426,24 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         self._confirmado()
         self.client_sap.post_json.assert_called_once()
         self.client_sap.patch_json.assert_called_once()
+
+    def test_referencia_ambigua_o_distinta_no_autoriza_ni_repite(self):
+        def respuesta_perdida(*args, **kwargs):
+            self._convertir(*args, **kwargs)
+            raise TimeoutError('Conversion aceptada sin respuesta')
+        self.client_sap.post_json.side_effect = respuesta_perdida
+        self.assertEqual(self.cerrar().status_code, 409)
+        def ambiguo(path, *args):
+            if path.startswith('PurchaseDeliveryNotes?'):
+                return {'value': [{'DocEntry': 90001}, {'DocEntry': 90002}]}
+            return self._leer_sap(path, *args)
+        self.client_sap.get_json.side_effect = ambiguo
+        self.assertEqual(self.cerrar().status_code, 409)
+        self.client_sap.get_json.side_effect = self._leer_sap
+        self.documento['Reference2'] = 'TV90002'
+        self.assertEqual(self.cerrar().status_code, 409)
+        self._sin_confirmacion(90001)
+        self.client_sap.post_json.assert_called_once()
 
     def test_204_sin_docentry_definitivo_no_autoriza_ni_repite(self):
         def sin_documento(*args, **kwargs):
@@ -459,7 +480,7 @@ class CierrePatioSinSuiTests(TransactionTestCase):
         linea['U_NXTicket'] = s.borrador_sbh.sal_confirmado(self.citacion)['folio']
         linea['LineTotal'] = float((Decimal(str(linea['Quantity'])) * Decimal(str(linea['UnitPrice']))
             * (1 - Decimal(str(linea['DiscountPercent'])) / 100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
-        self.documento.update(DocEntry=90001, Comments=f'TerraView SBH ingreso {self.registro.clave}')
+        self.documento.update(DocEntry=90001, Reference2=f'TV{self.citacion.pk}', Comments='Nombre comercial de QA')
         self.visible = True
         respuesta = self.cerrar()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)

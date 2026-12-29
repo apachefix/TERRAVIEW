@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
-from requests import HTTPError
+from requests import HTTPError, RequestException
 
 from apps.home.models import (
     CAMPO,
@@ -153,6 +153,14 @@ def es_recepcion_estanque_sbh(citacion: CITACION) -> bool:
         and _clean_text(getattr(secuencia, "SE_CCODIGO", "")).upper()
         == SECUENCIA_RECEPCION_ESTANQUE_SBH
     )
+
+
+def referencia_recepcion_sbh(citacion):
+    # ODRF.Ref2 y OPDN.Ref2 admiten 11 caracteres. La citacion es unica en TerraView.
+    numero = str(citacion.id)
+    if not numero.isascii() or not numero.isdigit() or len(numero) > 9 or int(numero) <= 0:
+        raise ValueError('La citacion no cabe en la referencia SAP de recepcion.')
+    return f'TV{numero}'
 
 
 def es_recepcion_borrador_sbh(citacion: CITACION) -> bool:
@@ -1425,6 +1433,7 @@ def build_purchase_delivery_note_prosesa_contenedor_piso_1(
             "FolioPrefixString": folio_prefix,
             "FolioNumber": folio_number,
             "Series": _draft_series(citacion.EP_NID_id),
+            "Reference2": referencia_recepcion_sbh(citacion),
             "TaxDate": fecha_accion,
             "DocumentLines": [document_line],
         }
@@ -1555,6 +1564,85 @@ def _purchase_delivery_note_piso_1_log(
         .order_by("-OPL_FFECHAREGISTRO", "-id")
         .first()
     )
+
+
+def _lotes_para_conciliar(linea):
+    lotes = linea.get('BatchNumbers') or []
+    return sorted((b['BatchNumber'], Decimal(str(b['Quantity']))) for b in lotes)
+
+
+def _verificar_recepcion_recuperada(documento, payload, docentry):
+    if (int(documento['DocEntry']) != docentry
+            or documento.get('Cancelled') != 'tNO'
+            or any(documento.get(k) != payload[k] for k in
+                   ('Reference2', 'CardCode', 'FolioPrefixString', 'FolioNumber'))):
+        raise ValueError('Referencia, proveedor, guia o vigencia del documento SAP no coinciden.')
+    esperadas = payload['DocumentLines']
+    actuales = documento.get('DocumentLines') or []
+    if not esperadas or len(actuales) != len(esperadas):
+        raise ValueError('Las lineas del ingreso no coinciden.')
+    for original, actual in zip(esperadas, actuales):
+        if (any(actual.get(k) != original[k] for k in
+                ('BaseType', 'BaseEntry', 'BaseLine', 'ItemCode', 'WarehouseCode'))
+                or _as_decimal(actual.get('Quantity')) != Decimal(str(original['Quantity']))):
+            raise ValueError('Pedido, linea, articulo, bodega o cantidad del ingreso distintos.')
+        if _lotes_para_conciliar(actual) != _lotes_para_conciliar(original):
+            raise ValueError('Los lotes del documento SAP no coinciden.')
+    verificar_ticket(documento, payload)
+
+
+def _conciliar_recepcion_por_referencia(citacion, user, estado, *, borrador=False):
+    # Solo GET sobre la intencion persistida. No recalcular lote, SAL ni cantidad.
+    pendiente = {'success': False, 'outcome_unknown': True, 'status': estado,
+                 'message': 'Resultado incierto. Concilie antes de volver a enviar.'}
+    payload = estado.get('request_json') or {}
+    ref = referencia_recepcion_sbh(citacion)
+    if payload.get('Reference2') != ref or not estado.get('company_db'):
+        return pendiente
+    entidad = 'Drafts' if borrador else 'PurchaseDeliveryNotes'
+    client = None
+    try:
+        config = load_config(citacion.EP_NID_id)
+        if config.company_db != estado['company_db']:
+            raise ValueError('La sociedad SAP del intento cambio.')
+        client = SapServiceLayerClient(config)
+        client.login()
+        pagina = client.get_json(f"{entidad}?$select=DocEntry&$filter=Reference2 eq '{ref}'",
+                                 'Conciliar recepcion SBH por citacion')
+        candidatos = pagina.get('value')
+        if (not isinstance(candidatos, list) or len(candidatos) != 1
+                or pagina.get('odata.nextLink') or pagina.get('@odata.nextLink')):
+            raise ValueError('Se requiere un unico documento SAP para esta referencia.')
+        entry = int(candidatos[0]['DocEntry'])
+        if entry <= 0 or (estado.get('docentry') and int(estado['docentry']) != entry):
+            raise ValueError('DocEntry SAP diferente al informado.')
+        doc = client.get_json(f'{entidad}({entry})', 'Verificar documento recuperado SBH')
+        if borrador and (doc.get('DocumentStatus') != 'bost_Open'
+                         or str(doc.get('DocObjectCode')) not in ('20', 'oPurchaseDeliveryNotes')):
+            raise ValueError('El borrador no es una entrada de mercancias abierta.')
+        _verificar_recepcion_recuperada(doc, payload, entry)
+        with transaction.atomic():
+            CITACION.objects.select_for_update().get(pk=citacion.pk, EP_NID_id=2)
+            consultar = get_goods_receipt_draft_guide_status if borrador else get_purchase_delivery_note_prosesa_piso_1_status
+            vigente = consultar(citacion)
+            if vigente.get('sent'):
+                if _clean_int(vigente.get('docentry')) != entry:
+                    raise ValueError('SAP y TerraView informan distintos DocEntry.')
+            else:
+                if (not vigente.get('outcome_unknown') or vigente.get('request_json') != payload
+                        or vigente.get('company_db') != config.company_db):
+                    raise ValueError('Cambio el intento local. Actualice la pantalla.')
+                guardar = _save_guide_send_log if borrador else _save_purchase_delivery_note_piso_1_log
+                respuesta = {k: doc[k] for k in ('DocEntry', 'DocNum', 'Reference2') if k in doc}
+                guardar(citacion, user, success=True, payload=payload, response=respuesta,
+                        company_db=config.company_db, sap_username=config.username)
+        return {'success': True, 'reused': True, 'response': doc, 'status': consultar(citacion),
+                'message': f'Documento SAP {entry} conciliado sin repetir el envio.'}
+    except (ValueError, KeyError, TypeError, InvalidOperation, SapServiceLayerProbeError, RequestException, TimeoutError) as exc:
+        return {**pendiente, 'message': f'Pendiente de conciliacion SAP. {exc}'}
+    finally:
+        if client:
+            client.logout()
 
 
 def _bloqueo_ingreso_directo(citacion):
@@ -2408,6 +2496,8 @@ def build_goods_receipt_draft_preview(
                     document_line
                 ],
             }
+            if aplica_documentos_estanque_sbh or aplica_borrador_sbh or aplica_documentos_prosesa:
+                payload['Reference2'] = referencia_recepcion_sbh(citacion)
             if valorizacion:
                 payload['DocCurrency'] = valorizacion['moneda']
                 payload['DiscountPercent'] = float(valorizacion['descuento_documento'])
@@ -3314,9 +3404,9 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         )
 
     existing_status = get_goods_receipt_draft_guide_status(citacion)
-    if es_recepcion_borrador_sbh(citacion) and existing_status.get('outcome_unknown'):
-        return {'success': False, 'status': existing_status,
-                'message': 'Hay una creación con resultado incierto. Concilie el borrador SAP antes de reintentar.'}
+    if existing_status.get('outcome_unknown') and (
+            es_recepcion_borrador_sbh(citacion) or es_recepcion_prosesa_descarga_camion(citacion)):
+        return _conciliar_recepcion_por_referencia(citacion, user, existing_status, borrador=True)
     # allow_duplicate se conserva solo por compatibilidad de firma: nunca habilita reenvios.
     if existing_status.get("sent"):
         docentry = existing_status.get("docentry") or "sin DocEntry informado"
@@ -3386,7 +3476,8 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
 
     client = SapServiceLayerClient(config)
     borrador_sbh = es_recepcion_borrador_sbh(citacion)
-    if borrador_sbh:
+    registrar_intento = borrador_sbh or (es_prosesa_camion and 'Reference2' in preview['payload'])
+    if registrar_intento:
         # Registrar el intento antes del POST. Un resultado perdido nunca habilita
         # otra creación para la misma citación.
         with transaction.atomic():
@@ -3395,21 +3486,22 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
             if estado.get('sent') or estado.get('outcome_unknown'):
                 return {'success': False, 'status': estado,
                         'message': 'Ya existe un borrador o un intento pendiente de conciliación SAP.'}
-            detalle = _latest_detail(bloqueada)
-            linea = preview['payload']['DocumentLines'][0]
-            peso, _ = convertir_peso_guia_kg_a_unidad_linea_sap(
-                _dato_valor(bloqueada, CAMPO_PESO_INFORMADO_GUIA), linea['UoMCode'])
-            from apps.home.services.saldo_peso_guia import linea_guardada
-            try:
-                base = linea_guardada(bloqueada, linea['BaseEntry'], linea['ItemCode'])
-                if (_validar_destino_borrador_sbh(detalle) != linea['WarehouseCode']
-                        or _resolve_doc_entry(bloqueada, detalle) != linea['BaseEntry']
-                        or detalle.CDO_CCODIGO_SAP != linea['ItemCode']
-                        or (base is not None and base != linea['BaseLine'])
-                        or peso != _as_decimal(linea['Quantity'])):
-                    raise ValueError('La planificación o la guía cambió durante la preparación del borrador.')
-            except (ValueError, KeyError, TypeError) as exc:
-                return {'success': False, 'message': str(exc), 'status': estado}
+            if borrador_sbh:
+                detalle = _latest_detail(bloqueada)
+                linea = preview['payload']['DocumentLines'][0]
+                peso, _ = convertir_peso_guia_kg_a_unidad_linea_sap(
+                    _dato_valor(bloqueada, CAMPO_PESO_INFORMADO_GUIA), linea['UoMCode'])
+                from apps.home.services.saldo_peso_guia import linea_guardada
+                try:
+                    base = linea_guardada(bloqueada, linea['BaseEntry'], linea['ItemCode'])
+                    if (_validar_destino_borrador_sbh(detalle) != linea['WarehouseCode']
+                            or _resolve_doc_entry(bloqueada, detalle) != linea['BaseEntry']
+                            or detalle.CDO_CCODIGO_SAP != linea['ItemCode']
+                            or (base is not None and base != linea['BaseLine'])
+                            or peso != _as_decimal(linea['Quantity'])):
+                        raise ValueError('La planificación o la guía cambió durante la preparación del borrador.')
+                except (ValueError, KeyError, TypeError) as exc:
+                    return {'success': False, 'message': str(exc), 'status': estado}
             _save_guide_send_log(citacion, user, success=False, company_db=config.company_db,
                                  sap_username=config.username, payload=preview['payload'],
                                  sap_error={'error': 'Creación pendiente de confirmar en SAP.', 'outcome_unknown': True})
@@ -3434,7 +3526,7 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         sap_response = client.post_draft(preview["payload"])
         status_code = sap_response.get("status_code")
         response_payload = sap_response.get("data") or {}
-        if borrador_sbh and not _clean_int(response_payload.get('DocEntry')):
+        if registrar_intento and not _clean_int(response_payload.get('DocEntry')):
             raise SapServiceLayerProbeError('SAP no informó DocEntry. Conciliar la creación antes de reintentar.')
         aviso = preview.get('aviso_transporte', '')
         if borrador_sbh:
@@ -3451,7 +3543,8 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
         print(json.dumps(response_payload, indent=2, ensure_ascii=False))
     except HTTPError as exc:
         error_data = _extract_sap_error(exc)
-        if borrador_sbh and post_iniciado and (not error_data.get('status_code') or int(error_data['status_code']) >= 500):
+        codigo = _clean_int(error_data.get('status_code'))
+        if registrar_intento and post_iniciado and (not codigo or codigo == 408 or codigo >= 500):
             error_data['outcome_unknown'] = True
         print("[Borrador SAP][Peso guia][Enviar QA] Error SAP:")
         print(json.dumps(error_data, indent=2, ensure_ascii=False))
@@ -3479,9 +3572,9 @@ def send_goods_receipt_draft_from_peso_guia_to_sap(
                 sap_error=error_data,
             ),
         }
-    except SapServiceLayerProbeError as exc:
+    except (SapServiceLayerProbeError, RequestException, TimeoutError) as exc:
         error_data = {"error": str(exc)}
-        if borrador_sbh and post_iniciado:
+        if registrar_intento and post_iniciado:
             error_data['outcome_unknown'] = True
         print(json.dumps(error_data, indent=2, ensure_ascii=False))
         _save_guide_send_log(
@@ -3570,7 +3663,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
 
     pendiente = _bloqueo_ingreso_directo(citacion)
     if pendiente:
-        return pendiente
+        return _conciliar_recepcion_por_referencia(citacion, user, pendiente['status'])
 
     preview = build_purchase_delivery_note_prosesa_contenedor_piso_1(citacion)
     if preview.get("errors") or not preview.get("payload"):
@@ -3654,8 +3747,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
         response_payload = response.get("data") or {}
         aviso_ticket = ''
         if not _clean_int(response_payload.get('DocEntry')):
-            return {'success': False, 'outcome_unknown': True,
-                    'message': 'SAP no informó DocEntry. Concilie el ingreso antes de reintentar.'}
+            raise SapServiceLayerProbeError('SAP no informo DocEntry. Concilie antes de reintentar.')
         if 'U_NXTicket' in preview['payload']['DocumentLines'][0]:
             # Tras un POST aceptado se debe conservar el DocEntry incluso si falla su lectura.
             try:
@@ -3699,7 +3791,7 @@ def send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(
             "preview": preview,
             "endpoint": "/PurchaseDeliveryNotes",
         }
-    except SapServiceLayerProbeError as exc:
+    except (SapServiceLayerProbeError, RequestException, TimeoutError) as exc:
         error_data = {"message": str(exc), "outcome_unknown": post_iniciado}
         _save_purchase_delivery_note_piso_1_log(
             citacion,

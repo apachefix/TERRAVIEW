@@ -109,6 +109,7 @@ class Cierre40146ConciliacionTests(TransactionTestCase):
 
         # Reconstruimos el snapshot histórico del intento, antes de la correcci?n del viaje.
         historico = s.construir(self.citacion, final=True, requiere_apertura=False)
+        historico.pop('Reference2', None)
         historico['Comments'] = f'TerraView SBH ingreso {self.registro.clave}'
         linea = historico['DocumentLines'][0]
         self.registro.preparacion['lote_automatico_cierre'] = {
@@ -167,6 +168,9 @@ class Cierre40146ConciliacionTests(TransactionTestCase):
         respuesta = self.cerrar()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self._confirmado()
+        self.assertIn("Comments eq 'TerraView SBH ingreso ", next(
+            llamada.args[0] for llamada in self.client_sap.get_json.call_args_list
+            if llamada.args[0].startswith('PurchaseDeliveryNotes?')))
         self.assertEqual(self.registro.pk, 24)
         self.assertEqual(self.registro.preparacion['borrador_docentry'], 3593)
         self.assertEqual(self.registro.preparacion['historial_cierre'][0], self.evento_original)
@@ -204,6 +208,9 @@ class Cierre40146ConciliacionTests(TransactionTestCase):
         respuesta = self.cerrar()
         self.assertEqual(respuesta.status_code, 200, respuesta.content)
         self._confirmado()
+        self.assertIn("Comments eq 'TerraView SBH ingreso ", next(
+            llamada.args[0] for llamada in self.client_sap.get_json.call_args_list
+            if llamada.args[0].startswith('PurchaseDeliveryNotes?')))
         self.assertEqual(self.registro.pk, 24)
         self.assertEqual(self.registro.preparacion['borrador_estado'], 'CONFIRMADO')
         self.assertEqual(self.registro.preparacion['borrador_docentry'], 3593)
@@ -218,7 +225,9 @@ class Cierre40146ConciliacionTests(TransactionTestCase):
         self.assertEqual(payload['DocumentLines'][0]['BaseEntry'], 8122)
         self.assertEqual(payload['DocumentLines'][0]['WarehouseCode'], 'TK01')
         self.assertEqual(payload['FolioNumber'], 60178)
-        self.assertEqual(payload['Comments'], self.evento_original['payload']['Comments'])
+        self.assertNotIn('Comments', payload)
+        self.assertEqual(payload['Reference2'], f'TV{self.citacion.pk}')
+        self.assertIn('Comments', self.evento_original['payload'])
         self.assertEqual(self.registro.preparacion['historial_cierre'][0], self.evento_original)
         self.client_sap.patch_json.assert_called_once()
         self.client_sap.post_json.assert_called_once()

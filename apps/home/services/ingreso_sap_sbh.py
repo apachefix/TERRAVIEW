@@ -626,12 +626,47 @@ def _construir_trasvasije(citacion, registro, draft, client):
     return payload
 
 
-def _ingreso_vinculado_trasvasije(draft_id, referencia):
+def _campo_referencia(payload):
+    # La intencion persistida decide como recuperar envios anteriores al cambio.
+    if str(payload.get('Comments') or '').startswith(('TerraView SBH borrador ', 'TerraView SBH ingreso ')):
+        return 'Comments'
+    ref = payload.get('Reference2') or ''
+    if not isinstance(ref, str) or not ref.startswith('TV') or not ref[2:].isdigit() or len(ref) > 11:
+        raise ValueError('Falta la referencia del intento SAP. Concilie antes de continuar.')
+    return 'Reference2'
+
+
+def _filtro_referencia(payload):
+    campo = _campo_referencia(payload)
+    valor = payload[campo].replace("'", "''")
+    return f"{campo} eq '{valor}'"
+
+
+def _coincide_referencia(documento, payload):
+    campo = _campo_referencia(payload)
+    return documento.get(campo) == payload[campo]
+
+
+def _buscar_ingresos(client, payload, contexto):
+    consulta = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=" + _filtro_referencia(payload), contexto)
+    filas = consulta.get('value')
+    if (not isinstance(filas, list) or len(filas) > 1
+            or consulta.get('odata.nextLink') or consulta.get('@odata.nextLink')):
+        raise ValueError('Resultado de ingreso ambiguo o incompleto. Requiere conciliacion manual.')
+    if filas and (not isinstance(filas[0], dict) or not str(filas[0].get('DocEntry') or '').isdigit()
+                  or int(filas[0]['DocEntry']) <= 0):
+        raise ValueError('Ingreso SAP sin DocEntry. Requiere conciliacion manual.')
+    return filas
+
+
+def _ingreso_vinculado_trasvasije(draft_id, payload):
     """Busca también por draftKey, incluso si el ingreso tiene otra referencia."""
     from apps.home import sap_di_api
+    campo = _campo_referencia(payload)
+    columna = 'Ref2' if campo == 'Reference2' else 'Comments'
     filas = sap_di_api._rows(
-        'SELECT "DocEntry", "draftKey", "CANCELED", "Comments" FROM "OPDN" '
-        'WHERE "draftKey" = ? OR "Comments" = ?', [int(draft_id), referencia], empresa_id=2,
+        'SELECT "DocEntry", "draftKey", "CANCELED", "Comments", "Ref2" FROM "OPDN" '
+        f'WHERE "draftKey" = ? OR "{columna}" = ?', [int(draft_id), payload[campo]], empresa_id=2,
     )
     if not isinstance(filas, list) or len(filas) > 1:
         raise ValueError('No se pudo verificar de forma inequívoca si el borrador ya tiene un ingreso. Concilie.')
@@ -639,7 +674,7 @@ def _ingreso_vinculado_trasvasije(draft_id, referencia):
         return None
     fila = filas[0]
     if (fila.get('draftKey') != int(draft_id) or fila.get('CANCELED') != 'N'
-            or fila.get('Comments') != referencia or not fila.get('DocEntry')):
+            or fila.get(columna) != payload[campo] or not fila.get('DocEntry')):
         raise ValueError(f'El borrador SAP #{draft_id} tiene un ingreso o referencia existente '
                          f'(DocEntry {fila.get("DocEntry")}). Concilie antes de continuar.')
     return int(fila['DocEntry'])
@@ -655,7 +690,7 @@ def _errores_documento_trasvasije(documento, intento, *, borrador=False):
     fecha = intento.payload['DocumentLines'][0].get('U_NXFlote')
     if fecha and (len(lineas) != 1 or str(lineas[0].get('U_NXFlote') or '')[:10] != str(fecha)[:10]):
         errores.append('Línea: U_NXFlote (fecha de vencimiento)')
-    if documento.get('Comments') != intento.payload['Comments']:
+    if not _coincide_referencia(documento, intento.payload):
         errores.append('La referencia del intento no coincide.')
     if borrador and (sap._clean_int(documento.get('DocEntry')) != int(intento.preparacion['borrador_docentry'])
                      or documento.get('DocumentStatus') != 'bost_Open'):
@@ -958,8 +993,8 @@ def preparar(citacion, accion):
     if accion == 'calidad' and not (requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion)):
         raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
     payload = construir_borrador(citacion)
+    payload['Reference2'] = sap.referencia_recepcion_sbh(citacion)
     validar_destino(citacion, payload)
-    payload['Comments'] = f'TerraView SBH borrador {registro.clave}'
     prep['payload'] = payload
     prep['token'] = huella(payload)
     registro.preparacion = prep
@@ -1110,8 +1145,7 @@ def generar_borrador_por_calidad(citacion, usuario):
 
 
 def verificar_duplicados_borrador(client, registro, payload):
-    referencia_ingreso = f'TerraView SBH ingreso {registro.clave}'
-    filtro_ingreso = f"Comments eq '{referencia_ingreso}'"
+    filtro_ingreso = _filtro_referencia(payload) + f" or Comments eq 'TerraView SBH ingreso {registro.clave}'"
     proveedor = str(payload.get('CardCode') or '').strip().replace("'", "''")
     prefijo = str(payload.get('FolioPrefixString') or '').strip().replace("'", "''")
     folio = payload.get('FolioNumber')
@@ -1165,9 +1199,9 @@ def generar_borrador(citacion, usuario, token):
             if not confirmacion_documental_vigente(citacion, r) or not token or token != p.get('token'):
                 raise ValueError('Confirme destino y revise una nueva vista previa del borrador.')
             payload = construir_borrador(citacion)
+            payload['Reference2'] = sap.referencia_recepcion_sbh(citacion)
             if payload['DocumentLines'][0].get('WarehouseCode') != validar_estanque_confirmado(citacion, r):
                 raise ValueError('La bodega SAP difiere del estanque confirmado. Concilie antes de enviar.')
-            payload['Comments'] = f'TerraView SBH borrador {r.clave}'
             if huella(payload) != token:
                 raise ValueError('Los datos cambiaron. Revise una nueva vista previa.')
             p.pop('borrador_recorte_transporte', None)
@@ -1183,8 +1217,11 @@ def generar_borrador(citacion, usuario, token):
         if p.get('borrador_docentry'):
             doc = {'DocEntry': p['borrador_docentry'], 'DocNum': p.get('borrador_docnum')}
         else:
-            ref = p['borrador_payload']['Comments'].replace("'", "''")
-            consulta = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=Comments eq '"+ref+"'", 'Conciliar borrador SBH')
+            filtro = _filtro_referencia(p['borrador_payload'])
+            if nuevo:
+                # Un borrador creado antes del cambio puede seguir abierto en SAP.
+                filtro += f" or Comments eq 'TerraView SBH borrador {r.clave}'"
+            consulta = client.get_json("Drafts?$select=DocEntry,DocNum&$filter=" + filtro, 'Conciliar borrador SBH')
             existentes = consulta.get('value')
             if not isinstance(existentes, list):
                 raise ValueError('No se pudo verificar si existe un borrador con la referencia SAP.')
@@ -1219,6 +1256,14 @@ def generar_borrador(citacion, usuario, token):
         if any(l.get('BatchNumbers') for l in guardado.get('DocumentLines', [])):
             raise ValueError('El borrador contiene lotes inesperados.')
         errores = verificar(guardado, p['borrador_payload'])
+        if not _coincide_referencia(guardado, p['borrador_payload']):
+            if (nuevo and reutilizado and not guardado.get('Reference2')
+                    and guardado.get('Comments') == f'TerraView SBH borrador {r.clave}'):
+                # Se recupero el POST anterior por UUID. Conservar su identidad historica.
+                p['borrador_payload'].pop('Reference2', None)
+                p['borrador_payload']['Comments'] = guardado['Comments']
+            else:
+                errores.append('Referencia del borrador')
         if errores:
             raise ValueError('Borrador sin verificar: ' + '; '.join(errores))
         p.update(borrador_estado='CONFIRMADO', borrador_respuesta=guardado,
@@ -1245,12 +1290,14 @@ def generar_borrador(citacion, usuario, token):
     return {**presentacion(citacion), 'reused': reutilizado}
 
 
-def _verificar_vinculo_conversion(draft_id, docentry, referencia):
+def _verificar_vinculo_conversion(draft_id, docentry, payload):
     from apps.home import sap_di_api
 
     get_sap_company_db(2)
+    campo = _campo_referencia(payload)
+    columna = 'Ref2' if campo == 'Reference2' else 'Comments'
     filas = sap_di_api._rows(
-        'SELECT P."DocEntry", P."draftKey", P."CANCELED", P."Comments", D."DocStatus" '
+        'SELECT P."DocEntry", P."draftKey", P."CANCELED", P."Comments", P."Ref2", D."DocStatus" '
         'FROM "OPDN" P LEFT JOIN "ODRF" D ON D."DocEntry" = P."draftKey" '
         'WHERE P."draftKey" = ? OR P."DocEntry" = ?',
         [int(draft_id), int(docentry)],
@@ -1260,7 +1307,7 @@ def _verificar_vinculo_conversion(draft_id, docentry, referencia):
         raise ValueError('El ingreso vinculado al borrador no está disponible o es ambiguo.')
     fila = filas[0]
     if (fila['DocEntry'] != int(docentry) or fila['draftKey'] != int(draft_id)
-            or fila['CANCELED'] != 'N' or fila['DocStatus'] != 'C' or fila['Comments'] != referencia):
+            or fila['CANCELED'] != 'N' or fila['DocStatus'] != 'C' or fila.get(columna) != payload[campo]):
         raise ValueError('El ingreso SAP no coincide con el borrador cerrado y la referencia del cierre.')
 
 
@@ -1304,15 +1351,17 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
     _validar_destino_registro(c, registro)
     draft_id = registro.preparacion.get('borrador_docentry')
     referencia = f'TerraView SBH ingreso {registro.clave}'
+    referencia_actual = sap.referencia_recepcion_sbh(c)
     if (registro.estado != 'INCIERTO' or registro.docentry or not draft_id
-            or registro.payload.get('Comments') != referencia):
+            or (registro.payload.get('Comments') != referencia
+                and registro.payload.get('Reference2') != referencia_actual)):
         raise ValueError('No existe un intento incierto sin ingreso y con borrador asociado que se pueda reintentar.')
     draft_id = int(draft_id)
     client = SapServiceLayerClient(load_config(c.EP_NID_id))
     try:
         client.login()
         consulta = client.get_json(
-            "PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'",
+            "PurchaseDeliveryNotes?$select=DocEntry&$filter=" + _filtro_referencia(registro.payload),
             'Verificar ausencia de ingreso para reintento SBH')
         ingresos = consulta.get('value')
         if not isinstance(ingresos, list) or consulta.get('odata.nextLink') or consulta.get('@odata.nextLink'):
@@ -1320,8 +1369,8 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
         if ingresos:
             raise ValueError('Existe un ingreso SAP con esa referencia. Concilie su DocEntry antes de reintentar.')
         vinculados = sap_di_api._rows(
-            'SELECT "DocEntry", "draftKey", "Comments" FROM "OPDN" WHERE "draftKey" = ? OR "Comments" = ?',
-            [draft_id, referencia], empresa_id=2,
+            'SELECT "DocEntry", "draftKey" FROM "OPDN" WHERE "draftKey" = ? OR "Comments" = ? OR "Ref2" = ?',
+            [draft_id, referencia, referencia_actual], empresa_id=2,
         )
         if not isinstance(vinculados, list):
             raise ValueError('No se pudo verificar la ausencia de ingreso por borrador.')
@@ -1424,7 +1473,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     raise ValueError('El registro de creación del borrador cambió. Concilie antes del cierre de Trasvasije.')
                 intento.preparacion.update(flujo_cierre=FLUJO_CIERRE_TRASVASIJE, borrador_docentry=draft_id,
                                            borrador_payload=deepcopy(draft_trasvasije['request_json']))
-                referencia_trasvasije = f'TerraView SBH ingreso {intento.clave}'
+                referencia_trasvasije = intento.payload or {'Reference2': sap.referencia_recepcion_sbh(c)}
                 vinculado = _ingreso_vinculado_trasvasije(draft_id, referencia_trasvasije)
                 if vinculado:
                     if not intento.payload or (intento.docentry and intento.docentry != vinculado):
@@ -1449,12 +1498,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 # primero evita reconstruirlo o tratar su propio lote como ajeno.
                 client.login()
                 sesion_iniciada = True
-                referencia_previa = intento.payload['Comments'].replace("'", "''")
-                existentes = client.get_json(
-                    "PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia_previa + "'",
-                    'Conciliación previa del lote automático SBH').get('value', [])
-                if len(existentes) > 1:
-                    raise ValueError('Hay varios ingresos con la referencia. Requiere conciliación manual.')
+                existentes = _buscar_ingresos(client, intento.payload, 'Conciliacion previa del lote automatico SBH')
                 if existentes:
                     docentry_conocido = int(existentes[0]['DocEntry'])
                     intento.docentry = docentry_conocido
@@ -1526,7 +1570,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         }
                     elif intento.preparacion.get('lote_automatico_cierre'):
                         raise ValueError('La gestión de lotes del artículo cambió. Concilie el lote reservado antes de continuar.')
-                intento.payload['Comments'] = f'TerraView SBH ingreso {intento.clave}'
+                intento.payload.pop('Comments', None)
+                intento.payload['Reference2'] = sap.referencia_recepcion_sbh(c)
                 if not trasvasije:
                     sbh_transporte.aplicar_recorte_borrador(intento.payload, intento.preparacion)
                     validar_destino(c, intento.payload)
@@ -1540,10 +1585,9 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
         fase = 'conciliacion'
         if not sesion_iniciada:
             client.login()
-        referencia = intento.payload['Comments'].replace("'", "''")
-        encontrados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Conciliación de ingreso SBH').get('value', [])
-        if len(encontrados) > 1:
-            raise ValueError('Hay varios ingresos con la referencia. Requiere conciliación manual.')
+        encontrados = _buscar_ingresos(client, intento.payload, 'Conciliacion de ingreso SBH')
+        if encontrados and intento.docentry and int(encontrados[0]['DocEntry']) != int(intento.docentry):
+            raise ValueError('La referencia corresponde a otro DocEntry. Concilie antes de continuar.')
         if intento.docentry:
             docentry = intento.docentry
         elif encontrados:
@@ -1582,6 +1626,10 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 sbh_transporte.verificar_borrador(draft, intento.payload)
             actualizacion = deepcopy(intento.payload)
             actualizacion.pop('Series', None)
+            actualizacion.pop('Comments', None)
+            # Un PATCH sobre un borrador previo conserva el comentario almacenado en SAP.
+            if draft.get('Reference2') and draft['Reference2'] != actualizacion.get('Reference2'):
+                raise ValueError('El borrador tiene otra referencia SAP. Concilie antes de continuar.')
             fase = 'validacion_comercial'
             esperado_valorizacion = _condiciones_comerciales(client, intento.payload)
             _verificar_comerciales(actualizacion, esperado_valorizacion, neto=False)
@@ -1597,6 +1645,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             fase = 'verificacion_borrador'
             borrador_actualizado = (draft if ya_actualizado else
                 client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH'))
+            if not _coincide_referencia(borrador_actualizado, intento.payload):
+                raise ValueError('El borrador no conserva la referencia del cierre. Concilie antes de convertir.')
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
             sbh_transporte.verificar_borrador(borrador_actualizado, intento.payload)
             sap.verificar_ticket(borrador_actualizado, intento.payload)
@@ -1619,7 +1669,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 intento.preparacion.pop('borrador_diferencias_transporte', None)
                 INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(preparacion=intento.preparacion)
             fase = 'conciliacion_previa_conversion' if trasvasije else 'conversion_borrador'
-            vinculado = _ingreso_vinculado_trasvasije(draft_id, intento.payload['Comments']) if trasvasije else None
+            vinculado = _ingreso_vinculado_trasvasije(draft_id, intento.payload) if trasvasije else None
             if vinculado:
                 docentry = vinculado
             else:
@@ -1633,11 +1683,11 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                     docentry_conocido = int(respuesta_docentry)
                     INGRESO_SAP_SBH.objects.filter(pk=intento.pk).update(docentry=docentry_conocido)
                 fase = 'verificacion_ingreso'
-                creados = client.get_json("PurchaseDeliveryNotes?$select=DocEntry&$filter=Comments eq '" + referencia + "'", 'Recuperar ingreso convertido').get('value', [])
+                creados = _buscar_ingresos(client, intento.payload, 'Recuperar ingreso convertido')
                 if len(creados) != 1:
                     raise ValueError('Conversión respondida; ingreso pendiente de conciliación. No repetir POST.')
                 docentry = creados[0]['DocEntry']
-                if trasvasije and docentry_conocido and int(docentry) != docentry_conocido:
+                if docentry_conocido and int(docentry) != docentry_conocido:
                     raise ValueError('SAP informó referencias distintas del ingreso convertido. Concilie antes de continuar.')
         # Conservar el identificador antes de cualquier lectura o validación que
         # pueda fallar. Un documento materializado nunca habilita otro POST.
@@ -1659,13 +1709,15 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
         # sin reescribir ese payload ni su intento anterior.
         errores = (_errores_documento_trasvasije(documento, intento) if trasvasije else
                    verificar(documento, intento.payload, sui_comun=sui_comun, lote_automatico=automatico))
-        if trasvasije and sap._clean_int(documento.get('DocEntry')) != docentry_conocido:
+        if not trasvasije and not _coincide_referencia(documento, intento.payload):
+            errores.append('La referencia del ingreso no coincide.')
+        if sap._clean_int(documento.get('DocEntry')) != docentry_conocido:
             errores.append('DocEntry del ingreso distinto del esperado.')
         if errores:
             raise ValueError('Ingreso creado, verificación pendiente: ' + '; '.join(errores))
         draft_id = intento.preparacion.get('borrador_docentry')
         if draft_id:
-            _verificar_vinculo_conversion(draft_id, docentry, intento.payload['Comments'])
+            _verificar_vinculo_conversion(draft_id, docentry, intento.payload)
         advertencias = diferencias_elaboracion(documento, intento.payload)
         preparacion = {**intento.preparacion, 'valorizacion_esperada': esperado_valorizacion,
             'verificacion_valorizacion': {'verificada': True, 'docentry': docentry,

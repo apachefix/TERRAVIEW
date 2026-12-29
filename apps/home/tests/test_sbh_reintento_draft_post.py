@@ -37,8 +37,8 @@ class SapReintentoSimulado(SapSimulado):
                     'DiscountPercent': 0, 'DocumentLines': [dict(self.linea)]}
         if path == "Warehouses('TK03')":
             return {'WarehouseCode': 'TK03', 'Inactive': 'tNO'}
-        if path.startswith('Drafts?') and 'Comments eq' in path and self.visible and self.draft:
-            if self.draft['Comments'] in path:
+        if path.startswith('Drafts?') and 'Reference2 eq' in path and self.visible and self.draft:
+            if self.draft['Reference2'] in path:
                 return {'value': [{'DocEntry': self.docentry, 'DocNum': self.docentry}]}
         if '?' in path:
             return {'value': []}
@@ -135,7 +135,8 @@ class ReintentoDraftEstanquePostTests(TransactionTestCase):
         self.assertEqual(prep['borrador_estado'], estado, prep.get('borrador_error'))
         self.assertEqual(len(self.remote.envios), 1)
         self.assertEqual(self.remote.envios[0], (False, True, 'ENVIANDO', prep['borrador_payload']))
-        self.assertEqual(prep['borrador_payload']['Comments'], f'TerraView SBH borrador {self.registro.clave}')
+        self.assertNotIn('Comments', prep['borrador_payload'])
+        self.assertEqual(prep['borrador_payload']['Reference2'], f'TV{self.ci.pk}')
         self.assertEqual(INGRESO_SAP_SBH.objects.filter(CI_NID=self.ci).count(), 1)
         self.assertIsNone(self.registro.docentry)
         self.assertEqual(views.obtener_paso_activo_operacion(self.ci)[0], views.PASO_RESULTADO_CALIDAD)

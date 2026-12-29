@@ -49,6 +49,9 @@ class SapSimulado:
 
     def get_json(self, path, context):
         self.lecturas.append(path)
+        if path.startswith('Drafts?') and self.draft and 'Reference2 eq' in path:
+            assert self.draft['Reference2'] in path
+            return {'value': [{'DocEntry': self.docentry}]}
         if path == 'PurchaseOrders(6866)':
             return {'DocEntry': 6866, 'CardCode': 'P0001', 'DocCurrency': 'USD',
                     'DiscountPercent': 3, 'DocumentLines': [deepcopy(self.linea)]}
@@ -66,7 +69,7 @@ class SapSimulado:
     def post_draft(self, payload):
         self.posts.append(deepcopy(payload))
         assert self.draft is None, 'Borrador duplicado'
-        self.draft = {**deepcopy(payload), 'DocEntry': self.docentry, 'DocNum': self.docentry, 'DocumentStatus': 'bost_Open'}
+        self.draft = {**deepcopy(payload), 'Cancelled': 'tNO', 'DocEntry': self.docentry, 'DocNum': self.docentry, 'DocumentStatus': 'bost_Open'}
         self.calcular_neto()
         if self.perder_creacion:
             raise SapServiceLayerProbeError('Respuesta POST perdida')
@@ -206,6 +209,8 @@ class RecepcionBorradorSbhTests(TestCase):
         self.assertEqual(creacion.status_code, 200, creacion.content)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['Quantity'], 20 if unidad == 'MT' else 20000)
         self.assertEqual(self.remote.draft['DocumentLines'][0]['UoMCode'], unidad)
+        self.assertNotIn('Comments', self.remote.draft)
+        self.assertEqual(self.remote.draft['Reference2'], f'TV{self.citacion.pk}')
         self.assertEqual(self.remote.draft['DocumentLines'][0]['WarehouseCode'], destino)
         self.assertEqual(views.obtener_peso_informado_guia(self.citacion), '20000')
         self.assertNotEqual(self.crear(almacen, destino).status_code, 200)
@@ -539,7 +544,11 @@ class RecepcionBorradorSbhTests(TestCase):
         self.remote.perder_creacion = True
         self.assertNotEqual(self.crear('CISTERNA', 'CISTER18').status_code, 200)
         self.assertTrue(sap.get_goods_receipt_draft_guide_status(self.citacion)['outcome_unknown'])
-        self.assertNotEqual(self.crear('CISTERNA', 'CISTER18').status_code, 200)
+        self.assertNotIn('Comments', self.remote.posts[0])
+        self.assertEqual(self.remote.posts[0]['Reference2'], f'TV{self.citacion.pk}')
+        respuesta = self.crear('CISTERNA', 'CISTER18')
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertEqual(sap.get_goods_receipt_draft_guide_status(self.citacion)['docentry'], self.remote.docentry)
         self.assertEqual(len(self.remote.posts), 1)
 
     def test_destino_invalido_y_saldo_reducido_antes_de_crear(self):

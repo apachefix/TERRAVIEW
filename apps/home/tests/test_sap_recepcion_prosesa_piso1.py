@@ -408,6 +408,8 @@ class ProsesaContenedorPiso1BuilderTests(SimpleTestCase):
         self.assertFalse(preview["errors"])
         self.assertEqual(preview["endpoint"], "/PurchaseDeliveryNotes")
         self.assertEqual(preview["document_type"], "PurchaseDeliveryNotes")
+        self.assertNotIn("Comments", payload)
+        self.assertEqual(payload['Reference2'], f'TV{citation().pk}')
         self.assertNotIn("DocObjectCode", payload)
         self.assertEqual(line["BaseType"], 22)
         self.assertEqual(line["BaseEntry"], 6880)
@@ -710,6 +712,49 @@ class ProsesaContenedorPiso1SenderTests(SimpleTestCase):
         self.assertTrue(save_log.call_args_list[0].kwargs["sap_error"]["outcome_unknown"])
         self.assertEqual(save_log.call_args_list[0].kwargs['payload'], self.payload)
         self.assertTrue(save_log.call_args.kwargs["success"])
+
+    def test_directo_respuesta_perdida_recupera_docentry_sin_segundo_post(self):
+        self.payload.update(Reference2=f'TV{self.citacion.pk}', FolioNumber=12345, FolioPrefixString='GD')
+        sap_recepcion.incluir_ticket_sal(self.payload['DocumentLines'][0], '000092')
+        doc = dict(self.payload, DocEntry=20528, Cancelled='tNO', Comments='Detalle comercial del pedido')
+        client = MagicMock()
+        client.post_purchase_delivery_note.side_effect = TimeoutError('Respuesta perdida')
+        client.get_json.side_effect = [
+            {'value': []}, {'value': [{'DocEntry': 20528}, {'DocEntry': 20529}]},
+            {'value': [{'DocEntry': 20528}]}, dict(doc, CardCode='OTRO'),
+            {'value': [{'DocEntry': 20528}]}, doc,
+        ]
+        config = SimpleNamespace(company_db='TEST', username='test')
+        estado = {}
+
+        def guardar(*args, **kw):
+            estado.update(company_db=kw['company_db'], request_json=kw['payload'],
+                          outcome_unknown=bool((kw.get('sap_error') or {}).get('outcome_unknown')),
+                          sent=kw['success'], docentry=(kw.get('response') or {}).get('DocEntry'))
+
+        def log(*args, **kwargs):
+            if estado and not kwargs.get('completed_only'):
+                return SimpleNamespace(OPL_COBSERVACION=json.dumps({'sap_error': {'outcome_unknown': True}}))
+
+        def enviar():
+            return sap_recepcion.send_purchase_delivery_note_prosesa_contenedor_piso_1_to_sap(self.citacion, self.user)
+        with patch.object(sap_recepcion, '_purchase_delivery_note_piso_1_log', side_effect=log), \
+             patch.object(sap_recepcion, 'get_purchase_delivery_note_prosesa_piso_1_status', side_effect=lambda c: dict(estado)), \
+             patch.object(sap_recepcion, '_save_purchase_delivery_note_piso_1_log', side_effect=guardar), \
+             patch.object(sap_recepcion, 'build_purchase_delivery_note_prosesa_contenedor_piso_1',
+                          return_value={'payload': self.payload, 'source_data': {'lotes_apertura': True}}) as construir, \
+             patch.object(sap_recepcion, 'load_config', return_value=config), \
+             patch.object(sap_recepcion, 'SapServiceLayerClient', return_value=client):
+            self.assertFalse(enviar()['success'])
+            for _ in range(3):
+                self.assertTrue(enviar()['outcome_unknown'])
+            recuperado = enviar()
+        self.assertTrue(recuperado['success'], recuperado)
+        self.assertEqual(recuperado['status']['docentry'], 20528)
+        self.assertEqual(recuperado['response']['Comments'], doc['Comments'])
+        self.assertIn(f"Reference2 eq 'TV{self.citacion.pk}'", client.get_json.call_args_list[0].args[0])
+        construir.assert_called_once()
+        client.post_purchase_delivery_note.assert_called_once_with(self.payload)
 
     def test_respuesta_perdida_no_habilita_segundo_post_con_otro_folio(self):
         doc = {'payload': self.payload, 'sap_error': {'outcome_unknown': True}}

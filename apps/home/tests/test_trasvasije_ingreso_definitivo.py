@@ -124,7 +124,8 @@ class TrasvasijeIngresoDefinitivoTests(TransactionTestCase):
             if not self.remote.documento or not self.remote.visible:
                 return []
             return [{'DocEntry': self.remote.documento['DocEntry'], 'draftKey': self.remote.docentry,
-                     'CANCELED': 'N', 'DocStatus': 'C', 'Comments': self.remote.documento.get('Comments')}]
+                     'CANCELED': 'N', 'DocStatus': 'C', 'Comments': self.remote.documento.get('Comments'),
+                     'Ref2': self.remote.documento.get('Reference2')}]
         if '"DRF16"' in sql:
             return [{'DistNumber': b['BatchNumber'], 'DocEntry': self.remote.docentry, 'DocStatus': 'O', 'BaseEntry': 6866,
                      'BaseLine': 0, 'WhsCode': self.remote.bodega_hana['WhsCode']} for b in self.remote.draft['DocumentLines'][0].get('BatchNumbers', [])]

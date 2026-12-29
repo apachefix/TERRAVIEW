@@ -459,6 +459,8 @@ class ProsesaDocumentLineBuilderTests(SimpleTestCase):
     def test_camion_por_guia_no_inventa_ticket(self):
         preview, _, _ = self._build({})
         self.assertFalse(preview['errors'], preview['errors'])
+        self.assertNotIn('Comments', preview['payload'])
+        self.assertEqual(preview['payload']['Reference2'], f'TV{citation().pk}')
         self.assertNotIn('U_NXTicket', preview['payload']['DocumentLines'][0])
 
     def test_cantidad_mt_se_usa_directamente_sin_conversion(self):

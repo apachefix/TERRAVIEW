@@ -38,6 +38,7 @@ class CierreBorradorTests(TransactionTestCase):
             s.apertura.confirmar_sui(self.citacion, self.actor, '123456')
         for batch in self.payload['DocumentLines'][0]['BatchNumbers']:
             batch['U_SUI'] = '123456'
+        self.payload['Reference2'] = f'TV{self.citacion.pk}'
         self.client_sap.patch_json.return_value = {'status_code': 204}
         self.client_sap.post_json.return_value = {'status_code': 204, 'data': {}}
         # Estos cierres simulan el constructor y la lectura del SAL validado.
@@ -419,7 +420,7 @@ class CierreBorradorTests(TransactionTestCase):
         if ruta.startswith('Drafts?'):
             return {'value': []}
         if ruta == 'Drafts(700)':
-            return {'DocumentStatus': 'bost_Open', 'DocumentLines': self.payload['DocumentLines']}
+            return {'DocumentStatus': 'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines': self.payload['DocumentLines']}
         return dict(DocEntry=123, **self.client_sap.patch_json.call_args.args[1])
 
     def test_planificacion_si_exige_preparacion_y_envia_lotes_ajustados(self):
@@ -490,7 +491,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.patch_json.return_value = {'status_code': 204}
         self.client_sap.get_json.side_effect = lambda path, *args: (
             {'value': []} if '?' in path else
-            {'DocumentStatus': 'bost_Open', 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
+            {'DocumentStatus': 'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
         )
         with patch.object(s, 'validar_cierre'), patch.object(s, 'validar_destino'), \
              patch.object(s.apertura, 'requisito', return_value=False) as requiere, \
@@ -528,7 +529,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.get_json.side_effect=lambda path,*args: (
             {'value':[{'DocEntry':123}]} if path.startswith('PurchaseDeliveryNotes?') and self.client_sap.post_json.called
             else {'value':[]} if '?' in path
-            else {'DocumentStatus':'bost_Open', 'DocumentLines':copy.deepcopy(self.payload['DocumentLines'])} if path.startswith('Drafts(')
+            else {'DocumentStatus':'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines':copy.deepcopy(self.payload['DocumentLines'])} if path.startswith('Drafts(')
             else dict(DocEntry=123,DocNum=10,**copy.deepcopy(self.payload)))
         with patch.object(s,'validar_cierre'),patch.object(s,'validar_destino'), \
              patch.object(s.apertura, 'requisito', return_value=False), \
@@ -646,7 +647,7 @@ class CierreBorradorTests(TransactionTestCase):
     def test_conversion_incierta_no_repite(self):
         self.client_sap.post_json.side_effect=TimeoutError('Respuesta perdida')
         self.client_sap.get_json.side_effect=lambda path,*args: (
-            {'value':[]} if '?' in path else {'DocumentStatus':'bost_Open', 'DocumentLines':copy.deepcopy(self.payload['DocumentLines'])})
+            {'value':[]} if '?' in path else {'DocumentStatus':'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines':copy.deepcopy(self.payload['DocumentLines'])})
         with patch.object(s,'validar_cierre'),patch.object(s,'validar_destino'), \
              patch.object(s.apertura, 'requisito', return_value=False), \
              patch.object(s.sap,'get_goods_receipt_draft_guide_status',return_value={'sent':True,'docentry':700}):
@@ -661,7 +662,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.get_json.side_effect = lambda path, *args: (
             {'value': [{'DocEntry': 123}]} if path.startswith('PurchaseDeliveryNotes?') and self.client_sap.post_json.called
             else {'value': []} if '?' in path
-            else {'DocumentStatus': 'bost_Open', 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
+            else {'DocumentStatus': 'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
                 if path.startswith('Drafts(')
             else dict(DocEntry=123, DocNum=10, **copy.deepcopy(documento))
         )
@@ -696,7 +697,7 @@ class CierreBorradorTests(TransactionTestCase):
         self.client_sap.post_json.return_value = {'status_code': 204, 'data': {}}
         self.client_sap.get_json.side_effect = lambda path, *args: (
             {'value': []} if '?' in path
-            else {'DocumentStatus': 'bost_Open', 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
+            else {'DocumentStatus': 'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines': copy.deepcopy(self.payload['DocumentLines'])}
                 if path.startswith('Drafts(')
             else copy.deepcopy(self.payload)
         )
@@ -747,7 +748,7 @@ class CierreBorradorTests(TransactionTestCase):
                     return http
                 self.client_sap.get_json.side_effect = lambda path, *args: (
                     {'value': [{'DocEntry': 123}] if estado['visible'] else []} if path.startswith('PurchaseDeliveryNotes?')
-                    else {'DocumentStatus': 'bost_Open', 'DocumentLines': self.payload['DocumentLines']}
+                    else {'DocumentStatus': 'bost_Open', 'Reference2': self.payload['Reference2'], 'DocumentLines': self.payload['DocumentLines']}
                     if path == 'Drafts(700)' else copy.deepcopy(documento)
                 )
                 self.client_sap.post_json.side_effect = cliente_http.post_json

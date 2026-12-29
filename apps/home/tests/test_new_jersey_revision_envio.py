@@ -178,6 +178,8 @@ class RevisionEnvioNewJerseyTests(TestCase):
             if vez == 0:
                 self.assertIn('1000 kg', ingreso.json()['aviso_saldo'])
         self.sap_client.post_purchase_delivery_note.assert_called_once()
+        self.assertNotIn('Comments', self.posted)
+        self.assertEqual(self.posted['Reference2'], str(self.citacion.pk))
         linea = self.posted['DocumentLines'][0]
         self.assertEqual(linea['Quantity'], 20)
         self.assertEqual(sum(lote['Quantity'] for lote in linea['BatchNumbers']), 20)
