@@ -56,7 +56,19 @@ def contenedor(l):
     return codigos.pop()
 
 
-def validar_draft(registro, doc, *, posterior=False):
+def _validar_historico_40397(registro, doc, l):
+    # La cantidad previa corresponde al borrador abierto. El peso de cierre se valida tras el PATCH.
+    exigir('Reference2' in doc
+           and doc['Reference2'] in (None, '') and registro.CI_NID.EP_NID_id == 2
+           and registro.payload.get('Reference2') == 'TV40397' and registro.docentry is None,
+           'Referencia ajena o ausente.')
+    exigir(doc['CardCode'] == 'PE0105' and isinstance(doc.get('Comments'), str)
+           and doc['Comments'].strip()
+           and Decimal(str(l.get('Quantity') or 0)) == Decimal('21.61') and l['UoMCode'] == 'MT',
+           'No coincide la lectura histórica del borrador 3646.')
+
+
+def validar_draft(registro, doc, *, posterior=False, cliente=None):
     ci = registro.CI_NID_id
     intento, key, anterior, base, codigo, guia, _, _, sal, kg, lote = CASOS[ci]
     original = registro.preparacion['borrador_payload']
@@ -67,12 +79,22 @@ def validar_draft(registro, doc, *, posterior=False):
     exigir(doc['CardCode'] == original['CardCode'] and doc['FolioPrefixString'] == 'GD'
            and int(doc['FolioNumber']) == guia, 'Guía o proveedor diferente.')
     ref = 'TV' + str(ci)
-    exigir(doc.get('Reference2') == ref or (not posterior and not doc.get('Reference2')
-           and original.get('Comments') and doc.get('Comments') == original.get('Comments')),
-           'Referencia ajena o ausente.')
     l = linea(doc)
     validar_base(l, base)
     exigir(l['LineNum'] == 1 and contenedor(l) == codigo, 'LineNum o contenedor diferente.')
+    if ci == 40397:
+        referencia = doc.get('Reference2')
+        if referencia != ref:
+            exigir(not posterior and cliente is not None, 'Referencia ajena o ausente.')
+            _validar_historico_40397(registro, doc, l)
+        evidencia = registro.preparacion.get(MARCA, {}).get('sap', {})
+        if 'comentario' in evidencia:
+            exigir(servicio.huella(doc.get('Comments')) == evidencia['comentario'],
+                   'Cambió el comentario comercial del pedido.')
+    else:
+        exigir(doc.get('Reference2') == ref or (not posterior and not doc.get('Reference2')
+               and original.get('Comments') and doc.get('Comments') == original.get('Comments')),
+               'Referencia ajena o ausente.')
     if posterior:
         destino = linea(registro.payload)
         exigir(l.get('U_SUI') == destino.get('U_SUI') and l.get('U_SUI'), 'El SUI del cierre cambió.')
@@ -95,6 +117,8 @@ def validar_draft(registro, doc, *, posterior=False):
             exigir(leido == valor, 'Cambió el atributo de lote ' + k)
     else:
         exigir(not l.get('BatchNumbers') and not l.get('U_NXTicket'), 'Hay un cierre anterior en SAP.')
+        if cliente is not None:
+            sin_ingreso(registro, cliente)
     return l['LineNum']
 
 
@@ -124,10 +148,9 @@ def sin_ingreso(registro, cliente):
 
 
 def previo(registro, cliente):
-    sin_ingreso(registro, cliente)
     draft = registro.preparacion['borrador_docentry']
     actual = cliente.get_json(f'Drafts({int(draft)})', 'Lectura previa a recuperación SBH')
-    validar_draft(registro, actual)
+    validar_draft(registro, actual, cliente=cliente)
     return actual
 
 
@@ -214,6 +237,8 @@ def propuesta(c, usuario, motivo, *, confirmar=False, huella_previa=None):
             lotes_cierre=deepcopy(preparado), creacion=servicio.huella(inicial),
             sap={'docentry':evidencia['DocEntry'],'linea':linea(evidencia)['LineNum'],'base':objetivo,
                  'huella':servicio.huella(evidencia),'ingresos':[]})
+        if ci == 40397:
+            auditoria['sap']['comentario'] = servicio.huella(evidencia.get('Comments'))
         firma = servicio.huella({
             'cita':ci,'intento':r.pk,'operador':usuario.pk,'motivo':motivo,'actualizado':r.actualizado.isoformat(),
             'plan':plan.DO_CVALOR,'apertura':apertura.DO_CVALOR,'payload':r.payload,

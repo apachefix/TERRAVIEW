@@ -1388,6 +1388,9 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
         if vinculados:
             raise ValueError('Existe un ingreso vinculado al borrador. Concilie su DocEntry antes de continuar.')
         draft = client.get_json(f'Drafts({draft_id})', 'Verificar borrador abierto para reintento SBH')
+        if c.pk == 40397 and 'recuperacion_sbh_importacion_v1' in registro.preparacion:
+            from . import recuperacion_sbh
+            recuperacion_sbh.validar_draft(registro, draft, cliente=client)
         if (str(draft.get('DocEntry')) != str(draft_id) or draft.get('DocumentStatus') != 'bost_Open'
                 or str(draft.get('DocObjectCode')) not in ('20', 'oPurchaseDeliveryNotes')):
             raise ValueError('El borrador asociado no esta abierto. Concilie antes de reintentar.')
@@ -1639,8 +1642,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             if recuperado:
                 from . import recuperacion_sbh as recuperacion
                 recuperacion.vigente(intento)
-                recuperacion.sin_ingreso(intento, client)
-                numero = recuperacion.validar_draft(intento, draft)
+                numero = recuperacion.validar_draft(intento, draft, cliente=client)
                 if linea_final.get('LineNum') != numero:
                     raise ValueError('Cambió el LineNum conciliado. Detenga el cierre.')
             actualizacion = deepcopy(intento.payload)
