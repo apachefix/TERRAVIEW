@@ -73,6 +73,13 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
             ET_NID=etapa, SE_NPASO=1, SE_BHABILITADO=True,
         )
 
+    def setUp(self):
+        catalogo = patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+            {'WhsCode': 'TK18', 'WhsName': 'Estanque 18', 'Inactive': 'N'},
+        ])
+        self.catalogo = catalogo.start()
+        self.addCleanup(catalogo.stop)
+
     def test_sbh_oculta_patio_lf_y_conserva_flujos_vigentes(self):
         codigos = set(views.queryset_secuencias_recepcion_sbh_por_flujo(
             2, 'INGRESO_MERCADERIA'
@@ -193,7 +200,11 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         consultar_proveedores.assert_not_called()
         consultar_pedido.assert_not_called()
 
-    def test_subflujos_persisten_documentos_editados_y_descartan_guia(self):
+    @patch('apps.home.services.contenedor_estanque.lineas_articulo', return_value=[{
+        'line_num': 0, 'contenedor': 'CONT-CORREGIDO', 'contenedor_alternativo': '',
+        'conflicto_contenedor': False, 'disponible': True,
+    }])
+    def test_subflujos_persisten_documentos_editados_y_descartan_guia(self, detalle_sap):
         secuencia_estanque = SECUENCIA.objects.get(
             EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH'
         )
@@ -259,7 +270,11 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         consultar_pedido.assert_not_called()
         self.assertEqual(consultar_saldo.call_count, 3)
 
-    def test_lote_heterogeneo_resuelve_y_persiste_cada_linea_independiente(self):
+    @patch('apps.home.services.contenedor_estanque.lineas_articulo', return_value=[{
+        'line_num': 0, 'contenedor': 'CONT-1', 'contenedor_alternativo': '',
+        'conflicto_contenedor': False, 'disponible': True,
+    }])
+    def test_lote_heterogeneo_resuelve_y_persiste_cada_linea_independiente(self, detalle_sap):
         proveedor_2 = SOCIONEGOCIO.objects.create(
             EP_NID=self.sbh, SN_CTIPO='S', SN_CCODIGO_SAP='P003',
             SN_CRAZONSOCIAL='Proveedor C', SN_CRUT='33333333-3',
@@ -344,7 +359,11 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
             self.assertEqual(detalle.CDO_CBOOKING, f'BOOK-{indice}')
             self.assertEqual(detalle.CDO_CBL_CONTENEDOR, f'CONT-{indice}')
 
-    def test_ambiguedad_indica_citacion_y_aborta_lote_completo(self):
+    @patch('apps.home.sap_di_api._rows')
+    def test_articulo_sin_linea_indica_citacion_y_aborta_lote_completo(self, filas_sap):
+        filas_sap.side_effect = [[dict(
+            self._filas_estanque()[0], DocNum=45001, DocEntry=701, ItemCode='ITEM-26',
+        )], []]
         secuencia = SECUENCIA.objects.get(
             EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH'
         )
@@ -365,12 +384,12 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         })
         request.user = self.usuario
         antes = (PLANIFICACION.objects.count(), CITACION.objects.count())
-        with patch.object(views, 'Verificar_empresa', return_value=2), \
-             patch.object(views, 'consultar_saldo_linea_pedido_sap', side_effect=[
-                 {'DocStatus': 'O', 'DocEntry': 701, 'DocNum': 45001, 'LineNum': 0,
-                  'ItemCode': 'ITEM-26', 'OpenQty': '10'},
-                 ValueError('No se pudo identificar una línea SAP única para planificar.'),
-             ]):
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, 'consultar_saldo_linea_pedido_sap', return_value={
+                'DocStatus': 'O', 'DocEntry': 701, 'DocNum': 45001, 'LineNum': 0,
+                'ItemCode': 'ITEM-26', 'OpenQty': '10',
+            },
+        ):
             response = views.CREAR_PLANIFICACION_CITACION(request)
 
         self.assertEqual(response.status_code, 400)
@@ -381,7 +400,10 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         self.assertIn('sin identificar', mensaje)
         self.assertEqual((PLANIFICACION.objects.count(), CITACION.objects.count()), antes)
 
-    def test_doble_post_con_misma_clave_no_multiplica_registros(self):
+    @patch('apps.home.services.contenedor_estanque.lineas_articulo', return_value=[
+        {'line_num': 0, 'disponible': True, 'conflicto_contenedor': False},
+    ])
+    def test_doble_post_con_misma_clave_no_multiplica_registros(self, lineas_articulo):
         secuencia = SECUENCIA.objects.get(
             EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH'
         )
@@ -420,7 +442,10 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
             LOG_COPERACION=views.SYSLOGGER_OP_IDEMP_ETAPA0, LOG_CADD1=clave,
         ).count(), 1)
 
-    def test_planificacion_existente_admite_otra_secuencia_del_mismo_partial(self):
+    @patch('apps.home.services.contenedor_estanque.lineas_articulo', return_value=[
+        {'line_num': 0, 'disponible': True, 'conflicto_contenedor': False},
+    ])
+    def test_planificacion_existente_admite_otra_secuencia_del_mismo_partial(self, lineas_articulo):
         secuencia_1 = SECUENCIA.objects.get(
             EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH'
         )
@@ -688,3 +713,413 @@ class RecepcionSbhEtapa0AjustesTests(TestCase):
         detalle.refresh_from_db()
         self.assertEqual((detalle.CDO_CALMACEN_DESTINO, detalle.CDO_CESTANQUE_DESTINO),
                          ('PROCESA', 'PROSE_G2'))
+
+    def test_nidal_etapa0_guarda_codigo_y_grupo_y_bloquea_post_invalido(self):
+        filas = self._filas_estanque()
+        def crear(codigo, muestreo, maestro):
+            return self._crear_estanque_sbh(
+                filas[1]['Contenedor'], 11, filas, cliente='C76957638', almacen='NIDAL',
+                destino=codigo, muestreo=muestreo, maestro=maestro,
+            )
+
+        for codigo, muestreo in [('NIDAL_E2', None), ('NIDAL_E3', 'Si')]:
+            maestro = [{'WhsCode': codigo, 'WhsName': 'Destino', 'Inactive': 'N'}]
+            response = crear(codigo, muestreo, maestro)
+            self.assertEqual(response.status_code, 200, response.content)
+            cita = CITACION.objects.get(pk=json.loads(response.content)['citaciones'][0])
+            self.assertEqual(cita.detalle_operacional.CDO_CALMACEN_DESTINO, 'NIDAL')
+            self.assertEqual(cita.detalle_operacional.CDO_CESTANQUE_DESTINO, codigo)
+            self.assertIs(cita.CI_BMUESTREO_PATIO, False)
+            self.assertTrue(cita.CI_CVARIANTE_SECUENCIA)
+
+        antes = CITACION.objects.count()
+        for codigo, maestro, estado in (
+            ('NIDAL_E2', [], 400),
+            ('NIDAL_E3', [{'WhsCode': 'NIDAL_E3', 'Inactive': 'Y'}], 400),
+            ('TK18', [{'WhsCode': 'TK18', 'Inactive': 'N'}], 400),
+            ('NIDAL_E2', TimeoutError(), 503),
+        ):
+            respuesta = crear(codigo, 'Si', maestro)
+            self.assertEqual(respuesta.status_code, estado, respuesta.content)
+            self.assertEqual(CITACION.objects.count(), antes)
+
+    def test_destinos_planificacion_sap_solo_empresa_y_secuencia_correcta(self):
+        secuencia = SECUENCIA.objects.get(EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH')
+        peticion = RequestFactory().get('/api/sap/destinos-estanque-sbh/', {
+            'secuencia_id': secuencia.pk, 'almacen': 'NIDAL',
+        })
+        with patch.object(views, '_empresa_sap_request', return_value=2), patch(
+            'apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+                {'WhsCode': 'NIDAL_E2', 'WhsName': 'BODEGA NIDAL ESTANQUE 2', 'Inactive': 'N'},
+                {'WhsCode': 'NIDAL_E3', 'WhsName': 'BODEGA NIDAL ESTANQUE 3', 'Inactive': 'N'},
+                {'WhsCode': 'TK18', 'WhsName': 'Otro grupo', 'Inactive': 'N'},
+            ],
+        ) as consulta:
+            respuesta = views.API_SAP_DESTINOS_ESTANQUE_SBH(peticion)
+            opciones = json.loads(respuesta.content)['opciones_estanque']
+            self.assertEqual([o['valor'] for o in opciones], ['NIDAL_E2', 'NIDAL_E3'])
+            self.assertIn('BODEGA NIDAL ESTANQUE 2', opciones[0]['texto'])
+            consulta.assert_called_once_with(['NIDAL_E2', 'NIDAL_E3'])
+            with patch.object(views, '_empresa_sap_request', return_value=1):
+                self.assertEqual(views.API_SAP_DESTINOS_ESTANQUE_SBH(peticion).status_code, 403)
+            secuencia.SE_CCODIGO = 'OTRA'
+            secuencia.save(update_fields=['SE_CCODIGO'])
+            self.assertEqual(views.API_SAP_DESTINOS_ESTANQUE_SBH(peticion).status_code, 403)
+            self.assertEqual(consulta.call_count, 1)
+
+    def _crear_estanque_sbh(self, contenedor, linea, filas, *,
+                            origen='IMPORTACION', muestreo='No', cliente='',
+                            almacen='SBH', destino='TK18', maestro=None):
+        secuencia_estanque = SECUENCIA.objects.get(
+            EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH',
+        )
+        item = {
+            'fecha_llegada': '2026-10-16', 'tipo_operacion': 'RECEPCION',
+            'tipo_origen_recepcion': origen, 'flujo': 'INGRESO_MERCADERIA', 'muestreo_patio': muestreo,
+            'almacen_destino': almacen, 'estanque_destino': destino,
+            'cliente': cliente, 'cliente_codigo': 'C-OTRO',
+            'proveedor': f'maestro:{self.proveedor.id}',
+            'proveedor_nombre': self.proveedor.SN_CRAZONSOCIAL,
+            'codigo_proveedor_sap': self.proveedor.SN_CCODIGO_SAP,
+            'codigo': '800111', 'insumo': 'Insumo QA', 'pedido': '10001074',
+            'sap_opor_id': '6798', 'docentry': '6798', 'line_num': linea,
+            'secuencia_id': secuencia_estanque.pk, 'contenedor': contenedor,
+            'bl': 'BL-QA', 'nave_naviera': 'Naviera QA', 'booking': 'BK-QA',
+        }
+        if muestreo is None:
+            item.pop('muestreo_patio')
+        if maestro is not None:
+            self.catalogo.return_value = maestro
+            self.catalogo.side_effect = maestro if isinstance(maestro, Exception) else None
+        request = RequestFactory().post('/crear-planificacion-citacion/', {
+            'flujo': 'INGRESO_MERCADERIA', 'citaciones_json': json.dumps([item]),
+        })
+        request.user = self.usuario
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch(
+            'apps.home.sap_di_api._rows', return_value=filas,
+        ), patch.object(views, 'consultar_saldo_linea_pedido_sap', return_value={
+            'DocStatus': 'O', 'DocEntry': 6798, 'DocNum': 10001074,
+            'LineNum': linea, 'ItemCode': '800111', 'OpenQty': '21.37',
+        }) as saldo:
+            response = views.CREAR_PLANIFICACION_CITACION(request)
+        if linea == '':
+            saldo.assert_not_called()
+        return response
+
+    def _filas_estanque(self):
+        return [
+            {'DocNum': 10001074, 'DocEntry': 6798, 'LineNum': linea, 'ItemCode': '800111',
+             'Dscription': 'Producto QA', 'OpenQty': 21.37, 'LineStatus': 'O',
+             'CardCode': 'PR', 'CardName': 'Proveedor', 'Contenedor': numero, 'U_CONTAINER': ''}
+            for linea, numero in [(0, 'MSBU1695899'), (11, 'MSMU3406561')]
+        ]
+
+    def test_busqueda_estanque_parametrizada_sin_pedido_ni_articulo(self):
+        secuencia = SECUENCIA.objects.get(EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH')
+        filas = self._filas_estanque()
+        fila = filas[1]
+        fila['CardCode'] = 'PE0105'
+        numero = fila['Contenedor']
+        request = RequestFactory().get('/api/sap/pedidos-por-contenedor/', {
+            'secuencia_id': secuencia.pk, 'contenedor': ' ' + numero.lower() + ' ',
+        })
+        request.user = self.usuario
+        with patch.object(views, '_empresa_sap_request', return_value=2), patch(
+            'apps.home.sap_di_api._rows', return_value=[fila],
+        ) as consulta:
+            respuesta = views.API_SAP_PEDIDOS_POR_CONTENEDOR(request)
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            sql, parametros = consulta.call_args.args
+            self.assertEqual(parametros, [numero, numero])
+            self.assertNotIn(numero, sql)
+            self.assertIn('T1."U_CONTAINER"', sql)
+            self.assertIn("T1.\"LineStatus\" = 'O'", sql)
+            self.assertIn('T1."OpenQty" > 0', sql)
+            self.assertNotIn('T0."DocNum" = ?', sql)
+            unica, = json.loads(respuesta.content)['lineas']
+            self.assertEqual((unica['docnum'], unica['itemcode'], unica['cardcode']), (10001074, '800111', 'PE0105'))
+            self.assertEqual((unica['docentry'], unica['line_num']), (6798, 11))
+            fila.update(Contenedor='', U_CONTAINER=numero)
+            respaldo, = json.loads(views.API_SAP_PEDIDOS_POR_CONTENEDOR(request).content)['lineas']
+            self.assertTrue(respaldo['usa_respaldo'])
+            self.assertEqual(respaldo['contenedor'], numero)
+
+    def test_busqueda_por_contenedor_lista_todas_las_lineas_y_advierte_conflictos(self):
+        from apps.home.sap_di_api import consultar_pedidos_por_contenedor_sbh
+        filas = self._filas_estanque()
+        numero = filas[1]['Contenedor']
+        filas[0]['Contenedor'] = numero
+        filas.append(dict(filas[1], DocNum=10001075, DocEntry=6799, U_CONTAINER='DISTINTO'))
+        with patch('apps.home.sap_di_api._rows', return_value=filas):
+            datos = consultar_pedidos_por_contenedor_sbh(numero, empresa_id=2)
+            self.assertEqual([(f['docentry'], f['line_num']) for f in datos['lineas']], [
+                (6798, 0), (6798, 11), (6799, 11),
+            ])
+            self.assertTrue(datos['lineas'][2]['conflicto_contenedor'])
+        with patch('apps.home.sap_di_api._rows', return_value=[]):
+            self.assertEqual(consultar_pedidos_por_contenedor_sbh(numero, empresa_id=2)['lineas'], [])
+
+    def test_busqueda_contenedor_fuera_de_estanque_o_vacia_no_consulta_sap(self):
+        for empresa, codigo, numero, estado in (
+            (1, 'RECEPCION_ESTANQUE_SBH', 'ABC', 403),
+            (2, 'RECEPCION_TRASVASIJE', 'ABC', 403),
+            (2, 'RECEPCION_ESTANQUE_SBH', '  ', 400),
+        ):
+            secuencia = SECUENCIA.objects.get(EP_NID=self.sbh, SE_CCODIGO=codigo)
+            request = RequestFactory().get('/api/sap/pedidos-por-contenedor/', {
+                'secuencia_id': secuencia.pk, 'contenedor': numero,
+            })
+            with self.subTest(empresa=empresa, codigo=codigo), patch.object(
+                views, '_empresa_sap_request', return_value=empresa,
+            ), patch('apps.home.sap_di_api._rows') as consulta:
+                self.assertEqual(views.API_SAP_PEDIDOS_POR_CONTENEDOR(request).status_code, estado)
+                consulta.assert_not_called()
+
+    def test_contenedor_repetido_exige_linea_explicita_y_valida(self):
+        from apps.home.services import saldo_peso_guia
+        filas = self._filas_estanque()
+        numero = filas[1]['Contenedor']
+        filas[0]['Contenedor'] = numero
+        for linea in (0, 11):
+            respuesta = self._crear_estanque_sbh(numero, linea, filas, origen='NACIONAL')
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+            self.assertEqual(saldo_peso_guia.linea_guardada(cita, 6798, '800111'), linea)
+        self.assertEqual(self._crear_estanque_sbh(numero, 8, filas).status_code, 400)
+        self.assertEqual(self._crear_estanque_sbh(numero, '', filas).status_code, 400)
+
+    def test_contenedor_estanque_identidad_y_rechazo_de_cruce(self):
+        from apps.home.services import saldo_peso_guia
+        filas = self._filas_estanque()
+        for numero, linea in [('MSBU1695899', 0), ('MSMU3406561', 11)]:
+            respuesta = self._crear_estanque_sbh(numero, linea, filas)
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+            self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, numero)
+            self.assertEqual(saldo_peso_guia.linea_guardada(cita, 6798, '800111'), linea)
+        for numero in ('MSMU3406561', 'INEXISTENTE'):
+            respuesta = self._crear_estanque_sbh(numero, 0, filas)
+            self.assertEqual(respuesta.status_code, 400, respuesta.content)
+
+    def test_contenedor_importacion_respaldo_conflicto_y_duplicado(self):
+        from apps.home.services import contenedor_estanque as ce
+        filas = self._filas_estanque()
+        filas[0].update(Contenedor='  ', U_CONTAINER='FCIU8466417')
+        with patch.object(ce.sap_di_api, '_rows', return_value=filas):
+            opciones = ce.lineas_articulo(2, '10001074', 6798, '800111')
+            self.assertEqual(ce.resolver(opciones, 'fciu8466417')['line_num'], 0)
+            filas[0]['Contenedor'] = 'OTRO'
+            with self.assertRaisesRegex(ValueError, 'U_CONTAINER'):
+                ce.resolver(ce.lineas_articulo(2, '10001074', 6798, '800111'), 'OTRO')
+            filas[0].update(Contenedor='MSMU3406561', U_CONTAINER='')
+            with self.assertRaisesRegex(ValueError, 'varias'):
+                ce.resolver(ce.lineas_articulo(2, '10001074', 6798, '800111'), 'MSMU3406561')
+
+    def test_importacion_pendiente_hasta_asociar_guia(self):
+        from apps.home.services import contenedor_estanque as ce, saldo_peso_guia
+        filas = self._filas_estanque()
+        respuesta = self._crear_estanque_sbh('', '', filas)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+        self.assertEqual(ce.estado_actual(cita), ce.PENDIENTE)
+        with self.assertRaisesRegex(ValueError, 'contenedor'):
+            saldo_peso_guia.linea_guardada(cita, 6798, '800111')
+        camion = SimpleNamespace(CPA_CLOTE_CONTENEDOR='MSMU3406561')
+        with patch.object(ce.sap_di_api, '_rows', return_value=filas):
+            with self.assertRaisesRegex(ValueError, 'guía'):
+                ce.confirmar_guia(cita, camion, self.usuario, filas[0]['Contenedor'])
+            self.assertEqual(ce.estado_actual(cita), ce.PENDIENTE)
+            ce.confirmar_guia(cita, camion, self.usuario)
+        cita.refresh_from_db()
+        self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, 'MSMU3406561')
+        self.assertEqual(saldo_peso_guia.linea_guardada(cita, 6798, '800111'), 11)
+
+    def test_estanque_calidad_por_cliente_y_origen_con_y_sin_contenedor(self):
+        from apps.home.services import contenedor_estanque as ce, ingreso_sap_sbh, saldo_peso_guia, sbh_ruta_calidad
+        filas = self._filas_estanque()
+        for origen, cliente, opcional in (
+            ('IMPORTACION', 'C76957638', True),
+            ('IMPORTACION', 'C-OTRO', False),
+            ('NACIONAL', 'C76957638', False),
+        ):
+            for numero, linea in [(filas[0]['Contenedor'], 0), (filas[1]['Contenedor'], 11), ('', '')]:
+                with self.subTest(origen=origen, cliente=cliente, linea=linea):
+                    respuesta = self._crear_estanque_sbh(
+                        numero, linea, filas, origen=origen, muestreo='Si', cliente=cliente,
+                    )
+                    self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                    cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+                    self.assertIs(cita.CI_BMUESTREO_PATIO, False)
+                    self.assertEqual(cita.detalle_operacional.CDO_CTIPO_RECEPCION, origen)
+                    self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, numero)
+                    variante = sbh_ruta_calidad.IMPORTACION_CALIDAD_OPCIONAL if opcional else None
+                    self.assertEqual(cita.CI_CVARIANTE_SECUENCIA, variante)
+                    self.assertIs(sbh_ruta_calidad.calidad_opcional(cita), opcional)
+                    self.assertIs(ingreso_sap_sbh.requiere_calidad_planta(cita), not opcional)
+                    if numero:
+                        self.assertEqual(saldo_peso_guia.linea_guardada(cita, 6798, '800111'), linea)
+                    else:
+                        self.assertEqual(ce.estado_actual(cita), ce.PENDIENTE)
+                        with self.assertRaisesRegex(ValueError, 'contenedor'):
+                            saldo_peso_guia.linea_guardada(cita, 6798, '800111')
+
+    def test_nacional_estanque_no_admite_contenedor_de_otra_linea(self):
+        filas = self._filas_estanque()
+        respuesta = self._crear_estanque_sbh(filas[1]['Contenedor'], 0, filas, origen='NACIONAL')
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('contenedor', json.loads(respuesta.content)['message'])
+
+    def test_estanque_nacional_sin_contenedor_resuelve_segun_guia(self):
+        from apps.home.services import contenedor_estanque as ce, saldo_peso_guia
+        filas = self._filas_estanque()
+        respuesta = self._crear_estanque_sbh('', '', filas, origen='NACIONAL', muestreo=None)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+        self.assertIs(cita.CI_BMUESTREO_PATIO, False)
+        camion = SimpleNamespace(CPA_CLOTE_CONTENEDOR=filas[1]['Contenedor'])
+        with patch.object(ce.sap_di_api, '_rows', return_value=filas):
+            ce.confirmar_guia(cita, camion, self.usuario)
+        cita.refresh_from_db()
+        self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, filas[1]['Contenedor'])
+        self.assertEqual(saldo_peso_guia.linea_guardada(cita, 6798, '800111'), 11)
+
+    def _caso_patio_estanque(self, origen, con_plan=True):
+        from apps.home.models import CAMION_PATIO
+        from django.utils import timezone
+
+        self.usuario.is_superuser = True
+        views.USERS_EMPRESA.objects.get_or_create(US_NID=self.usuario, EP_NID=self.sbh)
+        secuencia = SECUENCIA.objects.get(EP_NID=self.sbh, SE_CCODIGO='RECEPCION_ESTANQUE_SBH')
+        etapa = ETAPA.objects.create(
+            US_NID=self.usuario,
+            EP_NID=self.sbh,
+            ET_CTIPO='OPERACION',
+            ET_CCODIGO='ASIGNACION_TEST',
+            ET_CNOMBRE='Asignación estanque',
+            ET_NCANTIDADMAXIMA=1,
+            ET_BHABILITADO=True
+        )
+        DETALLE_SECUENCIA.objects.create(
+            US_NID=self.usuario,
+            EP_NID=self.sbh,
+            SC_NID=secuencia,
+            ET_NID=etapa,
+            SE_NPASO=2,
+            SE_BOBLIGATORIO=True,
+            SE_BHABILITADO=True
+        )
+        filas = self._filas_estanque()
+        numero = filas[1]['Contenedor']
+        respuesta = self._crear_estanque_sbh(
+            numero if con_plan else '', 11 if con_plan else '', filas, origen=origen,
+        )
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        cita = CITACION.objects.get(pk=json.loads(respuesta.content)['citaciones'][0])
+        cita.CI_FFECHACITACION = timezone.now()
+        cita.save(update_fields=['CI_FFECHACITACION'])
+        camion = CAMION_PATIO.objects.create(
+            EP_NID=self.sbh,
+            US_GUARDIA_ID=self.usuario,
+            CPA_CPATENTE='CRCD29',
+            CPA_CTRANSPORTISTA_DECLARADO=self.proveedor.SN_CRAZONSOCIAL,
+            CPA_CRUT_TRANSPORTISTA='76123456-0',
+            CPA_CNUMERO_GUIA='12345',
+            CPA_CRUT_CONDUCTOR='12345678-5',
+            CPA_CNOMBRE_CONDUCTOR='Prueba local',
+            CPA_CTIPO_RECEPCION=origen,
+            CPA_CLOTE_CONTENEDOR=numero,
+            CPA_CINSUMO_DECLARADO_GUIA='Aceite de Pescado',
+            CPA_CESTADO=CAMION_PATIO.ESTADO_PENDIENTE_ASOCIACION
+        )
+        return cita, camion, filas
+
+    def _post_patio_estanque(self, cita, camion, **extra):
+        request = RequestFactory().post('/', {'citacion_id': cita.pk, **extra})
+        request.user = self.usuario
+        request.session = {}
+        with patch.object(views, 'Verificar_empresa', return_value=2):
+            return views.CAMION_PATIO_ASOCIAR(request, camion.pk)
+
+    def test_patio_estanque_no_premia_contenedor_en_otra_secuencia(self):
+        from apps.home.services import contenedor_estanque
+        cita, camion, _ = self._caso_patio_estanque('NACIONAL')
+        cita.SC_NID = SECUENCIA.objects.get(EP_NID=self.sbh, SE_CCODIGO='RECEPCION_SERVICIO')
+        self.assertIsNone(contenedor_estanque.contenedor_planificado(cita))
+        camion.CPA_CLOTE_CONTENEDOR = ''
+        base = views._score_citacion_camion_patio(camion, cita)[0]
+        camion.CPA_CLOTE_CONTENEDOR = cita.detalle_operacional.CDO_CBL_CONTENEDOR
+        self.assertEqual(views._score_citacion_camion_patio(camion, cita)[0], base)
+        camion.CPA_CLOTE_CONTENEDOR = 'OTRO'
+        contenedor_estanque.confirmar_guia(cita, camion, self.usuario)
+
+    def test_patio_estanque_puntaje_contenedor_supera_bl_y_conserva_ambos(self):
+        cita, camion, filas = self._caso_patio_estanque('IMPORTACION')
+        numero = filas[1]['Contenedor']
+        camion.CPA_CLOTE_CONTENEDOR = ' ' + numero.lower() + ' '
+        con_numero = views._serializar_citacion_patio(camion, cita)
+        self.assertEqual(con_numero['contenedor'], numero)
+        self.assertTrue(con_numero['contenedor_coincide'])
+        self.assertEqual(con_numero['bl'], cita.detalle_operacional.CDO_CBL)
+        camion.CPA_CLOTE_CONTENEDOR = numero[:-1]
+        parcial = views._serializar_citacion_patio(camion, cita)
+        self.assertFalse(parcial['contenedor_coincide'])
+        camion.CPA_CBL = cita.detalle_operacional.CDO_CBL
+        solo_bl = views._serializar_citacion_patio(camion, cita)
+        self.assertGreater(con_numero['score'], solo_bl['score'])
+        self.assertGreater(solo_bl['score'], parcial['score'])
+        self.assertFalse(solo_bl['contenedor_coincide'])
+
+    def test_patio_estanque_rechazo_atomico_y_asociacion_con_guia_normalizada(self):
+        from apps.home.services import contenedor_estanque as ce, saldo_peso_guia
+        cita, camion, filas = self._caso_patio_estanque('IMPORTACION')
+        numero = filas[1]['Contenedor']
+        item = filas[1]
+        camion.CPA_CBL = cita.detalle_operacional.CDO_CBL
+        for valor in ('', filas[0]['Contenedor'], numero[:-1], numero[:3] + ' ' + numero[3:]):
+            with self.subTest(patio=valor):
+                camion.CPA_CLOTE_CONTENEDOR = valor
+                camion.save()
+                with patch.object(ce.sap_di_api, '_rows') as consulta:
+                    respuesta = self._post_patio_estanque(cita, camion, contenedor_guia=numero)
+                self.assertEqual(respuesta.status_code, 400, respuesta.content)
+                self.assertIn('contenedor', json.loads(respuesta.content)['message'])
+                consulta.assert_not_called()
+                camion.refresh_from_db()
+                cita.refresh_from_db()
+                self.assertIsNone(camion.CI_NID_id)
+                self.assertEqual(camion.CPA_CESTADO, camion.ESTADO_PENDIENTE_ASOCIACION)
+                self.assertEqual(camion.CPA_CLOTE_CONTENEDOR, valor)
+                self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, numero)
+                self.assertEqual(saldo_peso_guia.linea_guardada(cita, item['DocEntry'], item['ItemCode']), 11)
+        camion.CPA_CLOTE_CONTENEDOR = ' ' + numero.lower() + ' '
+        camion.save()
+        with patch.object(ce.sap_di_api, '_rows', return_value=filas):
+            respuesta = self._post_patio_estanque(cita, camion)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        camion.refresh_from_db()
+        self.assertEqual(camion.CI_NID_id, cita.pk)
+
+    def test_patio_estanque_nacional_linea_pendiente_exige_registro_y_resolucion_unica(self):
+        from apps.home.services import contenedor_estanque as ce, saldo_peso_guia
+        cita, camion, filas = self._caso_patio_estanque('NACIONAL', con_plan=False)
+        item = filas[1]
+        numero = item['Contenedor']
+        duplicada = dict(item, LineNum=13)
+        for valor, respuesta_sap in [('', filas), (numero, filas + [duplicada])]:
+            camion.CPA_CLOTE_CONTENEDOR = valor
+            camion.save()
+            with patch.object(ce.sap_di_api, '_rows', return_value=respuesta_sap):
+                respuesta = self._post_patio_estanque(cita, camion, contenedor_guia=numero)
+            self.assertEqual(respuesta.status_code, 400, respuesta.content)
+            camion.refresh_from_db()
+            cita.refresh_from_db()
+            self.assertIsNone(camion.CI_NID_id)
+            self.assertEqual(ce.estado_actual(cita), ce.PENDIENTE)
+            with self.assertRaisesRegex(ValueError, 'contenedor'):
+                saldo_peso_guia.linea_guardada(cita, item['DocEntry'], item['ItemCode'])
+        with patch.object(ce.sap_di_api, '_rows', return_value=filas):
+            respuesta = self._post_patio_estanque(cita, camion)
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        cita.refresh_from_db()
+        self.assertEqual(cita.detalle_operacional.CDO_CBL_CONTENEDOR, numero)
+        self.assertEqual(saldo_peso_guia.linea_guardada(cita, item['DocEntry'], item['ItemCode']), 11)

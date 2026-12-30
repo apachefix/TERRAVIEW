@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.home.services.sbh_ruta_calidad import calidad_opcional
 from apps.home.models import (
     CAMION_PATIO, CITACION, DATO_OPERACION, MUESTREO_PATIO, NOTIFICACION,
     OPERACION_PLANTA_LOG, PERFIL_USUARIO, SYSLOGGER, USERS_EMPRESA,
@@ -45,7 +46,7 @@ def requiere(citacion):
 
 def derivacion_aplica(citacion):
     """Ingreso de mercadería SBH; excluye New Jersey y otros procesos."""
-    if not requiere(citacion):
+    if not requiere(citacion) or calidad_opcional(citacion):
         return False
     codigo = citacion.SC_NID.SE_CCODIGO
     if codigo == 'RECEPCION_PROSESA_PISO_1':
@@ -358,7 +359,7 @@ def filas_bandeja():
                           guia=camion.CPA_CNUMERO_GUIA if camion else '',
                           puede_iniciar=lista and not (toma and toma.inicio),
                           puede_finalizar=lista and bool(toma and toma.inicio and not toma.termino),
-                          puede_decidir=lista and bool(toma and toma.termino and not toma.resultado) and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH',
+                          puede_decidir=lista and bool(toma and toma.termino and not toma.resultado) and citacion.SC_NID.SE_CCODIGO == 'RECEPCION_ESTANQUE_SBH' and not calidad_opcional(citacion),
                           antecedente=False, en_patio=lista))
         for anterior in citacion.muestreos_patio.exclude(pk=toma.pk if toma else None).select_related('CPA_NID', 'usuario_inicio', 'usuario_termino').order_by('-id'):
             filas.append(dict(citacion=citacion, camion=anterior.CPA_NID, toma=anterior,
@@ -373,7 +374,7 @@ def reconocer_en_planta(citacion, usuario):
     if not requiere(citacion):
         return False
     from apps.home import views
-    if views.es_flujo_recepcion_estanque_sbh(citacion) and getattr(citacion, 'CI_BMUESTREO_PATIO', None) is True:
+    if views.es_flujo_recepcion_estanque_sbh(citacion) and not calidad_opcional(citacion) and getattr(citacion, 'CI_BMUESTREO_PATIO', None) is True:
         return False  # Patio se resuelve por su decisión vigente, sin fabricar pasos de planta.
     citacion = CITACION.objects.select_for_update().select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
     if not views.citacion_habilitada_operacion(citacion):
@@ -409,6 +410,6 @@ def reconocer_en_planta(citacion, usuario):
     toma.reconocido_planta = timezone.now()
     toma.save(update_fields=['reconocido_planta'])
     siguiente, _, _ = views.obtener_paso_activo_operacion(citacion, pasos)
-    if siguiente == views.PASO_ANALISIS_CALIDAD or views.es_recepcion_bodega_externa_operacion(citacion):
+    if siguiente == views.PASO_ANALISIS_CALIDAD or views.es_recepcion_bodega_externa_operacion(citacion) or calidad_opcional(citacion):
         views.asegurar_calidad_iniciada(citacion, usuario)
     return True

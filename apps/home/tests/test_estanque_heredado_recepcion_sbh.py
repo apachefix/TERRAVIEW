@@ -20,6 +20,12 @@ class EstanqueHeredadoRecepcionSbhTests(TestCase):
     aprobar = fixture.TransferenciaSbhPesoRevisionTests.aprobar
 
     def setUp(self):
+        maestro = patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+            {'WhsCode': codigo, 'WhsName': 'Estanque QA', 'Inactive': 'N'}
+            for codigo in ['TK03', 'TK08']
+        ])
+        maestro.start()
+        self.addCleanup(maestro.stop)
         red = patch('requests.sessions.Session.request', side_effect=AssertionError('No se permiten llamadas SAP reales'))
         red.start()
         self.addCleanup(red.stop)
@@ -237,7 +243,15 @@ class EstanqueHeredadoRecepcionSbhTests(TestCase):
         self.secuencia.save(update_fields=['SE_CCODIGO'])
         self.citacion.SC_NID.refresh_from_db()
         self.assertEqual(views._obtener_estanque_confirmado_recepcion_estanque_sbh(self.citacion), '')
-        response = self.invocar(views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA)
+        with patch('apps.home.sap_di_api.consultar_saldo_linea_pedido_sap', return_value={
+            'DocEntry': 6618, 'LineNum': 3, 'ItemCode': '800099', 'DocStatus': 'O',
+            'LineStatus': 'O', 'OpenQty': '100', 'unitMsr': 'MT',
+        }):
+            respuesta = self.invocar(views.PLANIFICACION_CITACION_ESTANQUE)
+            self.assertEqual(respuesta.status_code, 200, respuesta.content)
+            self.assertTrue(json.loads(respuesta.content)['estanque_confirmado'])
+            self.assertIsNone(views.obtener_dato_estanque_operacional(self.citacion))
+            response = self.invocar(views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(views._obtener_estanque_confirmado_recepcion_estanque_sbh(self.citacion), 'TK08')
         self.assertIsNone(views.obtener_dato_estanque_operacional(self.citacion))

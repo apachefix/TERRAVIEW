@@ -115,6 +115,11 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        maestro = patch('apps.home.services.camion_patio_modalidad.SOCIONEGOCIO.objects.filter')
+        maestro.start().return_value.only.return_value = [
+            SimpleNamespace(id=77, SN_CRAZONSOCIAL='Transportes Uno'),
+        ]
+        self.addCleanup(maestro.stop)
 
     def camion(self, tipo='EXTRANJERO'):
         return SimpleNamespace(
@@ -122,6 +127,7 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
             CPA_CTIPO_RECEPCION=tipo,
             transporte_a_cargo='TERRAMAR',
             CPA_CTRANSPORTISTA_DECLARADO='Transportes Uno',
+            CPA_CRUT_TRANSPORTISTA='76000000-0',
             CPA_CNOMBRE_CONDUCTOR='Conductor Uno',
             CPA_CRUT_CONDUCTOR='19455116-9',
             CPA_CTELEFONO_CONDUCTOR='912345678',
@@ -181,7 +187,8 @@ class CamionPatioEdicionRecepcionSbhTests(SimpleTestCase):
         self.assertEqual(datos['CPA_CFECHAPRODUCCION'], '01082026')
         self.assertEqual(datos['CPA_CFECHAVENCIMIENTOPRODUCTO'], '01082027')
         self.assertEqual(datos['CPA_CSUI'], 'SUI-1')
-        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CBL', 'CPA_CNAVE_NAVIERA', 'CPA_CLOTE_CONTENEDOR'):
+        self.assertEqual(datos['CPA_CLOTE_CONTENEDOR'], 'CONT-1')
+        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CBL', 'CPA_CNAVE_NAVIERA'):
             self.assertEqual(datos[campo], '')
 
     def test_h_tipo_vacio_conserva_el_valor_persistido(self):

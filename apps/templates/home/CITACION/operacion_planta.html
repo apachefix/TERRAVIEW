@@ -3398,12 +3398,12 @@
                                                 <textarea id="calidad-manual-observacion-{{ paso.orden }}" class="form-control calidad-manual-observacion" rows="2"></textarea>
                                                 <div class="d-flex flex-wrap mt-2">
                                                     <button type="button" class="btn btn-success mr-2 btn-resultado-calidad" data-resultado="APROBADO">APROBAR</button>
-                                                    <button type="button" class="btn btn-danger btn-resultado-calidad" data-resultado="RECHAZADO">RECHAZAR</button>
+                                                    {% if not calidad_opcional_estanque %}<button type="button" class="btn btn-danger btn-resultado-calidad" data-resultado="RECHAZADO">RECHAZAR</button>{% endif %}
                                                 </div>
                                             </div>
                                             {% endif %}
                                             <div class="op-action-state mt-3">
-                                                <strong>{% if paso.es_calidad_manual and paso.resultado_calidad.estado == 'PENDIENTE' or paso.es_calidad_manual and paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' %}Pendiente de decisi&oacute;n manual de CALIDAD{% else %}{{ paso.resultado_calidad.mensaje }}{% endif %}</strong>
+                                                <strong>{% if paso.calidad_opcional and paso.resultado_calidad.estado == 'PENDIENTE' %}Calidad pendiente{% elif paso.es_calidad_manual and paso.resultado_calidad.estado == 'PENDIENTE' or paso.es_calidad_manual and paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' %}Pendiente de decisi&oacute;n manual de CALIDAD{% else %}{{ paso.resultado_calidad.mensaje }}{% endif %}</strong>
                                                 Estado: {{ paso.resultado_calidad.estado }} | Origen: {{ paso.resultado_calidad.origen }}
                                             </div>
                                             {% if paso.resultado_calidad.estado == 'RECHAZADO_PENDIENTE_REVISION' and paso.puede_editar and not paso.es_calidad_manual %}
@@ -3481,14 +3481,14 @@
                                          data-paso="{{ paso.nombre }}">
                                         <div class="op-result-dashboard-section">
                                             <div class="op-lab-title"><i class="fas fa-vials"></i> Resultado de laboratorio</div>
-                                            <div class="op-lab-subtitle">Revision del resultado generado por Calidad</div>
+                                            <div class="op-lab-subtitle">{% if calidad_opcional_estanque %}Calidad no obligatoria{% else %}Revision del resultado generado por Calidad{% endif %}</div>
                                             <div class="op-result-dashboard-grid">
                                                 <div class="op-dashboard-card">
                                                     <div class="op-dashboard-card-title">Estado de calidad</div>
                                                     {% if paso.revision_resultado_calidad %}
                                                         <span class="op-quality-badge {% if paso.revision_resultado_calidad.resultado_calidad == 'RECHAZADO' %}rechazado{% endif %}">
-                                                            <i class="fas {% if paso.revision_resultado_calidad.resultado_calidad == 'RECHAZADO' %}fa-times{% else %}fa-check{% endif %}"></i>
-                                                            {{ paso.revision_resultado_calidad.resultado_calidad }}
+                                                            <i class="fas {% if paso.revision_resultado_calidad.resultado_calidad == 'RECHAZADO' %}fa-times{% elif calidad_opcional_estanque and paso.revision_resultado_calidad.resultado_calidad == 'PENDIENTE' %}fa-clock{% else %}fa-check{% endif %}"></i>
+                                                            {% if calidad_opcional_estanque and paso.revision_resultado_calidad.resultado_calidad == 'PENDIENTE' %}Calidad pendiente{% else %}{{ paso.revision_resultado_calidad.resultado_calidad }}{% endif %}
                                                         </span>
                                                         <div class="op-dashboard-muted mt-3">
                                                             <i class="fas fa-user-check"></i> {{ paso.revision_resultado_calidad.usuario|default:'Sin usuario' }}<br>
@@ -3542,7 +3542,7 @@
                                                             </div>
                                                         </div>
                                                     {% else %}
-                                                        <div class="op-dashboard-muted">Debe existir un resultado de calidad antes de preparar descarga.</div>
+                                                        <div class="op-dashboard-muted">{% if calidad_opcional_estanque %}Calidad pendiente{% else %}Debe existir un resultado de calidad antes de preparar descarga.{% endif %}</div>
                                                     {% endif %}
                                                 </div>
 
@@ -3580,7 +3580,32 @@
                                             </div>
                                         </div>
 
-                                        {% if sap_recepcion_reintento_manual.visible %}
+                                        {% if sap_recepcion_reintento_manual.manual_resultado %}
+                                        <div class="card mt-3 mb-3" role="status">
+                                            <div class="card-body">
+                                                <h6 class="card-title">Borrador SAP</h6>
+                                                {% if sap_recepcion_reintento_manual.draft_existente %}
+                                                <div class="alert alert-success mb-0">
+                                                    Borrador verificado · DocEntry <strong>{{ sap_recepcion_reintento_manual.docentry }}</strong>
+                                                </div>
+                                                {% else %}
+                                                <p>Estado del borrador: <strong>{% if sap_recepcion_reintento_manual.estado == 'INCIERTO' %}Respuesta incierta{% elif sap_recepcion_reintento_manual.estado == 'ENVIANDO' %}Enviando{% elif sap_recepcion_reintento_manual.error_borrador %}Error{% else %}Pendiente{% endif %}</strong>.
+                                                    {% if sap_recepcion_reintento_manual.docentry %}DocEntry {{ sap_recepcion_reintento_manual.docentry }} pendiente de verificación.{% endif %}
+                                                    La preparación se habilita cuando SAP confirma el documento.</p>
+                                                {% if sap_recepcion_reintento_manual.error_borrador %}
+                                                <div class="alert alert-warning">{{ sap_recepcion_reintento_manual.error_borrador }}</div>
+                                                {% endif %}
+                                                {% if sap_recepcion_reintento_manual.habilitado and paso.activo and not operacion_solo_lectura and not modo_consulta_operacion %}
+                                                <button type="button" class="btn btn-primary btn-reintentar-draft-sap-recepcion"
+                                                        data-citacion="{{ citacion.id }}" data-creador="true"
+                                                        data-docentry="{{ sap_recepcion_reintento_manual.docentry|default:'' }}">
+                                                    <i class="fas fa-file-invoice mr-1"></i> Creador borrador SAP
+                                                </button>
+                                                {% endif %}
+                                                {% endif %}
+                                            </div>
+                                        </div>
+                                        {% elif sap_recepcion_reintento_manual.visible %}
                                         <div class="card border-warning mt-3 mb-3 operacion-reintento-draft-sap-recepcion">
                                             <div class="card-body">
                                                 <h6 class="card-title text-warning mb-2">
@@ -3635,7 +3660,7 @@
                                                             </div>
                                                         </div>
                                                     {% else %}
-                                                        <select class="form-control prep-sitio-descarga" {% if not paso.activo or not paso.puede_editar %}disabled{% endif %}>
+                                                        <select class="form-control prep-sitio-descarga" {% if not paso.activo or not paso.puede_editar or sap_recepcion_reintento_manual.manual_resultado and not sap_recepcion_reintento_manual.draft_existente %}disabled{% endif %}>
                                                             <option value="">Seleccione sitio</option>
                                                             {% for sitio in paso.sitios_descarga %}
                                                                 <option value="{{ sitio }}" {% if paso.preparacion_descarga.sitio_descarga == sitio %}selected{% endif %}>{{ sitio }}</option>
@@ -3653,7 +3678,7 @@
                                                             </div>
                                                         </div>
                                                     {% else %}
-                                                        <select class="form-control prep-bomba-descarga" {% if not paso.activo or not paso.puede_editar %}disabled{% endif %}>
+                                                        <select class="form-control prep-bomba-descarga" {% if not paso.activo or not paso.puede_editar or sap_recepcion_reintento_manual.manual_resultado and not sap_recepcion_reintento_manual.draft_existente %}disabled{% endif %}>
                                                             <option value="">Seleccione bomba</option>
                                                             {% for bomba in paso.bombas_descarga %}
                                                                 <option value="{{ bomba }}" {% if paso.preparacion_descarga.bomba_descarga == bomba %}selected{% endif %}>{{ bomba }}</option>
@@ -6456,15 +6481,16 @@
         }
         const originalHtml = button.html();
         button.data('processing', true).prop('disabled', true);
+        const creador = button.data('creador') === true;
 
         Swal.fire({
             icon: 'warning',
-            title: button.data('docentry') ? 'Conciliar borrador SAP' : 'Reintentar creación Draft SAP',
-            html: '<p>' + (button.data('docentry') ? 'Se verificará el borrador SAP asociado a la citación ' : 'Se reintentará la creación del borrador SAP para la citación ') + '<strong>#' +
+            title: creador ? button.text().trim() : button.data('docentry') ? 'Conciliar borrador SAP' : 'Reintentar creación Draft SAP',
+            html: '<p>' + (creador ? 'Se buscará un borrador existente y se verificará o creará el borrador de la citación ' : button.data('docentry') ? 'Se verificará el borrador SAP asociado a la citación ' : 'Se reintentará la creación del borrador SAP para la citación ') + '<strong>#' +
                 escapeHtml(button.data('citacion')) +
                 '</strong>.</p><p class="mb-0">Esta acción no avanzará el proceso operacional.</p>',
             showCancelButton: true,
-            confirmButtonText: 'Reintentar Draft SAP',
+            confirmButtonText: creador ? 'Crear o conciliar borrador' : 'Reintentar Draft SAP',
             cancelButtonText: 'Cancelar',
             confirmButtonColor: '#d39e00'
         }).then(function (confirmation) {
@@ -6473,7 +6499,7 @@
                 return;
             }
 
-            button.html('<i class="fas fa-spinner fa-spin mr-1"></i> Reintentando...');
+            button.html('<i class="fas fa-spinner fa-spin mr-1"></i> ' + (creador ? 'Verificando...' : 'Reintentando...'));
             $.ajax({
                 url: REINTENTO_DRAFT_SAP_RECEPCION_URL,
                 type: 'POST',
@@ -6499,8 +6525,10 @@
                     const response = xhr.responseJSON || {};
                     Swal.fire({
                         icon: 'error',
-                        title: 'No fue posible reintentar el Draft SAP',
+                        title: creador ? 'Borrador SAP sin confirmar' : 'No fue posible reintentar el Draft SAP',
                         text: response.message || xhr.responseText || 'Error al crear el borrador SAP.'
+                    }).then(function () {
+                        if (creador) location.reload();
                     });
                     button.data('processing', false).prop('disabled', false).html(originalHtml);
                 }

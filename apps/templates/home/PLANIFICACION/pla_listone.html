@@ -3450,7 +3450,8 @@
         const p = ingresoPatio;
         if (!p.aplica) return;
         const confirmado = p.estado === 'CONFIRMADO';
-        const trasCalidad = !!p.borrador_tras_calidad;
+        const manualResultado = !!p.borrador_manual_resultado;
+        const trasCalidad = !!p.borrador_tras_calidad || manualResultado;
         const conciliando = ['ENVIANDO', 'INCIERTO'].includes(p.estado);
         const editable = estanqueCamionPuedeEditar && !ingresoPatioOcupado;
         const vigente = !!p.confirmacion_documental_vigente;
@@ -3467,7 +3468,7 @@
         }
         const rows = (p.candidatos || []).map(b => '<tr>' + ['BatchNumber','Quantity','ManufacturingDate','ExpiryDate','U_SUI','U_ItemSerna'].map(k => '<td>' + escapeHtml(b[k]) + '</td>').join('') + '</tr>').join('');
         $('#ingreso_patio_panel').prop('hidden', false).html(
-            '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : conciliando ? 'Borrador SAP pendiente de conciliación.' : p.confirmado_estanque && !vigente ? (renovar ? 'Destino confirmado. La revisión documental perdió vigencia. Revise y confirme nuevamente los documentos.' : 'Destino confirmado. La revisión documental requiere conciliación.') : p.confirmado_estanque ? (trasCalidad ? (p.calidad_aprobada ? 'Calidad aprobada. Borrador SAP pendiente.' : 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.') : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
+            '<h6>Borrador SAP · SBH</h6><p>' + escapeHtml(confirmado ? 'Borrador SAP verificado · DocEntry ' + p.docentry + ' · DocNum ' + (p.docnum || '—') : conciliando ? 'Borrador SAP pendiente de conciliación.' : p.confirmado_estanque && !vigente ? (renovar ? 'Destino confirmado. La revisión documental perdió vigencia. Revise y confirme nuevamente los documentos.' : 'Destino confirmado. La revisión documental requiere conciliación.') : p.confirmado_estanque && manualResultado ? 'Destino confirmado. Asistente C/D podrá crear el borrador en Resultado Calidad.' : p.confirmado_estanque ? (trasCalidad ? (p.calidad_aprobada ? 'Calidad aprobada. Borrador SAP pendiente.' : 'Destino confirmado. El borrador SAP se creará cuando Calidad apruebe el análisis en planta.') : 'Destino confirmado. Prepare y revise el borrador.') : 'Primero confirme el estanque y la revisión documental.') + '</p>'
             + '<p><strong>RUT del transportista:</strong> ' + escapeHtml(p.rut_transportista || 'Sin registrar') + '</p>'
             + '<p><strong>Ambiente SAP:</strong> ' + escapeHtml(p.sap_environment || '') + '</p>'
             + (!p.revision_enabled && !confirmado && !trasCalidad ? '<p class="text-muted">La revisión SAP no está disponible. Revise la configuración de la empresa.</p>' : '')
@@ -3715,6 +3716,36 @@
             .trim();
     }
 
+    function compararContenedorPatio(cit, cam) {
+        if (cit.contenedor_planificado == null) return { html: '', bloqueo: false };
+        const plan = cit.contenedor_planificado.trim();
+        const patio = (cam.lote_contenedor || '').trim();
+        const falta = !patio && (plan || cit.contenedor_pendiente);
+        const distinto = plan && patio && plan.toUpperCase() !== patio.toUpperCase();
+        let mensaje = 'La planificación no indica contenedor.';
+        let color = 'info';
+        if (falta) {
+            mensaje = 'Falta registrar el contenedor en Patio antes de asociar.';
+            color = 'danger';
+        } else if (distinto) {
+            mensaje = 'El contenedor registrado en Patio es distinto del planificado.';
+            color = 'danger';
+        } else if (plan) {
+            mensaje = 'Los contenedores coinciden.';
+            color = 'success';
+        } else if (cit.contenedor_pendiente) {
+            mensaje = 'Al asociar se verificará la línea SAP con el contenedor registrado en Patio.';
+        }
+        return {
+            bloqueo: Boolean(falta || distinto),
+            html: '<div role="status" class="alert alert-' + color + ' mt-3">' +
+                '<div class="row mb-2"><div class="col-sm-6">Contenedor planificado<br><strong>' +
+                escapeHtml(plan || 'Sin informar') + '</strong></div>' +
+                '<div class="col-sm-6">Contenedor registrado en patio<br><strong>' +
+                escapeHtml(patio || 'Sin registrar') + '</strong></div></div>' + mensaje + '</div>'
+        };
+    }
+
     function renderAsociarPatioResumen() {
         if (!patioAsociarSeleccionado) {
             $('#asociar_patio_resumen').html('Seleccione un camion para comparar.');
@@ -3724,6 +3755,7 @@
 
         const cit = patioAsociarCitacion || {};
         const cam = patioAsociarSeleccionado || {};
+        const contenedor = compararContenedorPatio(cit, cam);
         const insumoCitacion = normalizarComparacionPatio(cit.producto);
         const insumoCamion = normalizarComparacionPatio(cam.insumo_declarado_guia);
         const difiere = insumoCitacion && insumoCamion && insumoCitacion !== insumoCamion;
@@ -3763,12 +3795,13 @@
             '<dt class="col-5">Transportista</dt><dd class="col-7">' + escapeHtml(cam.transportista || '-') + '</dd>' +
             '<dt class="col-5">Guia</dt><dd class="col-7">' + escapeHtml(cam.guia || '-') + '</dd>' +
             (PLANIFICACION_ES_DESPACHO ? '' : '<dt class="col-5">BL</dt><dd class="col-7">' + escapeHtml(cam.bl || '-') + '</dd>') +
-            '<dt class="col-5">Lote/contenedor</dt><dd class="col-7">' + escapeHtml(cam.lote_contenedor || '-') + '</dd>' +
+            (cit.contenedor_planificado == null ? '<dt class="col-5">Lote/contenedor</dt><dd class="col-7">' +
+                escapeHtml(cam.lote_contenedor || '-') + '</dd>' : '') +
             '<dt class="col-5">Celular</dt><dd class="col-7">' + escapeHtml(cam.telefono || '-') + '</dd>' +
             '<dt class="col-5">Proveedor declarado</dt><dd class="col-7">' + escapeHtml(cam.proveedor || '-') + '</dd>' +
-            '</dl></div>'
+            '</dl></div>' + contenedor.html
         );
-        $('#btn_confirmar_asociar_patio').prop('disabled', patioAsociando).data('difiere-insumo', difiere ? '1' : '0');
+        $('#btn_confirmar_asociar_patio').prop('disabled', patioAsociando || contenedor.bloqueo).data('difiere-insumo', difiere ? '1' : '0');
     }
 
     function renderAsociarPatioCamiones() {
@@ -3876,6 +3909,7 @@
 
     $('#btn_confirmar_asociar_patio').on('click', function () {
         if (!patioAsociarSeleccionado || !patioAsociarCitacionId || patioAsociando) return;
+        if (compararContenedorPatio(patioAsociarCitacion, patioAsociarSeleccionado).bloqueo) return;
         const seleccion = {
             camionId: String(patioAsociarSeleccionado.id),
             citacionId: String(patioAsociarCitacionId),
@@ -8414,23 +8448,33 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
         if (!estanqueCamionPuedeEditar || estanqueCamionConfirmado || !estanqueCamionOriginalPlanificacion) {
             return;
         }
+        if (estanqueCamionPersistido?.resultado?.usa_destinos_sap) {
+            activarEdicionDatosRecepcion();
+        }
         $('#estanque_operacional').prop('disabled', false);
         $('#btn_editar_estanque_planificacion').hide();
         actualizarEstadoGuardarRecepcion();
     }
+
+    let consultaDestinosCd = null;
+
     function cargarEstanquesRecepcionPorAlmacen(almacen) {
         const almacenSeleccionado = normalizarTexto(almacen);
+        if (consultaDestinosCd) consultaDestinosCd.abort();
+        const actual = () => String($('#estanque_almacen_selector').val() || '') === almacenSeleccionado;
         $('#estanque_operacional').empty().append('<option value="">Cargando estanques...</option>').prop('disabled', true);
+        $('#estanque_camion_bloqueo').hide().text('');
         $('#btn_guardar_estanque').prop('disabled', true);
         if (!almacenSeleccionado) {
             $('#estanque_operacional').empty().append('<option value="">Seleccione estanque</option>');
             return;
         }
-        $.ajax({
+        consultaDestinosCd = $.ajax({
             url: `/pla-citacion-estanque/${estanqueCamionCitacionId}/`,
             type: 'GET',
             data: { almacen: almacenSeleccionado },
             success: function (response) {
+                if (!actual()) return;
                 if (!response.success) {
                     $('#estanque_camion_bloqueo').show().text(response.message || 'No fue posible cargar estanques.');
                     return;
@@ -8439,12 +8483,15 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     $('#estanque_operacional').empty().append('<option value="Trasvasije" selected>Trasvasije</option>').prop('disabled', false);
                 } else {
                     renderEstanqueCamionOptions(response.opciones_estanque || [], '');
-                    $('#estanque_operacional').prop('disabled', false);
+                    const vacio = !response.opciones_estanque?.length;
+                    $('#estanque_operacional').prop('disabled', vacio);
+                    if (vacio) $('#estanque_camion_bloqueo').show().text('El almacén no tiene destinos vigentes.');
                 }
                 actualizarEstadoGuardarRecepcion();
                 actualizarContinuacionEstanqueRecepcion();
             },
             error: function (xhr) {
+                if (xhr.statusText === 'abort' || !actual()) return;
                 const message = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : 'No fue posible cargar estanques.';
                 $('#estanque_operacional').empty().append('<option value="">Seleccione estanque</option>').prop('disabled', true);
                 $('#estanque_camion_bloqueo').show().text(message);
@@ -9025,6 +9072,7 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
     }
 
     function openEstanqueCamionModal(citacionId) {
+        if (consultaDestinosCd) consultaDestinosCd.abort();
         ingresoPatio = {};
         $('#btn_patio_lotes, #btn_patio_preview, #btn_patio_ingreso').hide();
         $('#ingreso_patio_panel').prop('hidden', true).empty();
@@ -9287,7 +9335,13 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     $('#estanque_operacional').closest('.form-group').show();
                     $('#btn_guardar_estanque').text(estanqueCamionEsRecepcionEstanqueSbh ? 'Confirmar estanque' : 'Guardar estanque');
                     renderEstanqueCamionOptions(opciones, response.estanque_destino || response.estanque_actual || '');
-                    $('#estanque_operacional').val(response.estanque_destino || response.estanque_actual || '');
+                    const vigente = !response.usa_destinos_sap || response.estanque_actual_disponible;
+                    if (vigente) {
+                        $('#estanque_operacional').val(response.estanque_destino || response.estanque_actual || '');
+                    } else {
+                        $('#estanque_operacional').val('');
+                        $('#estanque_estado_persistido').addClass('text-danger').text(response.estanque_persistido_error);
+                    }
                 }
 
                 if (esTrasvasije) {
@@ -9301,6 +9355,10 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                     $('#estanque_operacional').prop('disabled', true);
                     if (!estanqueCamionEsRecepcionProsesaPiso1) $('#btn_editar_estanque_planificacion').show();
                     actualizarEstadoGuardarRecepcion();
+                }
+                if (response.usa_destinos_sap && !response.estanque_actual_disponible && puedeEditar
+                        && !estanqueCamionConfirmado && !bloqueo) {
+                    editarEstanquePlanificacionSbh();
                 }
 
                 if (estanqueCamionConfirmado) {
@@ -10483,6 +10541,15 @@ function inicializarConductoresIngresoCamion(limpiarActual) {
                 error: function (xhr) {
                     const errorResponse = xhr.responseJSON || {};
                     const message = errorResponse.message || 'No fue posible guardar el estanque.';
+                    if (errorResponse.destino_no_vigente && estanqueCamionPersistido?.resultado?.usa_destinos_sap) {
+                        estanqueCamionPersistido.valido = false;
+                        estanqueCamionPersistido.error = message;
+                        $('#btn_enviar_estanque, #btn_crear_borrador_sap_recepcion').prop('disabled', true);
+                        if (!estanqueCamionConfirmado && estanqueCamionPuedeEditar) {
+                            activarEdicionDatosRecepcion();
+                            cargarEstanquesRecepcionPorAlmacen($('#estanque_almacen_selector').val());
+                        }
+                    }
                     if (errorResponse.saldo_peso_guia_sap) {
                         $('#acd_saldo_guia').attr('data-saldo', JSON.stringify(errorResponse.saldo_peso_guia_sap));
                         actualizarEstadoGuardarRecepcion();

@@ -41,10 +41,8 @@
                     {% if es_ingreso_mercaderia_sbh %}
                     <div class="form-group" id="muestreo_patio_grupo">
                         <label class="required-label" for="muestreo_patio">¿Muestreo en patio de camiones?</label>
-                        <select class="form-control" id="muestreo_patio" name="muestreo_patio" required>
-                            <option value="">Seleccione</option>
-                            <option value="Si">Sí</option>
-                            <option value="No">No</option>
+                        <select class="form-control" id="muestreo_patio" name="muestreo_patio" disabled>
+                            <option value="No" selected>No</option>
                         </select>
                     </div>
                     {% endif %}
@@ -229,6 +227,9 @@
                             </div>
                         </div>
 
+                        {% if es_ingreso_mercaderia_sbh %}
+                        <div id="contenedor-superior" style="display:contents"></div>
+                        {% endif %}
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label class="required-label">Insumo / Producto</label>
@@ -245,6 +246,31 @@
                                     <small class="form-help-text">Seleccione o escriba Pedido SAP</small>
                             </div>
                         </div>
+                        {% if es_ingreso_mercaderia_sbh %}
+                        <div class="col-12" id="coincidencias-contenedor" hidden>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-hover mb-0">
+                                    <thead><tr><th>Pedido SAP</th><th>Artículo</th><th>Línea SAP</th><th>Saldo</th><th></th></tr></thead>
+                                    <tbody id="opciones-contenedor"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="col-12" id="contenedores-pedido" hidden>
+                            <div class="d-flex align-items-center justify-content-between mb-2">
+                                <strong>Contenedores del pedido <span id="numero-pedido-contenedores"></span></strong>
+                                <small>Seleccione un número o escríbalo arriba</small>
+                            </div>
+                            <div class="table-responsive" style="max-height: 332px; overflow:auto">
+                                <table class="table table-sm table-hover mb-0">
+                                    <thead class="bg-light" style="position:sticky;top:0">
+                                        <tr><th>Contenedor</th><th>Línea SAP</th><th>Artículo</th><th>Saldo</th><th>Observación</th></tr>
+                                    </thead>
+                                    <tbody id="filas-contenedores"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div id="estado-contenedor" class="col-12 mb-2" role="status" aria-live="polite"></div>
+                        {% endif %}
 
                         {% if es_ingreso_mercaderia_sbh %}
                         <div class="col-lg-4 col-md-6">
@@ -322,11 +348,20 @@
                                 <input type="text" class="form-control" id="booking" name="booking">
                             </div>
                         </div>
-                        <div class="col-lg-4 col-md-6">
+                        <div id="contenedor-inferior" style="display:contents">
+                        <div class="col-lg-4 col-md-6" id="contenedor-grupo">
                             <div class="form-group">
-                                <label>Contenedor</label>
-                                <input type="text" class="form-control" id="contenedor" name="contenedor">
+                                <label for="contenedor">Contenedor</label>
+                                <div id="entrada-contenedor">
+                                    <input type="text" class="form-control" id="contenedor" name="contenedor">
+                                    {% if es_ingreso_mercaderia_sbh %}
+                                    <div class="input-group-append" id="accion-contenedor" hidden>
+                                        <button type="button" class="btn btn-outline-primary" id="buscar-contenedor">Buscar</button>
+                                    </div>
+                                    {% endif %}
+                                </div>
                             </div>
+                        </div>
                         </div>
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
@@ -415,6 +450,9 @@
                         <div class="col-lg-4 col-md-6">
                             <div class="form-group">
                                 <label class="required-label">Tipo recepci&oacute;n</label>
+                                {% if es_ingreso_mercaderia_sbh %}
+                                <span id="calidad-opcional-estanque" role="status" class="badge badge-info ml-2" hidden>Calidad no obligatoria</span>
+                                {% endif %}
                                 <select class="form-control"
                                         id="tipo_origen_recepcion"
                                         name="tipo_origen_recepcion"
@@ -453,6 +491,7 @@
                                 <select class="form-control" id="recepcion_sbh_estanque_destino" name="estanque_destino" required disabled>
                                     <option value="">Seleccione estanque</option>
                                 </select>
+                                <small id="estado_destino_sap" role="status" aria-live="polite"></small>
                                 <small class="form-text text-muted d-none" id="recepcion_sbh_destino_ayuda">Destino intermedio; el estanque final se selecciona en Piso 2.</small>
                             </div>
                         </div>

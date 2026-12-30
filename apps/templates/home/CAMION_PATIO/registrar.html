@@ -480,14 +480,14 @@
         fechaProduccion.prop('required', false);
         fechaVencimiento.prop('required', esRecepcionSbh && tieneTipo);
 
-        $('#bloque_bl_patio, #bloque_contenedor_patio')
-            .toggleClass('d-none', esRecepcionSbh && !esImportacion);
+        $('#bloque_bl_patio').toggleClass('d-none', esRecepcionSbh && !esImportacion);
+        $('#bloque_contenedor_patio').toggleClass('d-none', esRecepcionSbh && !tieneTipo);
         bl.prop('disabled', esRecepcionSbh && !esImportacion).prop('required', false);
-        contenedor.prop('disabled', esRecepcionSbh && !esImportacion).prop('required', false);
+        contenedor.prop('disabled', esRecepcionSbh && !tieneTipo).prop('required', false);
         $('#patio_contenedor_label').text(esRecepcionSbh ? 'Contenedor' : 'Contenedor / CRT');
 
         if (limpiar && esRecepcionSbh && !esImportacion) {
-            camposExtranjeros.add(bl).add(contenedor).val('');
+            camposExtranjeros.add(bl).val('');
         }
         if (limpiar && !esRecepcionSbh) {
             selectorTipo.val('');

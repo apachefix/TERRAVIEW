@@ -56,6 +56,10 @@ from .sap_despacho_documentos import (
 from .vars import *
 from .recepcion_sbh_destinos import (
     ALMACENES_DESTINO_RECEPCION_SBH,
+    DESTINOS_ESTANQUE_SBH,
+    CatalogoDestinoNoDisponible,
+    destinos_activos_estanque_sbh,
+    validar_destino_estanque_sbh,
     ALMACENES_DESTINO_RECEPCION_OPERACIONAL,
     normalizar_almacen_operacional,
     validar_destino_borrador_recepcion,
@@ -191,6 +195,7 @@ from .sap_recepcion import (
     consultar_detalle_pedido_sap,
     consultar_pedido_sap,
     consultar_pedidos_por_producto_sap,
+    consultar_pedidos_por_contenedor_sbh,
     consultar_producto_sap,
     consultar_productos_sap,
     consultar_productos_recepcion_transferencia_sap,
@@ -486,6 +491,7 @@ def contexto_etapa0_recepcion_sbh(empresa_id, tipo, flujo, secuencias, proveedor
     return {
         'es_recepcion_sbh': es_recepcion,
         'es_ingreso_mercaderia_sbh': es_ingreso,
+        'cliente_calidad_opcional_sap': sbh_ruta_calidad.CLIENTE_CALIDAD_OPCIONAL if es_ingreso else '',
         'es_recepcion_transferencia_sbh': es_recepcion and flujo == 'TRANSFERENCIA',
         'secuencias_json': json.dumps({str(s.id): s.SE_CCODIGO for s in secuencias}),
         'proveedores_recepcion_sbh': proveedores,
@@ -2491,12 +2497,10 @@ def CREAR_PLANIFICACION_CITACION(request):
                 if flujo_recepcion_sbh == 'INGRESO_MERCADERIA':
                     # La secuencia viene del catálogo validado, nunca del código
                     # ni de una marca residual enviados por el navegador.
-                    item['_muestreo_patio'] = None
-                    if mp.secuencia_en_alcance(item['_secuencia_codigo']):
-                        try:
-                            item['_muestreo_patio'] = mp.normalizar_respuesta(item.get('muestreo_patio'))
-                        except ValueError as exc:
-                            return JsonResponse({'success': False, 'message': str(exc)}, status=400)
+                    if item['_secuencia_codigo'] == SECUENCIA_RECEPCION_ESTANQUE_SBH:
+                        # Cliente es el CardCode del selector SAP. El duplicado oculto puede estar desactualizado.
+                        item['cliente'] = str(item.get('cliente') or '').strip()
+                        item['cliente_codigo'] = item['cliente']
                 almacen_destino = str(item.get('almacen_destino') or '').strip()
                 estanque_destino = str(item.get('estanque_destino') or '').strip()
                 if not almacen_destino or not estanque_destino:
@@ -2508,6 +2512,16 @@ def CREAR_PLANIFICACION_CITACION(request):
                     destino_valido, mensaje_destino = validar_destino_preliminar_prosesa_piso_1(
                         almacen_destino, estanque_destino,
                     )
+                elif item.get('_secuencia_codigo') == SECUENCIA_RECEPCION_ESTANQUE_SBH:
+                    try:
+                        destino_valido, mensaje_destino = validar_destino_estanque_sbh(
+                            almacen_destino, estanque_destino,
+                        )
+                    except CatalogoDestinoNoDisponible as exc:
+                        return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+                    if destino_valido:
+                        item['almacen_destino'] = almacen_destino
+                        item['estanque_destino'] = estanque_destino
                 else:
                     destino_valido, mensaje_destino = validar_destino_recepcion_sbh(
                         almacen_destino, estanque_destino,
@@ -2629,8 +2643,10 @@ def CREAR_PLANIFICACION_CITACION(request):
             }, status=400)
         # Etapa 0 RECEPCION con Purchase Order: el saldo proviene de POR1.OpenQty,
         # no del valor editable en el JSON enviado por el navegador.
+        from apps.home.services import contenedor_estanque
         for indice_citacion, item in enumerate(citaciones_data, start=1):
             item.pop('_linea_pedido_verificada', None)
+            item.pop('_estado_contenedor_sap', None)
             if str(item.get('tipo_operacion', tipo_operacion) or '').strip().upper() != CIT_RECEPCION:
                 continue
             item.pop('_apertura_lote_verificada', None)
@@ -2651,6 +2667,24 @@ def CREAR_PLANIFICACION_CITACION(request):
                 f'(producto {codigo_sap or "sin código"}, pedido {pedido_sap or "sin pedido"}, '
                 f'línea {line_num_sap if line_num_sap not in (None, "") else "sin identificar"})'
             )
+            if (Empresa == ID_ACEITES_SBH and flujo_recepcion_sbh == 'INGRESO_MERCADERIA'
+                    and item.get('_secuencia_codigo') == SECUENCIA_RECEPCION_ESTANQUE_SBH
+                    and item.get('tipo_origen_recepcion') in ('NACIONAL', 'IMPORTACION')
+                    and (docentry_sap or item.get('pedido') or item.get('contenedor'))):
+                try:
+                    line_num_sap = contenedor_estanque.validar_planificacion(
+                        item, Empresa, pedido_sap, docentry_sap, codigo_sap, line_num_sap,
+                    )
+                except ValueError as exc:
+                    return JsonResponse({'success': False, 'message': f'{contexto_linea_sap}: {exc}'}, status=400)
+                except SapDiApiError:
+                    return JsonResponse({'success': False, 'message': f'{contexto_linea_sap}: SAP no disponible.'}, status=503)
+                item['_estado_contenedor_sap'] = contenedor_estanque.PENDIENTE
+                if line_num_sap is None:
+                    continue
+                item['_estado_contenedor_sap'] = (
+                    'OK:' + item['contenedor'].upper() if item['contenedor'] else contenedor_estanque.UNICA
+                )
             if not docentry_sap:
                 if str(item.get('pedido') or '').strip():
                     return JsonResponse({
@@ -3104,12 +3138,16 @@ def CREAR_PLANIFICACION_CITACION(request):
                 PRO_NID=proveedor_sn,
                 CON_NID=conductor_planificacion,
                 SC_NID=secuencia_item,
+                CI_CVARIANTE_SECUENCIA=sbh_ruta_calidad.variante_nueva(
+                    Empresa, tipo_item_citacion, secuencia_item, item.get('tipo_origen_recepcion'),
+                    cliente_seleccionado=item.get('cliente'),
+                ) if flujo_recepcion_sbh == 'INGRESO_MERCADERIA' else None,
                 CI_FFECHAREGISTRO=timezone.now(),
                 CI_FFECHACITACION=fecha_llegada_obj,
                 CI_NCUPO=siguiente_numero_cupo + i,
                 CI_CTIPO=item.get('tipo_operacion', tipo_operacion),
                 CI_CTIPO_FLETE=item.get('tipo_carga', ''),
-                CI_BMUESTREO_PATIO=(item.get('_muestreo_patio') if Empresa == 2 and tipo_item_citacion == CIT_RECEPCION and flujo_recepcion_sbh == 'INGRESO_MERCADERIA' else None),
+                CI_BMUESTREO_PATIO=(False if Empresa == 2 and tipo_item_citacion == CIT_RECEPCION and flujo_recepcion_sbh == 'INGRESO_MERCADERIA' else None),
                 CI_CESTADO='Despacho Programado' if tipo_item_citacion == 'DESPACHO' else 'Insumo Programado',
                 CI_CCOMENTARIO='' if tipo_item_citacion == 'DESPACHO' else item.get('observacion', ''),
                 CI_BHABILITADO=True,
@@ -3158,6 +3196,8 @@ def CREAR_PLANIFICACION_CITACION(request):
                 identidad_linea = item['_linea_pedido_verificada']
                 saldo_peso_guia.guardar_identidad(citacion, usuario, identidad_linea['docentry'],
                                                   identidad_linea['item_code'], identidad_linea['line_num'])
+            if item.get('_estado_contenedor_sap'):
+                contenedor_estanque.registrar(citacion, usuario, item['_estado_contenedor_sap'])
             operacion_new_jersey = crear_operacion_new_jersey_proceso_1(
                 citacion,
                 item,
@@ -5158,8 +5198,17 @@ def _score_citacion_camion_patio(camion, citacion):
     bl_camion_normalizado = _normalizar_bl_match(bl_camion)
     bl_citacion_normalizado = _normalizar_bl_match(bl_citacion)
     bl_estado = ''
-    comparar_bl = _es_camion_recepcion_sbh_patio(camion) and es_citacion_recepcion_sbh(citacion)
-    if comparar_bl and bl_camion_normalizado and bl_citacion_normalizado:
+    from apps.home.services import contenedor_estanque
+    contenedor_plan = contenedor_estanque.contenedor_planificado(citacion)
+    comparar_recepcion = _es_camion_recepcion_sbh_patio(camion) and es_citacion_recepcion_sbh(citacion)
+    contenedor_coincide = bool(contenedor_plan and comparar_recepcion and (
+        contenedor_estanque.normalizar(contenedor_plan)
+        == contenedor_estanque.normalizar(getattr(camion, 'CPA_CLOTE_CONTENEDOR', ''))
+    ))
+    if contenedor_coincide:
+        score += 60
+        razones.append('Contenedor coincide')
+    if comparar_recepcion and bl_camion_normalizado and bl_citacion_normalizado:
         if bl_camion_normalizado == bl_citacion_normalizado:
             score += 40
             razones.append('BL coincide')
@@ -5202,9 +5251,10 @@ def _score_citacion_camion_patio(camion, citacion):
         'patente_normalizada': patente_normalizada if tipo == CIT_DESPACHO else '',
         'patente_coincide': patente_coincide if tipo == CIT_DESPACHO else False,
         'patente_estado': patente_estado if tipo == CIT_DESPACHO else '',
-        'bl': bl_citacion if comparar_bl else '',
-        'bl_normalizado': bl_citacion_normalizado if comparar_bl else '',
-        'bl_estado': bl_estado if comparar_bl else '',
+        'bl': bl_citacion if comparar_recepcion else '',
+        'bl_normalizado': bl_citacion_normalizado if comparar_recepcion else '',
+        'bl_estado': bl_estado if comparar_recepcion else '',
+        **({'contenedor': contenedor_plan, 'contenedor_coincide': contenedor_coincide} if contenedor_plan is not None else {}),
         'desglose': [],
         'diferencia_horas': diferencia_horas,
     }
@@ -5302,6 +5352,7 @@ def _serializar_citacion_patio(camion, citacion, citacion_aprobada_id=None):
         'telefono_conductor': planificado_terramar.get('conductor_telefono') or '',
         'guia': planificado_terramar.get('guia_esperada') or patente_info.get('guia', ''),
         'contenedor': planificado_terramar.get('contenedor_crt') or patente_info.get('contenedor', ''),
+        'contenedor_coincide': patente_info.get('contenedor_coincide'),
         'es_despacho_terramar': es_despacho_terramar,
         'pedido_sap': detalle.CDO_CPEDIDO_SAP if detalle else '',
         'contrato_sap': (obtener_contrato_planificacion_citacion(citacion) if tipo == CIT_DESPACHO else (detalle.CDO_CCONTRATO_SAP if detalle and hasattr(detalle, 'CDO_CCONTRATO_SAP') else '')),
@@ -7402,7 +7453,6 @@ def CAMIONES_PATIO_REGISTRAR(request):
                 nave_naviera = str(request.POST.get('nave_naviera') or '').strip()
             else:
                 bl = ''
-                lote_contenedor = ''
             if len(observacion) > 250:
                 messages.error(request, 'La observación no puede superar los 250 caracteres.')
                 return _render_camiones_patio_registrar(request, Empresa, request.POST, status=400)
@@ -8161,15 +8211,12 @@ def _normalizar_datos_edicion_camion_patio(post, camion):
             'CPA_CDI': 'di',
             'CPA_CBL': 'bl',
             'CPA_CNAVE_NAVIERA': 'nave_naviera',
-            'CPA_CLOTE_CONTENEDOR': 'lote_contenedor',
         }
         for campo, nombre in campos_extranjero.items():
             datos[campo] = valor(nombre, campo) if tipo_recepcion in {'IMPORTACION', 'EXTRANJERO'} else ''
     else:
-        datos.update({
-            'CPA_CBL': valor('bl', 'CPA_CBL'),
-            'CPA_CLOTE_CONTENEDOR': valor('lote_contenedor', 'CPA_CLOTE_CONTENEDOR'),
-        })
+        datos['CPA_CBL'] = valor('bl', 'CPA_CBL')
+    datos['CPA_CLOTE_CONTENEDOR'] = valor('lote_contenedor', 'CPA_CLOTE_CONTENEDOR')
 
     obligatorios = [
         ('CPA_CTRANSPORTISTA_DECLARADO', 'Empresa transporte'),
@@ -8651,6 +8698,7 @@ def CAMIONES_PATIO_PENDIENTES_CITACION(request, pk):
         q=request.GET.get('q'),
     )
 
+    from apps.home.services import contenedor_estanque
     citacion_payload = _serializar_citacion_patio(CAMION_PATIO(EP_NID=citacion.EP_NID), citacion)
     return JsonResponse({
         'success': True,
@@ -8671,6 +8719,8 @@ def CAMIONES_PATIO_PENDIENTES_CITACION(request, pk):
             **({
                 'es_recepcion_sbh': True,
                 'bl': _bl_planificacion_asociacion_recepcion_sbh(citacion),
+                'contenedor_pendiente': contenedor_estanque.estado_actual(citacion) == contenedor_estanque.PENDIENTE,
+                'contenedor_planificado': contenedor_estanque.contenedor_planificado(citacion),
             } if es_citacion_recepcion_sbh(citacion) else {}),
             **({
                 'es_despacho_sbh': True,
@@ -9019,7 +9069,7 @@ def _notificar_asistente_cd_despacho_sbh(citacion, camion, usuario):
     ]
 
 
-def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, origen):
+def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, origen, contenedor_guia=''):
     """Completa la asociación operacional de objetos ya validados y bloqueados."""
     origen_automatico = origen == 'REGISTRO_AUTOMATICO_TERRAMAR'
     origen_asistente_despacho_sbh = origen == 'ASOCIACION_ASISTENTE_DESPACHO_SBH'
@@ -9058,12 +9108,17 @@ def _asociar_camion_patio_a_citacion(*, camion, citacion, usuario, empresa, orig
     )
     if camion.CI_NID_id and not relacion_tecnica_automatica:
         raise ValueError('Este camión ya tiene una citación asociada.')
+
+    from apps.home.services.contenedor_estanque import confirmar_guia
+    confirmar_guia(citacion, camion, usuario, contenedor_guia)
+
     if validacion_sbh is not None:
         conductor = validacion_sbh['conductor']
         camion.CON_NID = conductor
         if citacion.CON_NID_id != getattr(conductor, 'id', None):
             citacion.CON_NID = conductor
             citacion.save(update_fields=['CON_NID'])
+
     tsbh.asociar_snapshot(camion, citacion, usuario)
     datos_guardados = _copiar_datos_camion_patio_a_citacion(camion, citacion, usuario)
     adjuntos_guardados = _copiar_adjuntos_camion_patio_a_citacion(camion, citacion, usuario)
@@ -9246,6 +9301,7 @@ def CAMION_PATIO_ASOCIAR(request, pk):
                 usuario=request.user,
                 empresa=camion.EP_NID,
                 origen='ASOCIACION_MANUAL',
+                contenedor_guia=request.POST.get('contenedor_guia'),
             )
             datos_guardados = resultado_asociacion['datos_guardados']
             adjuntos_guardados = resultado_asociacion['adjuntos_guardados']
@@ -10211,6 +10267,8 @@ def obtener_almacen_planificacion(citacion):
 
 
 def opciones_almacen_recepcion_operacional(citacion):
+    if es_flujo_recepcion_estanque_sbh(citacion):
+        return [{'valor': codigo, 'texto': codigo} for codigo in DESTINOS_ESTANQUE_SBH]
     return [
         {
             'valor': codigo,
@@ -10260,6 +10318,27 @@ def obtener_dato_estanque_operacional(citacion):
     ).select_related('US_NID', 'ET_NID').order_by('-id').first()
 
 
+def _opciones_destino_estanque_sbh(citacion, almacen, seleccionado=''):
+    patente = obtener_patente_operacional_vigente(citacion) if almacen == 'CISTERNA' else ''
+    destinos = destinos_activos_estanque_sbh(almacen, patente)
+    opciones = construir_opciones_estanque_reserva(citacion, almacen, destinos, seleccionado)
+    for opcion in opciones:
+        codigo = opcion['valor']
+        opcion['texto'] = destinos[codigo] + opcion['texto'][len(codigo):]
+    return opciones
+
+
+def _verificar_destino_cd_sbh(citacion, almacen, estanque):
+    patente = obtener_patente_operacional_vigente(citacion) if almacen == 'CISTERNA' else ''
+    try:
+        valido, mensaje = validar_destino_estanque_sbh(almacen, estanque, patente)
+    except CatalogoDestinoNoDisponible as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+    if not valido:
+        return JsonResponse({'success': False, 'message': mensaje, 'destino_no_vigente': True}, status=409)
+    return None
+
+
 def validar_estanque_recepcion_persistido(citacion, datos=None):
     """Acepta el destino local sin volver a guardarlo ni reservarlo."""
     detalle = getattr(citacion, 'detalle_operacional', None)
@@ -10268,7 +10347,8 @@ def validar_estanque_recepcion_persistido(citacion, datos=None):
     opciones = (
         [DESTINO_PRELIMINAR_PROSESA_PISO_1]
         if es_recepcion_prosesa_contenedor_piso_1(citacion)
-        else ESTANQUES_POR_ALMACEN.get(almacen, [])
+        else (DESTINOS_ESTANQUE_SBH if es_flujo_recepcion_estanque_sbh(citacion)
+              else ESTANQUES_POR_ALMACEN).get(almacen, [])
     )
     if not estanque or estanque not in opciones:
         return estanque, 'No existe un estanque persistido válido para esta recepción.'
@@ -15661,6 +15741,10 @@ def _renovar_confirmacion_documental_estanque_sbh(request, citacion):
             _, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
             if error_destino:
                 raise ValueError(error_destino)
+            if es_flujo_recepcion_estanque_sbh(citacion):
+                bloqueo = _verificar_destino_cd_sbh(citacion, obtener_almacen_planificacion(citacion), estanque)
+                if bloqueo is not None:
+                    return bloqueo
             peso, error_peso = _validar_peso_informado_guia(obtener_peso_informado_guia(citacion))
             if error_peso:
                 raise ValueError(error_peso)
@@ -15670,9 +15754,10 @@ def _renovar_confirmacion_documental_estanque_sbh(request, citacion):
             error_saldo = respuesta_bloqueo_saldo_guia(citacion, request.user, peso, 'kg')
             if error_saldo is not None:
                 return error_saldo
-            payload = ingreso_sbh.construir_borrador(citacion)
-            if payload['DocumentLines'][0].get('WarehouseCode') != estanque:
-                raise ValueError('El destino SAP difiere del estanque confirmado. Concilie antes de renovar.')
+            if not sbh_ruta_calidad.calidad_opcional(citacion):
+                payload = ingreso_sbh.construir_borrador(citacion)
+                if payload['DocumentLines'][0].get('WarehouseCode') != estanque:
+                    raise ValueError('El destino SAP difiere del estanque confirmado. Concilie antes de renovar.')
             ingreso_sbh.confirmar(citacion, request.user)
         except (ValueError, SapConfigError) as exc:
             return JsonResponse({'success': False, 'message': str(exc)}, status=409)
@@ -15742,6 +15827,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
         ).upper()
         es_recepcion_sbh = citacion.EP_NID_id == 2 and tipo_citacion_actual == CIT_RECEPCION
         es_flujo_recepcion_sbh = usa_operacion_estanque_sbh(citacion)
+        usa_destinos_sap = es_flujo_recepcion_estanque_sbh(citacion)
+        grupos_destino = DESTINOS_ESTANQUE_SBH if usa_destinos_sap else ESTANQUES_POR_ALMACEN
         peso_guia_unidad_revision = unidad_peso_guia_revision_recepcion(citacion)
         detalle_planificacion = obtener_detalle_operacional_citacion(citacion)
         es_recepcion_prosesa_camion = es_recepcion_prosesa_descarga_camion(
@@ -15796,11 +15883,19 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 return JsonResponse({'success': False, 'message': 'No fue posible consultar el catálogo SAP.'}, status=502)
 
         if request.method == 'GET' and request.GET.get('almacen'):
-            almacen_solicitado = normalizar_almacen_planificacion(request.GET.get('almacen'))
-            if not almacen_solicitado or almacen_solicitado not in ESTANQUES_POR_ALMACEN:
+            almacen_solicitado = (request.GET['almacen'].strip() if usa_destinos_sap
+                                  else normalizar_almacen_planificacion(request.GET.get('almacen')))
+            if not almacen_solicitado or almacen_solicitado not in grupos_destino:
                 return JsonResponse({'success': False, 'message': 'Almacen no valido para esta recepcion.'}, status=400)
             if es_recepcion_prosesa_piso_1_sap and almacen_solicitado != 'PROSESA':
                 return JsonResponse({'success': False, 'message': 'Este flujo requiere destino preliminar PROSESA A PISO.'}, status=400)
+            if usa_destinos_sap:
+                try:
+                    opciones = _opciones_destino_estanque_sbh(citacion, almacen_solicitado)
+                except CatalogoDestinoNoDisponible as exc:
+                    return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+                return JsonResponse({'success': True, 'almacen_codigo': almacen_solicitado,
+                                     'almacen': almacen_solicitado, 'opciones_estanque': opciones})
             opciones_solicitadas = (
                 [DESTINO_PRELIMINAR_PROSESA_PISO_1]
                 if es_recepcion_prosesa_piso_1_sap else ESTANQUES_POR_ALMACEN.get(almacen_solicitado, [])
@@ -15883,6 +15978,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
             return JsonResponse({'success': True, 'message': 'DI opcional actualizada. Puede continuar con el Ingreso SAP.', 'di': di_nuevo})
 
         if request.method == 'POST' and str(request.POST.get('preview_sap') or '').lower() in {'1', 'true', 'yes'}:
+            if sbh_ruta_calidad.calidad_opcional(citacion):
+                return JsonResponse({'success': False, 'message': 'Use Creador borrador SAP en Resultado Calidad.'}, status=409)
             if not (preview_sap_prosesa_piso1_habilitado() if es_recepcion_prosesa_piso_1_sap
                     else qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')):
                 return JsonResponse({'success': False, 'message': 'Preview SAP deshabilitado.'}, status=404)
@@ -16079,15 +16176,20 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 })
 
             almacen_anterior = almacen
-            almacen_post = almacen if es_recepcion_sbh else normalizar_almacen_planificacion(request.POST.get('almacen') or almacen)
+            if usa_destinos_sap:
+                almacen_post = request.POST.get('almacen', almacen).strip()
+            elif es_recepcion_sbh:
+                almacen_post = almacen
+            else:
+                almacen_post = normalizar_almacen_planificacion(request.POST.get('almacen') or almacen)
             if not almacen_post:
                 return JsonResponse({'success': False, 'message': 'Debe seleccionar un almacen valido.'}, status=400)
-            if almacen_post not in ESTANQUES_POR_ALMACEN:
+            if almacen_post not in grupos_destino:
                 return JsonResponse({'success': False, 'message': 'El almacen seleccionado no corresponde al proceso de recepcion.'}, status=400)
             almacen = almacen_post
             opciones_estanque = (
                 [DESTINO_PRELIMINAR_PROSESA_PISO_1]
-                if es_recepcion_prosesa_piso_1_sap else ESTANQUES_POR_ALMACEN.get(almacen, [])
+                if es_recepcion_prosesa_piso_1_sap else grupos_destino.get(almacen, [])
             )
 
             estanque = str(request.POST.get('estanque') or '').strip()
@@ -16159,7 +16261,11 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     'message': 'Debe guardar la ruta del transportista antes de confirmar el estanque.',
                 }, status=400)
 
-            if estanque not in opciones_estanque:
+            if usa_destinos_sap:
+                bloqueo_destino = _verificar_destino_cd_sbh(citacion, almacen, estanque)
+                if bloqueo_destino is not None:
+                    return bloqueo_destino
+            elif estanque not in opciones_estanque:
                 return JsonResponse({'success': False, 'message': 'El estanque seleccionado no corresponde al almacen definido.'}, status=400)
             if es_recepcion_borrador_sbh(citacion) and not validar_destino_borrador_recepcion(almacen, estanque):
                 return JsonResponse({'success': False, 'message': 'Defina una bodega SAP válida en la planificación.'}, status=400)
@@ -16186,6 +16292,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                     return JsonResponse({'success': False, 'message': error_destino}, status=409)
                 if ingreso_sbh.aplica(citacion):
                     ingreso_sbh.confirmar(citacion, request.user)
+                    estanque_confirmado = True
                 return JsonResponse({
                     'success': True,
                     'aviso_saldo': ' '.join(avisos_saldo),
@@ -16200,7 +16307,7 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
 
             if estanque_confirmado:
                 estanque_guardado = str(dato_estanque.DO_CVALOR or '').strip()
-                if estanque != estanque_guardado:
+                if estanque != estanque_guardado or (usa_destinos_sap and almacen != almacen_anterior):
                     return JsonResponse({
                         'success': False,
                         'message': 'El estanque ya fue confirmado y no puede modificarse.',
@@ -16458,19 +16565,25 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
         estanque_actual = estanque_planificacion if es_recepcion_sbh and estanque_planificacion else (dato_estanque.DO_CVALOR if dato_estanque else (reserva_actual.ER_CESTANQUE if reserva_actual else ''))
         if es_recepcion_prosesa_piso_1_sap and estanque_actual != DESTINO_PRELIMINAR_PROSESA_PISO_1:
             estanque_actual = ''
-        opciones_estanque_reserva = [] if almacen == 'TRASVASIJE' else ([{
-            'valor': DESTINO_PRELIMINAR_PROSESA_PISO_1,
-            'texto': ETIQUETA_DESTINO_PRELIMINAR_PROSESA_PISO_1,
-            'disponible': True,
-            'ocupado': False,
-            'seleccionado': True,
-        }] if es_recepcion_prosesa_piso_1_sap else construir_opciones_estanque_reserva(
-            citacion,
-            almacen,
-            opciones_estanque,
-            estanque_actual
-        ))
-        estanque_actual_disponible = True
+        if usa_destinos_sap:
+            try:
+                opciones_estanque_reserva = _opciones_destino_estanque_sbh(citacion, almacen, estanque_actual)
+            except CatalogoDestinoNoDisponible as exc:
+                return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+        else:
+            opciones_estanque_reserva = [] if almacen == 'TRASVASIJE' else ([{
+                'valor': DESTINO_PRELIMINAR_PROSESA_PISO_1,
+                'texto': ETIQUETA_DESTINO_PRELIMINAR_PROSESA_PISO_1,
+                'disponible': True,
+                'ocupado': False,
+                'seleccionado': True,
+            }] if es_recepcion_prosesa_piso_1_sap else construir_opciones_estanque_reserva(
+                citacion,
+                almacen,
+                opciones_estanque,
+                estanque_actual
+            ))
+        estanque_actual_disponible = not usa_destinos_sap
         for opcion_estanque in opciones_estanque_reserva:
             if opcion_estanque['seleccionado']:
                 estanque_actual_disponible = opcion_estanque['disponible']
@@ -16478,6 +16591,8 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
         estanque_persistido_error = ''
         if es_recepcion_sbh:
             _, estanque_persistido_error = validar_estanque_recepcion_persistido(citacion)
+            if usa_destinos_sap and not estanque_actual_disponible:
+                estanque_persistido_error = 'El destino planificado ya no está activo en SAP. Seleccione un destino vigente.'
         cliente_planificacion = citacion.SN_NID.SN_CRAZONSOCIAL if citacion.SN_NID else ''
         if es_citacion_despacho_terramar(citacion):
             detalle_cliente_despacho = CITACION_DESPACHO_DETALLE.objects.filter(CI_NID=citacion).first()
@@ -16575,10 +16690,11 @@ def PLANIFICACION_CITACION_ESTANQUE(request, pk):
                 )
             ),
             'opciones_almacen': opciones_almacen_recepcion_operacional(citacion),
+            'usa_destinos_sap': usa_destinos_sap,
             'peso_unidad': peso_unidad_modal,
             'peso_capturado_en_revision': bool(peso_guia_unidad_revision),
             'opciones_estanque': opciones_estanque_reserva,
-            'opciones_estanque_origen': [{'valor': valor, 'texto': valor} for valor in opciones_estanque],
+            'opciones_estanque_origen': [] if usa_destinos_sap else [{'valor': valor, 'texto': valor} for valor in opciones_estanque],
             'estanque_actual': estanque_actual,
             'estanque_actual_disponible': estanque_actual_disponible,
             'estanque_persistido_valido': es_recepcion_sbh and not estanque_persistido_error,
@@ -17101,12 +17217,30 @@ def calidad_aprobada_para_reintento_draft_sap(citacion):
     ).exists()
 
 
+def estado_borrador_para_descarga(citacion):
+    if not sbh_ruta_calidad.calidad_opcional(citacion):
+        return get_goods_receipt_draft_guide_status(citacion)
+    # Una respuesta al POST, incluso con DocEntry, no acredita la lectura de verificación.
+    preparacion = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).values_list('preparacion', flat=True).first() or {}
+    estado = preparacion.get('borrador_estado', 'NUEVO')
+    docentry = preparacion.get('borrador_docentry')
+    return {
+        'sent': estado == 'CONFIRMADO' and bool(docentry),
+        'docentry': docentry,
+        'docnum': preparacion.get('borrador_docnum'),
+        'estado': estado,
+        'sap_error_message': preparacion.get('borrador_error', ''),
+    }
+
+
 def error_borrador_estanque_sbh_para_avanzar(citacion):
     if not ingreso_sbh.aplica(citacion):
         return ''
-    estado = get_goods_receipt_draft_guide_status(citacion)
+    estado = estado_borrador_para_descarga(citacion)
     if estado.get('sent') and estado.get('docentry'):
         return ''
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return estado.get('sap_error_message') or 'Debe verificar el borrador SAP en Resultado Calidad antes de avanzar.'
     return (estado.get('error_transporte') or estado.get('sap_error_message')
             or 'Confirme el borrador SAP de recepción antes de avanzar. Use Reintentar creación Draft SAP.')
 
@@ -17119,6 +17253,18 @@ def contexto_reintento_manual_draft_sap_recepcion(citacion, usuario):
         'docentry': None,
         'docnum': None,
     }
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        estado = estado_borrador_para_descarga(citacion)
+        return {
+            'manual_resultado': True,
+            'visible': True,
+            'habilitado': (not estado['sent'] and usuario_es_operacion_planta(usuario)
+                           and puede_crear_borrador_resultado(usuario)),
+            'draft_existente': estado['sent'],
+            'docentry': estado['docentry'],
+            'estado': estado['estado'],
+            'error_borrador': estado['sap_error_message'],
+        }
     if (
         not es_flujo_recepcion_estanque_sbh(citacion)
         or not calidad_aprobada_para_reintento_draft_sap(citacion)
@@ -17371,7 +17517,7 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
     ).order_by('-id').first()
     documentos = _documentos_borrador_sap(citacion)
     status = get_goods_receipt_draft_guide_status(citacion)
-    if peso_guardado and not status.get('sent') and status.get('sap_status') == 'No enviado':
+    if peso_guardado and not status.get('sent') and status.get('sap_status') == 'No enviado' and not sbh_ruta_calidad.calidad_opcional(citacion):
         status['local_status'] = 'Borrador generado, pendiente de enviar'
     print(
         f'[Borrador SAP][Peso guia] endpoint={request.path} method={request.method} '
@@ -17423,6 +17569,13 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA(request, pk):
         etiqueta='Peso informado segun documentos',
         etapa=citacion.ETAPA_ACTUAL,
     )
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return JsonResponse({
+            'success': True, 'message': 'Peso guardado. El borrador se crea en Resultado Calidad.',
+            'citacion': citacion.id, 'empresa': citacion.EP_NID_id,
+            'peso_informado_guia': format(peso_guia, 'f'), 'documentos': documentos,
+            'envio_sap': False, 'status': status,
+        })
     preview = build_goods_receipt_draft_preview_from_peso_guia(citacion, peso_guia)
 
     print(
@@ -17535,6 +17688,8 @@ def PLANIFICACION_BORRADOR_SAP_PESO_GUIA_ENVIAR(request, pk):
             result['aviso_saldo'] = ' '.join(avisos)
         return JsonResponse(result, status=200 if result.get('success') else 400)
 
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return JsonResponse({'success': False, 'message': 'Use Creador borrador SAP en Resultado Calidad.'}, status=409)
     if usa_operacion_estanque_sbh(citacion):
         return JsonResponse({
             'success': False,
@@ -17903,6 +18058,12 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
             estanque_persistido, error_destino = validar_estanque_recepcion_persistido(citacion, request.POST)
             if error_destino:
                 return JsonResponse({'success': False, 'message': error_destino}, status=409)
+            if es_flujo_recepcion_estanque_sbh(citacion):
+                bloqueo = _verificar_destino_cd_sbh(
+                    citacion, obtener_almacen_planificacion(citacion), estanque_persistido,
+                )
+                if bloqueo is not None:
+                    return bloqueo
         elif not es_despacho and (not dato_estanque or not str(dato_estanque.DO_CVALOR or '').strip()):
             return JsonResponse({'success': False, 'message': 'Debe guardar un estanque antes de enviar.'}, status=400)
         if es_recepcion:
@@ -17930,7 +18091,7 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
             )
             if error_saldo is not None:
                 return error_saldo
-            if ingreso_sbh.aplica(citacion) and not ingreso_sbh.requiere_calidad_planta(citacion):
+            if ingreso_sbh.aplica(citacion) and not ingreso_sbh.borrador_en_planta(citacion):
                 estado_borrador = get_goods_receipt_draft_guide_status(citacion)
                 if not estado_borrador.get('sent'):
                     return JsonResponse({'success': False, 'message': estado_borrador.get('sap_error_message')
@@ -18022,7 +18183,7 @@ def AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, pk):
             toma = mp.toma_actual(citacion)
             if not toma or toma.resultado != 'APROBADO':
                 return JsonResponse({'success': False, 'message': 'Calidad debe aprobar la muestra vigente.'}, status=409)
-        if ingreso_sbh.requiere_calidad_planta(citacion):
+        if ingreso_sbh.borrador_en_planta(citacion):
             if not ingreso_sbh.confirmacion_documental_vigente(citacion):
                 return JsonResponse({'success': False, 'message': 'Confirme el estanque y los documentos antes de enviar a Guardia.'}, status=409)
         try:
@@ -19209,6 +19370,26 @@ def perfil_bodega_terramar_para_log(user, empresa_id):
     return PERFIL_TERRAMAR_ASISTENTE_BODEGA
 
 
+def _perfil_habilitado_sbh(usuario, perfiles):
+    # Exclusivo de la variante: las excepciones por nombre de cuenta no conceden este perfil.
+    if not getattr(usuario, 'is_active', False) or not usuario.pk:
+        return False
+    asignados = PERFIL_USUARIO.objects.filter(
+        US_NID=usuario, PE_BHABILITADO=True, PR_NID__PR_BHABILITADO=True,
+    ).values_list('PR_NID__PR_CCODIGO', 'PR_NID__PR_CNOMBRE')
+    return any(normalizar_nombre_perfil(valor) in perfiles for par in asignados for valor in par)
+
+
+def puede_crear_borrador_resultado(usuario):
+    return _perfil_habilitado_sbh(usuario, PERFILES_ASISTENTE_CD) and _usuario_tiene_acceso_empresa(usuario, 2)
+
+
+def usuario_puede_decidir_calidad(citacion, usuario):
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return _perfil_habilitado_sbh(usuario, {'CALIDAD'}) and _usuario_tiene_acceso_empresa(usuario, 2)
+    return usuario_puede_paso_operacion(usuario, ['CALIDAD'])
+
+
 def usuario_puede_paso_operacion(user, responsables):
     if responsables == [rs.PERFIL_ENCARGADO_BODEGA]:
         return usuario_es_encargado_bodega_servicio(user, 1)
@@ -19649,12 +19830,16 @@ def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completado
     if patio_aprobado:
         pasos_config = [(nombre, perfiles) for nombre, perfiles in pasos_config if nombre not in sbh_ruta_calidad.PASOS_CALIDAD_PLANTA]
     pasos_completados = pasos_completados_visibles_despacho_terramar(citacion, pasos_completados)
+    # Conservar la tarjeta de análisis y su estado real. Solo cambia la elección del paso activo.
+    analisis_paralelo = sbh_ruta_calidad.calidad_opcional(citacion)
+    if analisis_paralelo:
+        pasos_config = [(nombre, perfiles) for nombre, perfiles in pasos_config if nombre != PASO_ANALISIS_CALIDAD]
     if leer_inspeccion_inicio_carga(citacion).get('resultado') == 'RECHAZADO':
         return PASO_CONFIRMAR_SALIDA
     nombres_pasos = [paso for paso, _ in pasos_config]
     es_flujo_terramar = es_flujo_preoperacional_terramar(citacion)
     boton_desde_etapa_tecnica = (
-        '' if patio_aprobado or es_flujo_terramar or tsbh.es_nuevo(citacion) or es_recepcion_new_jersey_p1(citacion) or es_recepcion_new_jersey_p2(citacion) or es_recepcion_new_jersey_p3(citacion)
+        '' if patio_aprobado or analisis_paralelo or es_flujo_terramar or tsbh.es_nuevo(citacion) or es_recepcion_new_jersey_p1(citacion) or es_recepcion_new_jersey_p2(citacion) or es_recepcion_new_jersey_p3(citacion)
         else obtener_boton_operacional_desde_etapa_tecnica(citacion)
     )
     tipo_citacion = str(
@@ -22527,9 +22712,11 @@ def _estado_destino_descarga_borrador_sbh(citacion):
     confirmado = bool(eta3 or SYSLOGGER.objects.filter(
         LOG_COPERACION='ENVIA_CD_NEXT', LOG_CADD1=str(citacion.id),
     ).exists() or get_goods_receipt_draft_guide_status(citacion).get('sent'))
-    destino = planificado if confirmado and validar_destino_borrador_recepcion(
-        getattr(detalle, 'CDO_CALMACEN_DESTINO', ''), planificado,
-    ) else ''
+    if es_flujo_recepcion_estanque_sbh(citacion):
+        valido = planificado in DESTINOS_ESTANQUE_SBH.get(obtener_almacen_planificacion(citacion), ())
+    else:
+        valido = validar_destino_borrador_recepcion(getattr(detalle, 'CDO_CALMACEN_DESTINO', ''), planificado)
+    destino = planificado if confirmado and valido else ''
     return {'confirmado': confirmado, 'destino': destino, 'eta3': eta3}
 
 
@@ -26084,10 +26271,55 @@ def API_SAP_PEDIDOS_POR_PRODUCTO(request):
         return JsonResponse({'ok': False, 'mensaje': mensaje, 'message': mensaje}, status=500)
 
 
+def API_SAP_DESTINOS_ESTANQUE_SBH(request):
+    try:
+        empresa = _empresa_sap_request(request)
+    except SapDiApiError:
+        return JsonResponse({'success': False, 'message': 'Empresa no autorizada.'}, status=403)
+    secuencia = request.GET.get('secuencia_id', '')
+    if (empresa != ID_ACEITES_SBH or request.GET.get('citacion_id') or not secuencia.isdigit()
+            or not queryset_secuencias_recepcion_sbh_por_flujo(empresa, 'INGRESO_MERCADERIA').filter(
+                pk=secuencia, SE_CCODIGO=SECUENCIA_RECEPCION_ESTANQUE_SBH,
+            ).exists()):
+        return JsonResponse({'success': False, 'message': 'Seleccione Recepción Estanque SBH.'}, status=403)
+    almacen = request.GET.get('almacen', '').strip()
+    if almacen not in DESTINOS_ESTANQUE_SBH:
+        return JsonResponse({'success': False, 'message': 'Almacén destino no válido.'}, status=400)
+    try:
+        destinos = destinos_activos_estanque_sbh(almacen)
+    except CatalogoDestinoNoDisponible as exc:
+        return JsonResponse({'success': False, 'message': str(exc)}, status=503)
+    return JsonResponse({'success': True, 'opciones_estanque': [
+        {'valor': codigo, 'texto': etiqueta} for codigo, etiqueta in destinos.items()
+    ]})
+
+
+def API_SAP_PEDIDOS_POR_CONTENEDOR(request):
+    try:
+        empresa = _empresa_sap_request(request)
+        secuencia = request.GET.get('secuencia_id', '')
+        if (empresa != ID_ACEITES_SBH or request.GET.get('citacion_id') or not secuencia.isdigit()
+                or not SECUENCIA.objects.filter(
+                    pk=secuencia, EP_NID_id=empresa, SE_CTIPO=CIT_RECEPCION,
+                    SE_CCODIGO=SECUENCIA_RECEPCION_ESTANQUE_SBH, SE_BHABILITADO=True,
+                ).exists()):
+            return JsonResponse({'ok': False, 'mensaje': 'Seleccione Recepción Estanque SBH.'}, status=403)
+        numero = request.GET.get('contenedor', '').strip()
+        if not numero:
+            return JsonResponse({'ok': False, 'mensaje': 'Ingrese el número de contenedor.'}, status=400)
+        return JsonResponse(consultar_pedidos_por_contenedor_sbh(numero, empresa_id=empresa))
+    except Exception:
+        return JsonResponse({'ok': False, 'mensaje': 'No se pudo buscar el contenedor en SAP.'}, status=503)
+
+
 def API_SAP_PEDIDO_DETALLE(request):
     try:
         pedido = request.GET.get('pedido', '').strip()
-        data = consultar_detalle_pedido_sap(pedido, empresa_id=_empresa_sap_request(request))
+        empresa = _empresa_sap_request(request)
+        if empresa == ID_ACEITES_SBH and request.GET.get('secuencia') == SECUENCIA_RECEPCION_ESTANQUE_SBH:
+            data = consultar_detalle_pedido_sap(pedido, empresa_id=empresa, contenedores_estanque=True)
+        else:
+            data = consultar_detalle_pedido_sap(pedido, empresa_id=empresa)
         return JsonResponse(data)
     except SapDiApiError as e:
         return JsonResponse({'ok': False, 'mensaje': str(e), 'message': str(e)}, status=503)
@@ -33327,7 +33559,9 @@ def usuario_tiene_accion_calidad_pendiente(citacion, usuario, empresa_id, permis
     habilitada = getattr(citacion, 'operacion_planta_habilitada', None)
     if habilitada is None:
         habilitada = citacion_habilitada_operacion(citacion)
-    if not habilitada:
+    if not habilitada and not (
+        sbh_ruta_calidad.calidad_opcional(citacion) and operacion_planta_esta_terminada(citacion)
+    ):
         return False
     if not requiere_calidad_manual(citacion):
         return False
@@ -33336,6 +33570,8 @@ def usuario_tiene_accion_calidad_pendiente(citacion, usuario, empresa_id, permis
         calidad = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).only('RCO_CESTADO').first()
     if not calidad or calidad.RCO_CESTADO != RESULTADO_CALIDAD_OPERACION.Estado.PENDIENTE:
         return False
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return usuario_puede_decidir_calidad(citacion, usuario)
     return _usuario_puede_paso_con_contexto(
         usuario, empresa_id, citacion, 'Calidad', ['CALIDAD'], permisos_contexto,
     )
@@ -33360,7 +33596,8 @@ def requiere_accion_operacion_planta(
     citacion.paso_activo_usuario = False
     citacion.requiere_accion_usuario = False
 
-    if operacion_terminada and getattr(citacion, 'operacion_cierre_administrativo', False):
+    if (operacion_terminada and getattr(citacion, 'operacion_cierre_administrativo', False)
+            and not sbh_ruta_calidad.calidad_opcional(citacion)):
         citacion.operacion_estado_visible = 'Cierre administrativo'
         return False
     if getattr(citacion, 'CI_BARCHIVADO', False):
@@ -33381,7 +33618,10 @@ def requiere_accion_operacion_planta(
         citacion, usuario, empresa_id, permisos_contexto,
     )
     if operacion_terminada:
-        if es_recepcion_new_jersey_p2(citacion) and calidad_pendiente_usuario:
+        if calidad_pendiente_usuario and sbh_ruta_calidad.calidad_opcional(citacion):
+            citacion.operacion_estado_visible = 'Operación terminada / Calidad pendiente'
+            citacion.nombre_paso_activo = 'Calidad pendiente'
+        elif es_recepcion_new_jersey_p2(citacion) and calidad_pendiente_usuario:
             citacion.operacion_estado_visible = 'P2 completado / Calidad pendiente'
             citacion.nombre_paso_activo = 'Calidad pendiente'
         else:
@@ -33692,7 +33932,7 @@ def usuario_tiene_acciones_operacion_planta(
         & (Q(CI_BARCHIVADO=False) | Q(CI_BARCHIVADO__isnull=True))
     )
     citaciones = list(CITACION.objects.select_related(
-        'EP_NID', 'PL_NID', 'SC_NID', 'detalle_despacho',
+        'EP_NID', 'PL_NID', 'SC_NID', 'detalle_despacho', 'detalle_operacional',
     ).filter(
         EP_NID_id=empresa_id,
         CI_BHABILITADO=True,
@@ -34932,7 +35172,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
     )
     cierre_administrativo = operacion_planta_cierre_administrativo(citacion)
     operacion_terminada = operacion_planta_esta_terminada(citacion)
-    if cierre_administrativo and not puede_ver_terminadas:
+    calidad_tardia = (operacion_terminada and not citacion.CI_BARCHIVADO and puede_ver_operacion
+                       and sbh_ruta_calidad.calidad_opcional(citacion) and usuario_puede_decidir_calidad(citacion, request.user))
+    if cierre_administrativo and not puede_ver_terminadas and not calidad_tardia:
         return JsonResponse({'success': False, 'message': 'Sin permiso de consulta de operaciones terminadas.'}, status=403)
     if citacion.CI_BARCHIVADO and not (operacion_terminada and puede_ver_terminadas):
         return JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
@@ -34956,7 +35198,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
     ):
         raise Http404
 
-    if not historial_forzado and not citacion_habilitada_operacion(citacion):
+    calidad_opcional = sbh_ruta_calidad.calidad_opcional(citacion)
+    if not historial_forzado and not (calidad_opcional and operacion_terminada) and not citacion_habilitada_operacion(citacion):
         if es_recepcion_new_jersey_p3(citacion):
             messages.error(request, (
                 'P3 requiere la autorización de ingreso de Guardia Portería antes del pesaje de tara.'
@@ -34983,7 +35226,10 @@ def OPERACION_PLANTA_CITACION(request, pk):
     if not operacion_solo_lectura and not modo_consulta_operacion:
         if mp.reconocer_en_planta(citacion, request.user):
             paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
-    if not operacion_solo_lectura and not modo_consulta_operacion and paso_actual_visible == PASO_ANALISIS_CALIDAD:
+    if not operacion_solo_lectura and not modo_consulta_operacion and (
+        paso_actual_visible == PASO_ANALISIS_CALIDAD
+        or (calidad_opcional and paso_actual_visible == PASO_RESULTADO_CALIDAD)
+    ):
         asegurar_calidad_iniciada(citacion, request.user)
     ultimo_log_por_paso = {}
     for log in logs:
@@ -35159,7 +35405,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             nombre_paso == PASO_TOMA_MUESTRA
             and permite_vapor_toma_muestra(citacion, nombre_flujo, pasos_config)
         )
-        calidad_paralela = es_panel_toma_bodega_externa and (
+        calidad_paralela = (calidad_opcional and nombre_paso == PASO_ANALISIS_CALIDAD) or es_panel_toma_bodega_externa and (
             tiempo_toma_muestra_finalizada
             if calidad_diferida_hasta_fin_toma
             else (
@@ -35353,6 +35599,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
             ultimo_log_por_paso.get(PASO_RESULTADO_CALIDAD)
         ) if nombre_paso == PASO_RESULTADO_CALIDAD else None
         estado_paso = log_paso.OPL_CESTADO if log_paso else 'PENDIENTE'
+        if calidad_opcional and nombre_paso == PASO_ANALISIS_CALIDAD and (resultado_calidad or {}).get('estado') == 'APROBADO':
+            estado_paso = OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
         if es_doc_despacho_terramar and nombre_paso == PASO_DOCUMENTACION_TERRAMAR and paso_actual_visible == nombre_paso:
             estado_paso = 'PENDIENTE'  # Puede faltar solamente la revisión de un cierre histórico.
         observacion_bloqueada_por_operacion = (
@@ -35453,7 +35701,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 es_panel_toma_bodega_externa and paso_actual_visible == PASO_CICLO_DESCARGA
             ),
             'oculto_visual': es_recepcion_bodega_externa and nombre_paso == PASO_CICLO_DESCARGA,
-            'puede_editar': puede_editar,
+            'puede_editar': puede_editar and (
+                not calidad_opcional or nombre_paso != PASO_RESULTADO_CALIDAD or puede_crear_borrador_resultado(request.user)
+            ),
             'puede_obtener_ticket_pesaje': puede_obtener_ticket_pesaje,
             'puede_obtener_ticket_salida_p3': puede_obtener_ticket_salida_p3,
             'requiere_ticket_pesaje': nombre_paso in PASOS_OPERACION_PLANTA_TICKET,
@@ -35473,14 +35723,15 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'es_calidad_manual_sbh': es_recepcion_estanque_sbh and nombre_paso == PASO_ANALISIS_CALIDAD,
             'es_calidad_manual': nombre_paso == PASO_ANALISIS_CALIDAD or calidad_paralela,
             'puede_decidir_calidad': (
-                not historial_forzado
+                (not historial_forzado or (calidad_tardia and nombre_paso == PASO_ANALISIS_CALIDAD))
                 and (not operacion_solo_lectura or calidad_paralela)
                 and resultado_calidad is not None
                 and resultado_calidad.get('estado') in {'PENDIENTE', 'RECHAZADO_PENDIENTE_REVISION'}
-                and usuario_puede_paso_operacion(request.user, ['CALIDAD'])
+                and usuario_puede_decidir_calidad(citacion, request.user)
                 and (nombre_paso == paso_actual_visible or calidad_paralela)
             ),
             'calidad_paralela': calidad_paralela,
+            'calidad_opcional': calidad_opcional,
             'resultado_calidad': resultado_calidad,
             'validacion_calidad': validacion_calidad,
             'observacion_toma_muestra': observacion_toma_muestra,
@@ -35650,6 +35901,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'pasos': pasos,
         'calidad_patio_estanque': calidad_patio_estanque,
         'observaciones_calidad_planta': observaciones_calidad_planta,
+        'calidad_opcional_estanque': calidad_opcional,
         'calidad_paralela_pendiente': any(
             paso['calidad_paralela']
             and (paso['resultado_calidad'] or {}).get('estado') in {'PENDIENTE', 'RECHAZADO_PENDIENTE_REVISION'}
@@ -35690,6 +35942,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'apertura_lote_operacion': (snapshot_recepcion_sbh or {}).get('Apertura de lote'),
         'sap_recepcion_preview_enabled': bool(
             not modo_consulta_operacion
+            and not calidad_opcional
             and preview_recepcion_estanque_sbh_habilitado()
             and not es_recepcion_servicio
             and es_flujo_recepcion_estanque_sbh(citacion)
@@ -36980,6 +37233,8 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
         if error_borrador:
             return respuesta_error(error_borrador, status=409, citacion_obj=citacion)
+        if paso == PASO_RESULTADO_CALIDAD and sbh_ruta_calidad.calidad_opcional(citacion):
+            return respuesta_error('Guarde sitio y bomba en Preparación Descarga.', status=409, citacion_obj=citacion)
 
     if tsbh.es_nuevo(citacion) and paso in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, 'Pesaje Salida', PASO_CONFIRMAR_SALIDA}:
         try:
@@ -37208,7 +37463,9 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         pasos_config,
         logs_completados | {paso},
     )
-    if siguiente_paso == PASO_ANALISIS_CALIDAD:
+    if siguiente_paso == PASO_ANALISIS_CALIDAD or (
+        siguiente_paso == PASO_RESULTADO_CALIDAD and sbh_ruta_calidad.calidad_opcional(citacion)
+    ):
         asegurar_calidad_iniciada(citacion, request.user)
 
     if es_bodega_externa and paso == PASO_AUTORIZACION_SALIDA_INICIAL:
@@ -37495,17 +37752,20 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
     except CITACION.DoesNotExist:
         return JsonResponse({'success': False, 'message': 'Citacion no encontrada.'}, status=404)
 
-    if not citacion_habilitada_operacion(citacion):
+    opcional = sbh_ruta_calidad.calidad_opcional(citacion)
+    if not citacion_habilitada_operacion(citacion) and not (
+        opcional and not citacion.CI_BARCHIVADO and operacion_planta_esta_terminada(citacion)
+    ):
         return JsonResponse({'success': False, 'message': 'La citacion aun no esta habilitada para Operacion Planta.'}, status=400)
 
     if not requiere_calidad_manual(citacion):
         return JsonResponse({'success': False, 'message': 'Esta citacion no tiene una decision manual de Calidad.'}, status=409)
-    if not usuario_puede_paso_operacion(request.user, ['CALIDAD']):
+    if not usuario_puede_decidir_calidad(citacion, request.user):
         return JsonResponse({'success': False, 'message': 'Solo CALIDAD puede decidir este resultado.'}, status=403)
 
     _, pasos_config = obtener_pasos_operacion_citacion(citacion)
     paso_actual_visible, _, _ = obtener_paso_activo_operacion(citacion, pasos_config)
-    calidad_paralela = es_recepcion_new_jersey_p2(citacion) or es_recepcion_bodega_externa_operacion(citacion)
+    calidad_paralela = opcional or es_recepcion_new_jersey_p2(citacion) or es_recepcion_bodega_externa_operacion(citacion)
     if calidad_paralela:
         calidad_iniciada = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).exists()
         if not calidad_iniciada:
@@ -37518,6 +37778,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
 
     resultado = str(request.POST.get('resultado_calidad') or '').strip().upper()
     comentario = str(request.POST.get('comentario') or '').strip()
+
+    if opcional and resultado != RESULTADO_CALIDAD_OPERACION.Estado.APROBADO:
+        return JsonResponse({'success': False, 'message': 'Solo se admite la aprobación de Calidad.'}, status=409)
 
     # Camino unico para todas las decisiones manuales; solo SBH ejecuta Draft SAP.
     if requiere_calidad_manual(citacion):
@@ -37539,6 +37802,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
         try:
             with transaction.atomic():
                 citacion = CITACION.objects.select_for_update().select_related('SC_NID').get(pk=citacion.pk)
+                if opcional and (not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO
+                                 or not sbh_ruta_calidad.calidad_opcional(citacion)):
+                    return JsonResponse({'success': False, 'message': 'La citación cambió. Actualice la pantalla.'}, status=409)
                 if not calidad_paralela and obtener_paso_activo_operacion(citacion)[0] != PASO_ANALISIS_CALIDAD:
                     return JsonResponse({'success': False, 'message': 'Analisis y calidad ya no es la etapa activa.'}, status=409)
 
@@ -37806,7 +38072,10 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
     if not citacion_habilitada_operacion(citacion):
         return JsonResponse({'success': False, 'message': 'La citacion aun no esta habilitada para Operacion Planta.'}, status=400)
 
-    if not _leer_metadata_resultado_calidad(citacion):
+    opcional = sbh_ruta_calidad.calidad_opcional(citacion)
+    if opcional and not puede_crear_borrador_resultado(request.user):
+        return JsonResponse({'success': False, 'message': 'Solo Asistente C/D puede preparar la descarga.'}, status=403)
+    if not opcional and not _leer_metadata_resultado_calidad(citacion):
         return JsonResponse({'success': False, 'message': 'No existe resultado de calidad registrado para revisar.'}, status=400)
 
     _, pasos_config = obtener_pasos_operacion_citacion(citacion)
@@ -37826,7 +38095,7 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
     error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
     if error_borrador:
         return JsonResponse({'success': False, 'message': error_borrador,
-                             'docentry': get_goods_receipt_draft_guide_status(citacion).get('docentry')}, status=409)
+                             'docentry': None if opcional else get_goods_receipt_draft_guide_status(citacion).get('docentry')}, status=409)
 
     sitio_descarga = request.POST.get('sitio_descarga')
     bomba_descarga = request.POST.get('bomba_descarga')
@@ -37843,6 +38112,10 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
                 citacion = _recargar_citacion_bloqueada_operacion(citacion)
                 if obtener_paso_activo_operacion(citacion)[0] != PASO_RESULTADO_CALIDAD:
                     return JsonResponse({'success': False, 'message': 'Resultado Calidad ya no es la etapa activa.'}, status=409)
+                if opcional:
+                    error_borrador = error_borrador_estanque_sbh_para_avanzar(citacion)
+                    if error_borrador:
+                        return JsonResponse({'success': False, 'message': error_borrador}, status=409)
             metadata = _registrar_preparacion_descarga(
                 citacion,
                 request.user,
@@ -40414,6 +40687,8 @@ def ajax_operacion_planta_actualizar_sap_recepcion(request, pk):
 
 
 def _validar_borrador_sap_disponible(citacion, request, requiere_activo=False):
+    if sbh_ruta_calidad.calidad_opcional(citacion):
+        return JsonResponse({'success': False, 'message': 'Use Creador borrador SAP en Resultado Calidad.'}, status=409)
     _, pasos_config = obtener_pasos_operacion_citacion(citacion)
     paso_actual_visible, responsables_paso, _ = obtener_paso_activo_operacion(citacion, pasos_config)
     completados = set(OPERACION_PLANTA_LOG.objects.filter(
@@ -40459,7 +40734,7 @@ def ajax_operacion_planta_borrador_sap_preview(request, pk):
         return error_response
 
     if es_flujo_recepcion_estanque_sbh(citacion):
-        if not preview_recepcion_estanque_sbh_habilitado():
+        if sbh_ruta_calidad.calidad_opcional(citacion) or not preview_recepcion_estanque_sbh_habilitado():
             return JsonResponse({
                 'success': False,
                 'message': 'Preview SAP de recepcion no disponible.',
@@ -40547,7 +40822,11 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
             'success': False,
             'message': 'No tiene acceso a la empresa de la citacion.',
         }, status=403)
-    if not usuario_puede_actualizar_borrador_sap_recepcion(citacion, request.user):
+    manual_resultado = sbh_ruta_calidad.calidad_opcional(citacion)
+    if manual_resultado:
+        if not puede_crear_borrador_resultado(request.user):
+            return JsonResponse({'success': False, 'message': 'Solo Asistente C/D puede crear este borrador SAP.'}, status=403)
+    elif not usuario_puede_actualizar_borrador_sap_recepcion(citacion, request.user):
         return JsonResponse({
             'success': False,
             'message': (
@@ -40555,7 +40834,7 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
                 'pueden reintentar el Draft SAP de recepcion.'
             ),
         }, status=403)
-    if not calidad_aprobada_para_reintento_draft_sap(citacion):
+    if not manual_resultado and not calidad_aprobada_para_reintento_draft_sap(citacion):
         return JsonResponse({
             'success': False,
             'message': 'La Calidad debe estar APROBADA antes de reintentar el Draft SAP.',
@@ -40563,13 +40842,15 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
 
     _, pasos_config = obtener_pasos_operacion_citacion(citacion)
     paso_actual_visible, _, _ = obtener_paso_activo_operacion(citacion, pasos_config)
-    if paso_actual_visible not in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, PASO_AUTORIZAR_SALIDA}:
+    if manual_resultado and (paso_actual_visible != PASO_RESULTADO_CALIDAD or operacion_planta_esta_terminada(citacion)):
+        return JsonResponse({'success': False, 'message': 'El creador solo está disponible en Resultado Calidad.'}, status=409)
+    if not manual_resultado and paso_actual_visible not in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, PASO_AUTORIZAR_SALIDA}:
         return JsonResponse({
             'success': False,
             'message': 'El reintento manual solo está disponible en Resultado Calidad, Ciclo Descarga o Autorizar Salida.',
         }, status=409)
 
-    estado_existente = get_goods_receipt_draft_guide_status(citacion)
+    estado_existente = estado_borrador_para_descarga(citacion)
     if estado_existente.get('sent') and estado_existente.get('docentry'):
         resultado = {
             'success': True,
@@ -40579,8 +40860,8 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
         }
     else:
         resultado = crear_borrador_sap_recepcion_por_calidad_aprobada(
-            citacion.id,
-            request.user.id,
+            citacion.id, request.user.id,
+            **({'manual_resultado': True} if manual_resultado else {}),
         )
         if not isinstance(resultado, dict):
             resultado = {
@@ -40593,7 +40874,14 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
         if isinstance(resultado.get('status'), dict)
         else {}
     )
-    if resultado.get('success') and not (
+    if manual_resultado:
+        estado_final = estado_borrador_para_descarga(citacion)
+        resultado['status'] = estado_final
+        if not estado_final['sent']:
+            resultado['success'] = False
+            resultado['message'] = (estado_final['sap_error_message'] or resultado.get('message')
+                                    or 'Borrador pendiente de verificación.')
+    elif resultado.get('success') and not (
         estado_final.get('sent') and estado_final.get('docentry')
     ):
         estado_final = get_goods_receipt_draft_guide_status(citacion)
@@ -40634,6 +40922,10 @@ def ajax_operacion_planta_reintentar_draft_sap_recepcion(request, pk):
         'status_code': resultado.get('status_code'),
         'confirmation_required': bool(resultado.get('confirmation_required')),
     }
+    if manual_resultado:
+        response_data['estado'] = estado_final['estado']
+        if not response_data['success']:
+            response_data['message'] = resultado['message']
     if resultado.get('saldo_peso_guia_sap'):
         response_data.update(field='peso_informado_guia', saldo_peso_guia_sap=resultado['saldo_peso_guia_sap'])
     return JsonResponse(
@@ -43799,6 +44091,13 @@ def update_citation(request, pk):
                         destino_valido, mensaje_destino = validar_destino_preliminar_prosesa_piso_1(
                             almacen_destino, estanque_destino,
                         )
+                    elif es_flujo_recepcion_estanque_sbh(citacion):
+                        try:
+                            destino_valido, mensaje_destino = validar_destino_estanque_sbh(
+                                almacen_destino, estanque_destino,
+                            )
+                        except CatalogoDestinoNoDisponible as exc:
+                            return JsonResponse({'valid': False, 'msg': str(exc)}, status=503)
                     else:
                         destino_valido, mensaje_destino = validar_destino_recepcion_sbh(
                             almacen_destino, estanque_destino,

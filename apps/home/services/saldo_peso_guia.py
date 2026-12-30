@@ -29,7 +29,13 @@ def factor_kg(unidad):
 
 def linea_guardada(citacion, docentry, item):
     """La referencia de planificación tiene prioridad; nunca usar cantidades para elegir línea."""
+    from apps.home.services.contenedor_estanque import PENDIENTE, estado_actual
+    estado = estado_actual(citacion)
+    if estado == PENDIENTE:
+        raise ValueError('Falta confirmar el contenedor de la guía y la línea del pedido SAP.')
     raw = sap._dato_valor(citacion, CAMPO_LINEA_PEDIDO)
+    if estado and not raw:
+        raise ValueError('Falta la referencia de la línea SAP confirmada.')
     if raw:
         data = json.loads(raw)
         if str(data['docentry']) != str(docentry) or str(data['item_code']) != item:

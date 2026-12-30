@@ -917,6 +917,9 @@ class CITACION(models.Model):
     CI_NID_REF = models.IntegerField(("Id citacion original"), null=True, blank=True)
     CI_CTIPO_FLETE = models.CharField(("Tipo flete"), max_length=128, null=True, blank=True)
     CI_BCONFORME = models.BooleanField(("Entrega conforme"), default=False)
+    CI_CVARIANTE_SECUENCIA = models.CharField(
+        'Variante de secuencia', max_length=64, null=True, editable=False,
+    )
     CI_BMUESTREO_PATIO = models.BooleanField('Muestreo en patio de camiones', null=True, blank=True, default=None)
     
     class Meta:

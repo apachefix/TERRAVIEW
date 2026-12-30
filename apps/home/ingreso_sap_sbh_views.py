@@ -19,6 +19,8 @@ def accion(request, pk, accion):
         citacion = CITACION.objects.select_related('SC_NID', 'PL_NID').get(pk=pk, EP_NID_id=2, CI_BHABILITADO=True, CI_BARCHIVADO=False)
         if not ingreso.aplica(citacion):
             raise ValueError('Esta acción requiere Recepción Estanque SBH.')
+        if ingreso.calidad_opcional(citacion):
+            return JsonResponse({'success': False, 'message': 'Use Creador borrador SAP en Resultado Calidad.'}, status=409)
         from apps.home.services import muestreo_patio as mp
         if mp.derivacion_aplica(citacion) and not ingreso.rama_patio(citacion):
             raise ValueError('Calidad debe aprobar el muestreo en patio.')

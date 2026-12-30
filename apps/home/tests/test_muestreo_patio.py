@@ -737,6 +737,9 @@ class MuestreoPatioTests(TestCase):
             self.assertFalse(mp.requiere(ci))
 
     def test_creacion_multiple_si_no_y_vacio_en_django(self):
+        # Las nuevas recepciones SBH conservan No aun fuera de Estanque.
+        self.secuencia.SE_CCODIGO = 'RECEPCION_BODEGA_EXTERNA'
+        self.secuencia.save(update_fields=['SE_CCODIGO'])
         base = dict(fecha_llegada=timezone.localdate().isoformat(), tipo_operacion='RECEPCION',
                     tipo_origen_recepcion='NACIONAL', flujo='INGRESO_MERCADERIA',
                     secuencia_id=self.secuencia.pk, almacen_destino='SBH', estanque_destino='TK18',
@@ -754,11 +757,8 @@ class MuestreoPatioTests(TestCase):
                 }
             ):
                 return views.CREAR_PLANIFICACION_CITACION(req)
-        vacio = crear([base])
-        self.assertEqual(vacio.status_code, 400, vacio.content)
-        self.assertIn('Muestreo', json.loads(vacio.content)['message'])
-        response = crear([{**base, 'muestreo_patio': 'Si'}, {**base, 'muestreo_patio': 'No'}, {**base, 'muestreo_patio': 'Si'}])
+        response = crear([base, {**base, 'muestreo_patio': 'Si'}, {**base, 'muestreo_patio': 'No'}])
         self.assertEqual(response.status_code, 200, response.content)
         payload = json.loads(response.content)
         self.assertTrue(payload['success'], response.content)
-        self.assertEqual([CITACION.objects.get(pk=pk).CI_BMUESTREO_PATIO for pk in payload['citaciones']], [True, False, True])
+        self.assertEqual([CITACION.objects.get(pk=pk).CI_BMUESTREO_PATIO for pk in payload['citaciones']], [False, False, False])

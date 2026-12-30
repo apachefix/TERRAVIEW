@@ -133,6 +133,21 @@ def _rows(sql, params=None, *, empresa_id=None):
             conn.close()
 
 
+def consultar_destinos_activos_sbh(codigos):
+    # La conexión y la sociedad se resuelven por empresa.
+    if not codigos:
+        return []
+    sociedad = get_sap_company_db(2)
+    if not HANA_IDENTIFIER_RE.fullmatch(sociedad):
+        raise SapDiApiError('Sociedad SAP de SBH no válida.')
+    parametros = ', '.join('?' for _ in codigos)
+    return _rows(
+        f'SELECT "WhsCode", "WhsName", "Inactive" FROM "{sociedad}"."OWHS" '
+        f'WHERE "Inactive" = ? AND "WhsCode" IN ({parametros}) ORDER BY "WhsCode"',
+        ['N', *codigos], empresa_id=2,
+    )
+
+
 def bodega_sap_activa(codigo, *, empresa_id):
     """Confirma el código exacto en el maestro de bodegas de la sociedad activa."""
     sociedad = get_sap_company_db(empresa_id)
@@ -776,7 +791,7 @@ def consultar_pedidos_por_producto_sap(codigo, *, empresa_id=None):
     }
 
 
-def consultar_detalle_pedido_sap(pedido, *, empresa_id=None):
+def consultar_detalle_pedido_sap(pedido, *, empresa_id=None, contenedores_estanque=False):
     pedido = (pedido or '').strip()
 
     if not pedido:
@@ -793,7 +808,31 @@ def consultar_detalle_pedido_sap(pedido, *, empresa_id=None):
             'message': 'El Pedido SAP debe ser numerico.'
         }
 
-    sql = '''
+    lineas = _lineas_abiertas_pedido(
+        'T0."DocNum" = ?', [int(pedido)], empresa_id=empresa_id, contenedores_estanque=contenedores_estanque,
+    )
+    return {'ok': True, 'pedido': int(pedido), 'lineas': lineas}
+
+
+def consultar_pedidos_por_contenedor_sbh(contenedor, *, empresa_id):
+    numero = str(contenedor or '').strip().upper()
+    if empresa_id != 2 or not numero:
+        raise ValueError('Indique un contenedor para Recepción Estanque SBH.')
+    filtro = '''
+        T0."CANCELED" = 'N' AND T1."LineStatus" = 'O' AND T1."OpenQty" > 0
+        AND (UPPER(TRIM(T1."U_NXContenedor")) = ? OR UPPER(TRIM(T1."U_CONTAINER")) = ?)
+    '''
+    lineas = _lineas_abiertas_pedido(
+        filtro, [numero, numero], empresa_id=empresa_id, contenedores_estanque=True,
+    )
+    return {'ok': True, 'lineas': lineas}
+
+
+def _lineas_abiertas_pedido(filtro, parametros, *, empresa_id, contenedores_estanque):
+    # El resto de los flujos conserva su proyección y filtro de saldo.
+    campos_extra = 'T1."U_CONTAINER", T1."LineStatus",' if contenedores_estanque else ''
+    saldo = '' if contenedores_estanque else 'AND T1."OpenQty" > 0'
+    sql = f'''
         SELECT
             T0."DocEntry",
             T0."DocNum",
@@ -805,7 +844,7 @@ def consultar_detalle_pedido_sap(pedido, *, empresa_id=None):
             T1."Dscription",
             T1."OpenQty",
             T2."QryGroup10",
-            T1."U_NXContenedor" AS "Contenedor",
+            T1."U_NXContenedor" AS "Contenedor", {campos_extra}
             T1."U_HCO_Invoice" AS "Guia",
             T1."U_HCO_FVEN" AS "FechaProduccion",
             T1."U_NXFlote" AS "FechaVencimiento",
@@ -823,16 +862,26 @@ def consultar_detalle_pedido_sap(pedido, *, empresa_id=None):
         LEFT JOIN OOAT T3
             ON T1."AgrNo" = T3."AbsID"
         WHERE T0."DocStatus" = 'O'
-          AND T1."OpenQty" > 0
-          AND T0."DocNum" = ?
+          {saldo}
+          AND ({filtro})
         ORDER BY T1."LineNum"
     '''
 
-    return {
-        'ok': True,
-        'pedido': int(pedido),
-        'lineas': [_pedido_row_to_dict(row) for row in _rows(sql, [int(pedido)], empresa_id=empresa_id)]
-    }
+    lineas = []
+    for row in _rows(sql, parametros, empresa_id=empresa_id):
+        linea = _pedido_row_to_dict(row)
+        if contenedores_estanque:
+            principal = str(row.get('Contenedor') or '').strip()
+            alternativo = str(row.get('U_CONTAINER') or '').strip()
+            linea.update(
+                contenedor=principal or alternativo,
+                contenedor_alternativo=alternativo,
+                usa_respaldo=bool(not principal and alternativo),
+                conflicto_contenedor=bool(principal and alternativo and principal.upper() != alternativo.upper()),
+                disponible=row['LineStatus'] == 'O' and row['OpenQty'] > 0,
+            )
+        lineas.append(linea)
+    return lineas
 
 
 def _expresion_incoterms_sbh(company_db):

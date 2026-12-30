@@ -56,6 +56,55 @@ ALMACENES_DESTINO_RECEPCION_SBH = {
 }
 
 
+# Solo Estanque SBH. Las otras recepciones y transferencias conservan su catálogo.
+# Las tres adiciones provienen del maestro productivo confirmado por Operaciones.
+DESTINOS_ESTANQUE_SBH = {
+    **ALMACENES_DESTINO_RECEPCION_SBH,
+    'CISTERNA': [*ALMACENES_DESTINO_RECEPCION_SBH['CISTERNA'], 'CISTER63'],
+    'NIDAL': ['NIDAL_E2', 'NIDAL_E3'],
+}
+
+
+class CatalogoDestinoNoDisponible(Exception):
+    pass
+
+
+def destinos_activos_estanque_sbh(almacen, patente=''):
+    from .sap_di_api import consultar_destinos_activos_sbh
+
+    codigos = DESTINOS_ESTANQUE_SBH.get(almacen, ())
+    if not codigos:
+        return {}
+    try:
+        filas = consultar_destinos_activos_sbh(codigos)
+    except Exception as exc:
+        raise CatalogoDestinoNoDisponible(
+            'No se pudo verificar el destino en SAP. Vuelva a consultar el almacén.'
+        ) from exc
+
+    opciones = {}
+    for fila in filas:
+        codigo = fila['WhsCode']
+        if codigo not in codigos or fila['Inactive'] != 'N':
+            continue
+        nombre = str(fila.get('WhsName') or '').strip()
+        if almacen == 'CISTERNA' and patente:
+            # La pertenencia al grupo procede siempre del código autorizado.
+            # En C/D la patente se coteja con el identificador completo de la cisterna.
+            if ''.join(nombre.upper().split()) != 'CISTERNA' + ''.join(patente.upper().split()):
+                continue
+        opciones[codigo] = f'{codigo} · {nombre}' if nombre else codigo
+    return opciones
+
+
+def validar_destino_estanque_sbh(almacen, codigo, patente=''):
+    if codigo not in DESTINOS_ESTANQUE_SBH.get(almacen, ()):
+        return False, 'El estanque seleccionado no pertenece al almacén destino.'
+    if codigo not in destinos_activos_estanque_sbh(almacen, patente):
+        return False, 'El destino ya no está disponible en SAP para este almacén. Seleccione uno vigente.'
+    return True, ''
+
+
 ALMACENES_RECEPCION_SBH_ETAPA_0 = tuple(
     (codigo, codigo) for codigo in ALMACENES_DESTINO_RECEPCION_SBH
 )
@@ -72,7 +121,7 @@ def normalizar_almacen_operacional(valor):
     texto = unicodedata.normalize('NFKD', str(valor or '').strip().upper())
     texto = ''.join(caracter for caracter in texto if not unicodedata.combining(caracter))
     almacen = ' '.join(texto.replace('_', ' ').replace('-', ' ').split())
-    if almacen in ALMACENES_DESTINO_RECEPCION_OPERACIONAL:
+    if almacen == 'NIDAL' or almacen in ALMACENES_DESTINO_RECEPCION_OPERACIONAL:
         return almacen
     if 'TRASVASIJE' in almacen:
         return 'TRASVASIJE'

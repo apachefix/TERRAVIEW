@@ -9,6 +9,7 @@
     const ES_RECEPCION_TERRAMAR = {% if es_recepcion_terramar %}true{% else %}false{% endif %};
     const ES_RECEPCION_SBH = {% if es_recepcion_sbh %}true{% else %}false{% endif %};
     const ES_INGRESO_MERCADERIA_SBH = {% if es_ingreso_mercaderia_sbh %}true{% else %}false{% endif %};
+    const CLIENTE_CALIDAD_OPCIONAL_SAP = '{{ cliente_calidad_opcional_sap|default:""|escapejs }}';
     const CODIGO_PROSESA_PISO_1 = 'RECEPCION_PROSESA_PISO_1';
     const CODIGO_PROSESA_PISO_2 = 'RECEPCION_PROSESA_PISO_2';
     const CODIGO_PROSESA_DESCARGA_CAMION = 'RECEPCION_BODEGA_EXTERNA';
@@ -79,11 +80,38 @@
             .modal('hide');
     }
 
+    let consultaDestinoSbh = null;
+
     function poblarEstanquesRecepcionSbh() {
         if (!ES_RECEPCION_SBH) return;
 
-        const almacen = $('#recepcion_sbh_almacen_destino').val() || '';
+        if (consultaDestinoSbh) {
+            consultaDestinoSbh.abort();
+            consultaDestinoSbh = null;
+        }
+        const usaSap = esRecepcionEstanqueSbh();
+        const grupo = $('#recepcion_sbh_almacen_destino');
+        const almacen = grupo.val() || '';
         const estanque = $('#recepcion_sbh_estanque_destino');
+        const aviso = $('#estado_destino_sap').text('').removeClass('text-danger');
+        if (usaSap && almacen) {
+            estanque.empty().append(new Option('Consultando SAP…', '')).prop('disabled', true);
+            consultaDestinoSbh = $.get('/api/sap/destinos-estanque-sbh/', {
+                almacen, secuencia_id: getValue('secuencia_id'), _empresa_id: getValue('empresa_id')
+            }).done(function (respuesta) {
+                if (!esRecepcionEstanqueSbh() || grupo.val() !== almacen) return;
+                const destinos = respuesta.opciones_estanque || [];
+                estanque.empty().append(new Option('Seleccione estanque', ''));
+                destinos.forEach(item => estanque.append(new Option(item.texto, item.valor)));
+                estanque.prop('disabled', !destinos.length).trigger('change.select2');
+                if (!destinos.length) aviso.addClass('text-danger').text('El almacén no tiene destinos activos en SAP.');
+            }).fail(function (xhr, estado) {
+                if (estado === 'abort') return;
+                estanque.empty().append(new Option('Seleccione estanque', '')).prop('disabled', true);
+                aviso.addClass('text-danger').text(xhr.responseJSON?.message || 'No se pudo verificar el destino en SAP.');
+            }).always(function () { consultaDestinoSbh = null; });
+            return;
+        }
         const piso1Prosesa = codigoSecuenciaRecepcionSeleccionada() === CODIGO_PROSESA_PISO_1;
         const estanques = piso1Prosesa && almacen === 'PROSESA'
             ? ['PROSESA_PISO'] : ESTANQUES_RECEPCION_SBH[almacen] || [];
@@ -120,16 +148,26 @@
             && codigoSecuenciaRecepcionSeleccionada() === CODIGO_PROSESA_PISO_2;
     }
 
-    function muestreoPatioAplica() {
-        return ES_INGRESO_MERCADERIA_SBH && !esProsesaPiso2Seleccionado();
+
+    function esRecepcionEstanqueSbh() {
+        return ES_INGRESO_MERCADERIA_SBH
+            && codigoSecuenciaRecepcionSeleccionada() === 'RECEPCION_ESTANQUE_SBH';
+    }
+
+    function esImportacionEstanque() {
+        return esRecepcionEstanqueSbh() && $('#tipo_origen_recepcion').val() === 'IMPORTACION';
+    }
+
+    function actualizarIndicadorCalidad() {
+        const opcional = esImportacionEstanque() && !!CLIENTE_CALIDAD_OPCIONAL_SAP
+            && $('#cliente').val() === CLIENTE_CALIDAD_OPCIONAL_SAP;
+        $('#calidad-opcional-estanque').prop('hidden', !opcional);
     }
 
     function actualizarPreguntaMuestreoPatio() {
-        const aplica = muestreoPatioAplica();
-        const control = $('#muestreo_patio');
-        if (!aplica) control.val('');
-        control.prop('required', aplica).prop('disabled', !aplica);
-        $('#muestreo_patio_grupo').toggle(aplica);
+        if (!ES_INGRESO_MERCADERIA_SBH) return;
+        $('#muestreo_patio').val('No').prop('disabled', true);
+        $('#muestreo_patio_grupo').show();
     }
 
     function etiquetaFlujoRecepcionProsesa(opcion) {
@@ -273,6 +311,7 @@
             });
             $('#recepcion_sbh_almacen_destino').val('').trigger('change');
             $('#tipo_origen_recepcion').val('');
+            actualizarIndicadorCalidad();
             $('#tipo_carga').val('').trigger('change.select2');
         }
         origenProsesaPiso2Cargado = null;
@@ -423,6 +462,7 @@
 
     function actualizarModoProsesa() {
         actualizarPreguntaMuestreoPatio();
+        sincronizarContenedorEstanque(esRecepcionEstanqueSbh());
         const piso2 = esProsesaPiso2Seleccionado();
         const secuenciaActual = codigoSecuenciaRecepcionSeleccionada();
         const piso1 = secuenciaActual === CODIGO_PROSESA_PISO_1;
@@ -454,9 +494,16 @@
                 && $('#recepcion_sbh_estanque_destino').val() === 'PATIO_LF') {
                 $('#recepcion_sbh_almacen_destino').val('').trigger('change');
             }
+            const grupos = $('#recepcion_sbh_almacen_destino');
+            if (esRecepcionEstanqueSbh()) {
+                grupos.append(new Option('NIDAL', 'NIDAL'));
+            } else {
+                grupos.find('option[value="NIDAL"]').remove();
+            }
             poblarEstanquesRecepcionSbh();
             secuenciaDestinoAnterior = secuenciaActual;
         }
+        actualizarIndicadorCalidad();
         if (!piso2 && origenProsesaPiso2Cargado) invalidarDatosProsesaPiso2();
         $('#prosesa_piso2_busqueda').toggleClass('d-none', !piso2);
         $('#guia_origen_prosesa').prop('required', piso2);
@@ -481,7 +528,7 @@
         });
         if (ES_RECEPCION_SBH) {
             $('#recepcion_sbh_almacen_destino').prop('disabled', piso1 || piso2);
-            $('#recepcion_sbh_estanque_destino').prop('disabled', piso1 || !$('#recepcion_sbh_almacen_destino').val());
+            $('#recepcion_sbh_estanque_destino').prop('disabled', piso1 || !!consultaDestinoSbh || !$('#recepcion_sbh_almacen_destino').val());
         }
 
         const cantidad = $('#cantidad_repetir');
@@ -530,7 +577,7 @@
             });
         }
         if (ES_RECEPCION_SBH) {
-            $('#recepcion_sbh_almacen_destino').on('change', poblarEstanquesRecepcionSbh);
+            $('#recepcion_sbh_almacen_destino').on('change', function () { poblarEstanquesRecepcionSbh(); });
             poblarEstanquesRecepcionSbh();
         }
         if (ES_RECEPCION_TRANSFERENCIA_SBH) {
@@ -548,6 +595,7 @@
 
             $('#cliente').on('change', function () {
                 setValue('cliente_codigo', $(this).val() || '');
+                actualizarIndicadorCalidad();
             });
         }
 
@@ -682,6 +730,22 @@
                     dropdownParent: $('#ModalCrearCitacion')
                 });
             }
+            $('#contenedor').on('input', function () {
+                if (!modoContenedor) return;
+                if (numeroConsultado) invalidarDetalleEstanque();
+                resolverContenedorEstanque();
+            }).on('change', function () {
+                if (!modoContenedor) return;
+                if (!getValue('pedido') && !getValue('codigo')) buscarContenedorEstanque();
+                else if (!getValue('line_num')) resolverContenedorEstanque();
+            }).on('keydown', function (event) {
+                if (modoContenedor && event.key === 'Enter') {
+                    event.preventDefault();
+                    buscarContenedorEstanque();
+                }
+            });
+            $('#buscar-contenedor').on('click', buscarContenedorEstanque);
+            $('#tipo_origen_recepcion').on('change', actualizarIndicadorCalidad);
             $('#secuencia_id').on('change', actualizarModoProsesa);
             actualizarModoProsesa();
         }
@@ -1566,6 +1630,7 @@
         filtrarSecuenciasPorTipo();
         cargarClientesSap();
         cargarProductosSap();
+        actualizarPreguntaMuestreoPatio();
         $('#ModalCrearCitacion').modal('show');
     }
 
@@ -1647,6 +1712,7 @@
         clienteSelect.prop('disabled', true);
         clienteSelect.empty().append(new Option('Cargando clientes SAP...', '', false, false));
         clienteSelect.trigger('change.select2');
+        actualizarIndicadorCalidad();
 
         $.ajax({
             url: '/api/sap/clientes/',
@@ -2102,6 +2168,224 @@
         return `${item.descripcion || item.producto || ''} - ${item.itemcode || item.codigo || ''} - ${cantidad} - ${item.cardname || item.proveedor_nombre || ''}`;
     }
 
+    // Solo para nuevas recepciones Estanque SBH de origen nacional e importado.
+    let detalleEstanque = null;
+    let versionDetalleEstanque = 0;
+    let versionProductosSap = 0;
+    let modoContenedor = false;
+    let numeroConsultado = '';
+
+    function sincronizarContenedorEstanque(activo) {
+        if (activo === modoContenedor) return;
+        modoContenedor = activo;
+        const campo = $('#contenedor-grupo');
+        campo.appendTo(activo ? '#contenedor-superior' : '#contenedor-inferior');
+        $('#entrada-contenedor').toggleClass('input-group', activo);
+        $('#accion-contenedor').prop('hidden', !activo);
+        campo.find('label').text(activo ? 'N.º de contenedor (opcional)' : 'Contenedor');
+        // Solo invalidar el pedido al entrar o salir de esta secuencia.
+        limpiarDatosPedido(true);
+        limpiarProveedorSap();
+        cargarPedidosPorProducto(getValue('codigo'));
+        setValue('contenedor', '');
+    }
+
+    function invalidarDetalleEstanque() {
+        versionDetalleEstanque++;
+        detalleEstanque = null;
+        numeroConsultado = '';
+        $('#coincidencias-contenedor').prop('hidden', true);
+        $('#opciones-contenedor').empty();
+        $('#contenedores-pedido').prop('hidden', true);
+        $('#filas-contenedores').empty();
+        $('#estado-contenedor').text('').removeClass('text-danger');
+        if (modoContenedor) $('#crear_citacion_temporal').prop('disabled', false);
+    }
+
+    function estadoContenedor(mensaje, error = false) {
+        $('#estado-contenedor').toggleClass('text-danger', error).toggleClass('text-muted', !error).text(mensaje);
+        $('#crear_citacion_temporal').prop('disabled', error);
+    }
+
+    function claveLineaSap(fila) {
+        return String(fila.docentry) + ':' + String(fila.line_num);
+    }
+
+    function normalizarContenedor(valor) {
+        return String(valor || '').trim().toUpperCase();
+    }
+
+    function buscarContenedorEstanque() {
+        const numero = normalizarContenedor(getValue('contenedor'));
+        if (!modoContenedor || !numero || numeroConsultado === numero) return;
+        limpiarDatosPedido(true);
+        limpiarProveedorSap();
+        setValue('codigo_proveedor_sap', '');
+        $('#insumo').val('').trigger('change.select2');
+        setValue('codigo', '');
+        const version = versionDetalleEstanque;
+        numeroConsultado = numero;
+        estadoContenedor('Buscando contenedor en pedidos abiertos…', true);
+        $.get('/api/sap/pedidos-por-contenedor/', {
+            contenedor: numero, secuencia_id: getValue('secuencia_id'), _empresa_id: getValue('empresa_id')
+        }).done(function (respuesta) {
+            if (version !== versionDetalleEstanque) return;
+            const filas = respuesta.lineas || [];
+            if (!respuesta.ok || !filas.length) {
+                numeroConsultado = '';
+                estadoContenedor('No hay pedidos abiertos con saldo para este contenedor.', true);
+                return;
+            }
+            if (filas.length === 1 && !filas[0].conflicto_contenedor) {
+                seleccionarCoincidencia(filas[0]);
+                return;
+            }
+            const tabla = $('#opciones-contenedor').empty();
+            filas.forEach(function (fila) {
+                const tr = $('<tr>').appendTo(tabla);
+                $('<td>').text(fila.docnum).appendTo(tr);
+                $('<td>').text(fila.itemcode + ' · ' + fila.descripcion).appendTo(tr);
+                $('<td>').text(fila.line_num).appendTo(tr);
+                $('<td>').text(String(fila.openqty).replace('.', ',')).appendTo(tr);
+                const accion = $('<td>').appendTo(tr);
+                if (fila.conflicto_contenedor) {
+                    accion.addClass('text-danger').text(fila.contenedor + ' ≠ ' + fila.contenedor_alternativo);
+                } else {
+                    $('<button type="button" class="btn btn-sm btn-outline-primary">')
+                        .text('Seleccionar').val(claveLineaSap(fila)).appendTo(accion)
+                        .on('click', () => seleccionarCoincidencia(fila));
+                }
+            });
+            $('#coincidencias-contenedor').prop('hidden', false);
+            estadoContenedor(tabla.find('button').length ? 'Seleccione el pedido y la línea del contenedor.'
+                : 'Los campos de contenedor difieren en SAP. Revise la línea.', true);
+        }).fail(function () {
+            if (version !== versionDetalleEstanque) return;
+            numeroConsultado = '';
+            estadoContenedor('No se pudo buscar el contenedor en SAP. Vuelva a intentar.', true);
+        });
+    }
+
+    function seleccionarCoincidencia(fila) {
+        invalidarDetalleEstanque();
+        numeroConsultado = normalizarContenedor(getValue('contenedor'));
+        consultarContenedoresEstanque(String(fila.docnum), fila);
+    }
+
+    function mostrarContenedoresEstanque() {
+        $('#numero-pedido-contenedores').text(detalleEstanque.pedido);
+        const tabla = $('#filas-contenedores').empty();
+        detalleEstanque.filas.forEach(function (fila) {
+            const tr = $('<tr>').appendTo(tabla);
+            const numero = fila.contenedor || 'Sin contenedor';
+            const boton = $('<button type="button" class="btn btn-link p-0 font-weight-bold">')
+                .text(numero).val(claveLineaSap(fila))
+                .prop('disabled', !fila.disponible || !fila.contenedor || fila.conflicto_contenedor);
+            $('<td>').append(boton).appendTo(tr);
+            $('<td>').text(fila.line_num).appendTo(tr);
+            $('<td>').text(fila.itemcode + ' · ' + fila.descripcion).appendTo(tr);
+            $('<td>').text(String(fila.openqty ?? '').replace('.', ',')).appendTo(tr);
+            const estado = $('<td>').appendTo(tr);
+            if (fila.conflicto_contenedor) {
+                estado.addClass('text-danger').text('U_NXContenedor: ' + numero +
+                    ' / U_CONTAINER: ' + fila.contenedor_alternativo);
+            } else if (!fila.disponible) {
+                estado.text('Sin disponibilidad');
+            } else if (detalleEstanque.codigo && fila.itemcode !== detalleEstanque.codigo) {
+                boton.prop('disabled', true);
+                estado.text('Otro artículo');
+            } else {
+                estado.text(fila.usa_respaldo ? 'U_CONTAINER' : '');
+            }
+            boton.on('click', function () {
+                detalleEstanque.codigo = fila.itemcode;
+                setValue('contenedor', fila.contenedor);
+                resolverContenedorEstanque(claveLineaSap(fila));
+            });
+        });
+        $('#contenedores-pedido').prop('hidden', false);
+    }
+
+    function resolverContenedorEstanque(clave = '') {
+        if (!modoContenedor) return;
+        if (!detalleEstanque) {
+            if (!getValue('pedido')) estadoContenedor(getValue('contenedor').trim() ? 'Presione Enter o Buscar para consultar en SAP.' : '');
+            return;
+        }
+        const {filas, codigo, pedido} = detalleEstanque;
+        const numero = normalizarContenedor(getValue('contenedor'));
+        const opciones = filas.filter(f => !codigo || codigo === f.itemcode);
+        const candidatas = opciones.filter(f => numero &&
+            [f.contenedor, f.contenedor_alternativo].some(valor => normalizarContenedor(valor) === numero))
+            .filter(f => !clave || claveLineaSap(f) === clave);
+        const articulos = new Set(opciones.map(f => f.itemcode));
+        const linea = candidatas.length === 1 ? candidatas[0] : null;
+        const articulo = codigo || (linea && linea.itemcode) || (articulos.size === 1 ? [...articulos][0] : '');
+        $('#filas-contenedores tr').removeClass('table-success').find('button').attr('aria-pressed', 'false');
+        limpiarDatosPedido(false);
+        limpiarProveedorSap();
+        if (!opciones.length) return estadoContenedor('El pedido no contiene el artículo seleccionado.', true);
+        let error = '';
+        if (numero && !candidatas.length) error = 'El contenedor no coincide con el pedido y artículo.';
+        else if (candidatas.length > 1) error = 'El contenedor aparece en varias líneas. Seleccione una del listado.';
+        else if (linea && linea.conflicto_contenedor) error = 'Los dos campos de contenedor difieren. Aclare la línea en SAP.';
+        else if (linea && !linea.disponible) error = 'La línea está cerrada o sin saldo.';
+        else if (!articulo) error = 'Seleccione el artículo o un contenedor del listado.';
+        if (error) return estadoContenedor(error, true);
+
+        const posibles = opciones.filter(f => f.itemcode === articulo);
+        const unica = posibles.length === 1 && !posibles[0].conflicto_contenedor;
+        const elegida = linea || (unica ? posibles[0] : null);
+        if (elegida && !elegida.disponible) return estadoContenedor('La línea no tiene saldo.', true);
+        if (!posibles.some(f => f.disponible)) return estadoContenedor('El artículo no tiene saldo.', true);
+        if (elegida) {
+            cargarDatosPedidoSap(elegida);
+            $('#filas-contenedores button').filter(function () {
+                return this.value === claveLineaSap(elegida);
+            }).attr('aria-pressed', 'true').closest('tr').addClass('table-success');
+            estadoContenedor('Línea SAP ' + elegida.line_num + ' · Artículo ' + articulo);
+        } else {
+            // El proveedor y artículo se mantienen sin usar los valores de una fila arbitraria.
+            const cabecera = {docnum: pedido, itemcode: articulo};
+            ['docentry', 'cardcode', 'cardname', 'descripcion', 'requiere_apertura_lote'].forEach(function (k) {
+                const valores = new Set(posibles.map(f => f[k]));
+                if (valores.size === 1) cabecera[k] = [...valores][0];
+            });
+            if (!cabecera.docentry) return estadoContenedor('Elija el pedido SAP exacto.', true);
+            cargarDatosPedidoSap(cabecera);
+            $('#saldo_sap_mensaje').addClass('d-none');
+            estadoContenedor('Línea pendiente. Confirme el contenedor de la guía al asociar el camión.');
+        }
+        detalleEstanque.codigo = articulo;
+    }
+
+    function consultarContenedoresEstanque(valor, seleccion = null) {
+        const version = versionDetalleEstanque;
+        const cabecera = seleccion || pedidosProductoActual.find(f => claveLineaSap(f) === valor);
+        const pedido = String(cabecera ? cabecera.docnum : valor);
+        const codigo = seleccion ? seleccion.itemcode : getValue('codigo').trim();
+        estadoContenedor('Consultando líneas del pedido…', true);
+        $.get('/api/sap/pedido-detalle/', {
+            pedido, secuencia: codigoSecuenciaRecepcionSeleccionada(), _empresa_id: getValue('empresa_id')
+        }).done(function (respuesta) {
+            if (version !== versionDetalleEstanque || !modoContenedor) return;
+            numeroConsultado = '';
+            const filas = (respuesta.lineas || []).filter(f => !cabecera || f.docentry === cabecera.docentry);
+            if (!respuesta.ok || !filas.length || filas.some(f => f.disponible === undefined)) {
+                estadoContenedor('No se encontraron líneas del pedido. Verifique el número.', true);
+                return;
+            }
+            detalleEstanque = {pedido, codigo, filas};
+            lineasPedidoActual = filas;
+            mostrarContenedoresEstanque();
+            resolverContenedorEstanque(seleccion ? claveLineaSap(seleccion) : '');
+        }).fail(function () {
+            if (version !== versionDetalleEstanque) return;
+            numeroConsultado = '';
+            estadoContenedor('No se pudo consultar el pedido SAP.', true);
+        });
+    }
+
     function setPedidoSapOptions(items, seleccion = '') {
         const pedidoSelect = $('#pedido');
 
@@ -2112,6 +2396,19 @@
         bloqueandoCambioPedido = true;
         pedidoSelect.empty().append(new Option('', '', false, false));
 
+        if (modoContenedor) {
+            const documentos = new Map();
+            items.forEach(function (item) {
+                if (!documentos.has(item.docentry)) documentos.set(item.docentry, item);
+            });
+            documentos.forEach(function (item) {
+                const texto = item.docnum + ' - ' + item.cardname;
+                pedidoSelect.append(new Option(texto, claveLineaSap(item)));
+            });
+            pedidoSelect.val('').trigger('change.select2');
+            bloqueandoCambioPedido = false;
+            return;
+        }
         items.forEach(function (item, index) {
             const docnum = String(item.docnum || item.pedido || '');
             const value = `${docnum}__${index}`;
@@ -2130,6 +2427,7 @@
     }
 
     function cargarPedidosPorProducto(codigo) {
+        const version = ++versionProductosSap;
         setValue('requiere_apertura_lote', '');
         pedidosProductoActual = [];
         lineasPedidoActual = [];
@@ -2144,6 +2442,7 @@
             type: 'GET',
             data: { codigo: codigo },
             success: function (response) {
+                if (version !== versionProductosSap) return;
                 if (!response.ok) {
                     return;
                 }
@@ -2152,6 +2451,7 @@
                 setPedidoSapOptions(pedidosProductoActual);
             },
             error: function () {
+                if (version !== versionProductosSap) return;
                 pedidosProductoActual = [];
                 setPedidoSapOptions([]);
             }
@@ -2160,6 +2460,15 @@
 
     function resolverPedidoSapSeleccionado(pedido) {
         const pedidoLimpio = String(pedido || '').trim();
+        if (modoContenedor) {
+            versionProductosSap++;
+            invalidarDetalleEstanque();
+            limpiarProveedorSap();
+            limpiarDatosPedido(false);
+            if (pedidoLimpio) consultarContenedoresEstanque(pedidoLimpio);
+            else estadoContenedor('');
+            return;
+        }
 
         if (ES_INGRESO_MERCADERIA_SBH) {
             limpiarProveedorSap();
@@ -2295,6 +2604,9 @@
 
         bloqueandoCambioPedido = true;
         if (pedidoSelect.length && docnum) {
+            if (modoContenedor) {
+                pedidoSelect.find('option').filter(function () { return this.value === String(docnum); }).remove();
+            }
             const option = new Option(String(docnum), String(docnum), true, true);
             pedidoSelect.append(option);
             pedidoSelect.val(String(docnum)).trigger('change.select2');
@@ -2314,11 +2626,12 @@
         setValue('line_num', item.line_num !== undefined && item.line_num !== null
             ? item.line_num : (item.linenum !== undefined && item.linenum !== null ? item.linenum : ''));
         const saldoSeleccionado = Number(String(getValue('cantidad_disponible')).trim().replace(',', '.'));
-        const sinSaldoSeleccionado = Number.isFinite(saldoSeleccionado) && saldoSeleccionado <= 0;
+        const sinSaldoSeleccionado = (!modoContenedor || getValue('line_num') !== '')
+            && Number.isFinite(saldoSeleccionado) && saldoSeleccionado <= 0;
         $('#saldo_sap_mensaje').toggleClass('d-none', !sinSaldoSeleccionado);
         $('#crear_citacion_temporal').prop('disabled', sinSaldoSeleccionado);
         if (ES_RECEPCION_SBH) {
-            setValue('contenedor', item.contenedor || '');
+            if (!modoContenedor) setValue('contenedor', item.contenedor || '');
             actualizarBlRecepcionSbh(item.bl);
             setValue('fecha_produccion', item.fecha_produccion || '');
             setValue('fecha_vencimiento', item.fecha_vencimiento || '');
@@ -2330,14 +2643,14 @@
         } else {
             setValue('bl', item.contenedor || item.bl || item.bl_contenedor || '');
         }
-        if (ES_INGRESO_MERCADERIA_SBH) {
+        if (ES_INGRESO_MERCADERIA_SBH && !modoContenedor) {
             limpiarProveedorSap();
         }
         setValue('proveedor_codigo', item.cardcode || item.proveedor_codigo || '');
         setValue('codigo_proveedor_sap', item.codigo_proveedor_sap || item.cardcode || item.proveedor_codigo || '');
         setValue('contrato_sap', item.contrato_sap || '');
 
-        if (item.descripcion) {
+        if (item.descripcion || (modoContenedor && item.itemcode)) {
             bloquearLimpiezaProducto = true;
             cargarProductoSapEnSelect(item.itemcode || getValue('codigo'), item.descripcion);
             bloquearLimpiezaProducto = false;
@@ -2385,7 +2698,8 @@
             productoSelect.append(option);
         }
 
-        productoSelect.val(codigo).trigger('change');
+        if (modoContenedor) setValue('codigo', codigo);
+        productoSelect.val(codigo).trigger(modoContenedor ? 'change.select2' : 'change');
     }
 
     function limpiarProveedorSap() {
@@ -3063,7 +3377,7 @@
                 cliente_codigo: getValue('cliente_codigo'),
 
                 inf_24hrs: getValue('inf_24hrs'),
-                muestreo_patio: muestreoPatioAplica() ? getValue('muestreo_patio') : undefined,
+                muestreo_patio: ES_INGRESO_MERCADERIA_SBH ? 'No' : undefined,
                 fecha_llegada: getValue('fecha_llegada'),
                 tipo_operacion: getValue('tipo'),
                 tipo_operacion_texto: getSelectedText('tipo'),
@@ -4248,9 +4562,9 @@
 
     function validarFormularioCitacion() {
         const form = document.getElementById('form_crear_citacion');
-
-        if (muestreoPatioAplica() && !['Si', 'No'].includes(getValue('muestreo_patio'))) {
-            swalFront({title: 'Atención', text: 'Debe seleccionar Sí o No en ¿Muestreo en patio de camiones?', icon: 'warning'});
+        if (esRecepcionEstanqueSbh() && !getValue('recepcion_sbh_estanque_destino')) {
+            swalFront({title: 'Estanque destino', icon: 'warning',
+                text: $('#estado_destino_sap').text() || 'Seleccione un estanque vigente en SAP.'});
             return false;
         }
 
@@ -4334,7 +4648,13 @@
             return false;
         }
 
-        if (!getValue('cantidad_disponible').trim()) {
+        if (modoContenedor && (!detalleEstanque || !getValue('docentry') ||
+                (getValue('contenedor').trim() && !getValue('line_num')))) {
+            swalFront({title: 'Revise el contenedor', text: $('#estado-contenedor').text() || 'Seleccione el pedido SAP.', icon: 'warning'});
+            return false;
+        }
+        const pendiente = modoContenedor && !getValue('line_num') && !getValue('contenedor').trim();
+        if (!pendiente && !getValue('cantidad_disponible').trim()) {
             swalFront({
                 title: 'Atención',
                 text: 'El Pedido SAP debe tener cantidad disponible asociada.',
@@ -4344,7 +4664,7 @@
         }
 
         const saldoDisponibleSap = Number(getValue('cantidad_disponible').trim().replace(',', '.'));
-        if (!Number.isFinite(saldoDisponibleSap) || saldoDisponibleSap <= 0) {
+        if (!pendiente && (!Number.isFinite(saldoDisponibleSap) || saldoDisponibleSap <= 0)) {
             swalFront({
                 title: 'Atención',
                 text: 'Este pedido/línea SAP no tiene cantidad disponible para planificar.',
@@ -4494,6 +4814,7 @@
     }
 
     function limpiarFormularioCitacion() {
+        invalidarDetalleEstanque();
         const form = document.getElementById('form_crear_citacion');
 
         if (form) {
@@ -4575,6 +4896,10 @@
     }
 
     function limpiarDatosPedido(limpiarPedido = false) {
+        if (limpiarPedido) {
+            versionProductosSap++;
+            invalidarDetalleEstanque();
+        }
         const campos = [
             'requiere_apertura_lote',
             'sap_opor_id',
@@ -4599,6 +4924,7 @@
         }
 
         campos.forEach(function (id) {
+            if (modoContenedor && id === 'contenedor') return;
             setValue(id, '');
         });
         actualizarBlRecepcionSbh('');

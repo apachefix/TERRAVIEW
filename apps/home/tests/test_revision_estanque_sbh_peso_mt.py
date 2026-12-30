@@ -188,7 +188,77 @@ class RevisionEstanqueSbhPesoMtTests(TestCase):
         self.assertEqual(Decimal(peso.DO_CVALOR), Decimal('22000'))
         self.assertEqual(NOTIFICACION.objects.count(), avisos)
 
+    def test_cd_revalida_destino_owhs_antes_de_confirmar_y_permite_corregir(self):
+        self.assertEqual(self.aprobar('22000').status_code, 200)
+        self.detalle.CDO_CALMACEN_DESTINO = 'NIDAL'
+        self.detalle.CDO_CESTANQUE_DESTINO = 'NIDAL_E2'
+        self.detalle.save()
+        def modal(grupo=None, codigo=None):
+            datos = {'almacen': grupo} if grupo else {}
+            if codigo:
+                datos.update(estanque=codigo, documentos_revisados='1')
+            with patch.object(views, 'Verificar_empresa', return_value=2):
+                return views.PLANIFICACION_CITACION_ESTANQUE(
+                    self.request(self.cd, 'post' if codigo else 'get', datos), self.citacion.pk,
+                )
+
+        def fila(codigo, nombre, inactivo='N'):
+            return {'WhsCode': codigo, 'WhsName': nombre, 'Inactive': inactivo}
+
+        e2 = fila('NIDAL_E2', 'BODEGA NIDAL ESTANQUE 2')
+        e3 = fila('NIDAL_E3', 'BODEGA NIDAL ESTANQUE 3')
+        with patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[e2, e3]) as ow:
+            consulta = modal()
+            self.assertEqual(consulta.status_code, 200, consulta.content[:360])
+            opciones = json.loads(consulta.content)['opciones_estanque']
+            self.assertEqual([d['valor'] for d in opciones], ['NIDAL_E2', 'NIDAL_E3'])
+            self.assertIn('BODEGA NIDAL ESTANQUE 2', opciones[0]['texto'])
+            self.assertTrue(opciones[0]['seleccionado'])
+            ow.return_value = [dict(e2, Inactive='Y'), e3]
+            self.assertEqual(modal('NIDAL', 'NIDAL_E2').status_code, 409)
+            ow.return_value = [e3]
+            self.assertEqual(modal('NIDAL', 'NIDAL_E2').status_code, 409)
+            self.assertEqual(modal('NIDAL', 'TK08').status_code, 409)
+            ow.side_effect = TimeoutError()
+            caida = modal('NIDAL', 'NIDAL_E3')
+            self.assertEqual(caida.status_code, 503, caida.content)
+            self.assertIn('SAP', json.loads(caida.content)['message'])
+            self.assertIsNone(views.obtener_dato_estanque_operacional(self.citacion))
+            self.detalle.refresh_from_db()
+            self.assertEqual(self.detalle.CDO_CESTANQUE_DESTINO, 'NIDAL_E2')
+            ow.side_effect = None
+            refrescado = json.loads(modal().content)
+            self.assertFalse(refrescado['estanque_actual_disponible'])
+            self.assertFalse(any(o['seleccionado'] for o in refrescado['opciones_estanque']))
+            confirmado = modal('NIDAL', 'NIDAL_E3')
+            self.assertEqual(confirmado.status_code, 200, confirmado.content[:350])
+            self.detalle.refresh_from_db()
+            self.assertEqual(self.detalle.CDO_CALMACEN_DESTINO, 'NIDAL')
+            self.assertEqual(self.detalle.CDO_CESTANQUE_DESTINO, 'NIDAL_E3')
+            self.assertEqual(views.obtener_dato_estanque_operacional(self.citacion).DO_CVALOR, 'NIDAL_E3')
+            self.assertEqual(self.detalle.CDO_CDOCENTRY, '6618')
+
+    def test_cd_cisterna_patente_en_sap_y_rechazo_de_inactivos(self):
+        self.assertEqual(self.aprobar('22000').status_code, 200)
+        filas = [
+            {'WhsCode': codigo, 'WhsName': 'CISTERNA  GRJW42', 'Inactive': inactivo}
+            for codigo, inactivo in (('CISTER21', 'Y'), ('CISTER61', 'Y'), ('CISTER63', 'N'))
+        ] + [{'WhsCode': 'CISTER18', 'WhsName': 'CISTERNA OTRO11', 'Inactive': 'N'}]
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, 'obtener_patente_operacional_vigente', return_value='GRJW42',
+        ), patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=filas):
+            response = views.PLANIFICACION_CITACION_ESTANQUE(
+                self.request(self.cd, 'get', {'almacen': 'CISTERNA'}), self.citacion.pk,
+            )
+            self.assertEqual(response.status_code, 200, response.content[:180])
+            self.assertEqual([o['valor'] for o in json.loads(response.content)['opciones_estanque']], ['CISTER63'])
+
     def test_cd_reconsulta_peso_guardado_al_confirmar_estanque(self):
+        catalogo = patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+            {'WhsCode': 'TK08', 'WhsName': 'Estanque 8', 'Inactive': 'N'},
+        ])
+        catalogo.start()
+        self.addCleanup(catalogo.stop)
         self.consultar_saldo.return_value['OpenQty'] = '22'
         self.assertEqual(self.aprobar('22000').status_code, 200)
         self.consultar_saldo.return_value['OpenQty'] = '21.73'

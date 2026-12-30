@@ -177,7 +177,7 @@
             camposRecepcion =
                 patioTipoRecepcionField(camion) +
                 patioField('bl', 'BL', camion.bl, false, 'patio-edit-extranjero') +
-                patioField('lote_contenedor', 'Contenedor', camion.lote_contenedor, false, 'patio-edit-extranjero') +
+                patioField('lote_contenedor', 'Contenedor', camion.lote_contenedor, false) +
                 patioField('fecha_produccion', 'Fecha producci\u00f3n', camion.fecha_produccion_display || camion.fecha_produccion, false) +
                 patioDocumentoCompartidoField('fecha_vencimiento', 'Fecha vencimiento (DD/MM/AAAA)', camion.fecha_vencimiento_display || camion.fecha_vencimiento) +
                 patioField('cda', 'CDA', camion.cda, false, 'patio-edit-extranjero') +
@@ -442,7 +442,11 @@ return '<form id="patioEditForm">' +
                 '<div><span class="patio-muted">Proveedor</span><br>' + patioEscape(cit.proveedor || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Cliente</span><br>' + patioEscape(cit.cliente || 'No informado en planificacion') + '</div>' +
                 '<div><span class="patio-muted">Guia</span><br>' + patioEscape(cit.guia || 'Aun no registrada') + '</div>' +
-                '<div><span class="patio-muted">Contenedor / CRT</span><br>' + patioEscape(cit.contenedor || 'No informado en planificacion') + '</div>' +
+                (cit.contenedor_coincide != null
+                    ? '<div><span class="patio-muted">Contenedor planificación</span><br><strong>' +
+                        patioEscape(cit.contenedor || 'Por confirmar') + '</strong>' +
+                        (cit.contenedor_coincide ? ' <span class="badge badge-success">Contenedor coincide</span>' : '') + '</div>'
+                    : '<div><span class="patio-muted">Contenedor / CRT</span><br>' + patioEscape(cit.contenedor || 'No informado en planificacion') + '</div>') +
                 '<div><span class="patio-muted">Pedido SAP</span><br>' + patioEscape(cit.pedido_sap || 'No informado') + '</div>' +
                 datosDespachoSbh +
                 blBloque +

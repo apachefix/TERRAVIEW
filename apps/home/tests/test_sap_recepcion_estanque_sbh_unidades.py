@@ -133,6 +133,39 @@ class RecepcionEstanqueSbhUnidadDraftTests(SimpleTestCase):
                 self.citacion,
             )
 
+    def test_importacion_lineas_iguales_usa_linea_de_planificacion(self):
+        from apps.home.services.saldo_peso_guia import CAMPO_LINEA_PEDIDO
+        import json
+
+        self.detalle.CDO_CPEDIDO_SAP = '10001074'
+        self.detalle.CDO_CDOCENTRY = '6798'
+        self.detalle.CDO_CCODIGO_SAP = '800111'
+        self.detalle.CDO_CBL_CONTENEDOR = 'MSMU3406561'
+        self.detalle.CDO_CTIPO_RECEPCION = 'IMPORTACION'
+        self.linea.update(ItemCode='800111', Quantity=Decimal('21.37'), RemainingOpenQuantity=Decimal('21.37'))
+        lineas = [dict(self.linea, LineNum=n, U_NXContenedor=numero)
+                  for n, numero in ((0, 'MSBU1695899'), (11, 'MSMU3406561'))]
+        pedido = dict(DocEntry=6798, CardCode=self.detalle.CDO_CPROVEEDOR_CODIGO, DocCurrency='USD',
+                      DocumentLines=lineas)
+        buscar = sap_recepcion.find_matching_purchase_order_line
+
+        def dato(citacion, campo):
+            if campo == CAMPO_LINEA_PEDIDO:
+                return json.dumps({'docentry': '6798', 'item_code': '800111', 'line_num': 11})
+            if campo == sap_recepcion.CAMPO_PESO_INFORMADO_GUIA:
+                return self.peso_guia
+            return ''
+
+        with self._dependencies(), patch.object(
+            sap_recepcion, '_resolve_doc_entry', return_value=6798,
+        ), patch.object(sap_recepcion, '_dato_valor', side_effect=dato), patch.object(
+            sap_recepcion, 'find_matching_purchase_order_line', wraps=buscar,
+        ), patch.object(FakeSapServiceLayerClient, 'get_json', return_value=pedido):
+            preview = sap_recepcion.build_goods_receipt_draft_preview_from_peso_guia(self.citacion)
+        self.assertFalse(preview['errors'], preview['errors'])
+        linea, = preview['payload']['DocumentLines']
+        self.assertEqual((linea['BaseEntry'], linea['BaseLine']), (6798, 11))
+
     def test_16000_kg_se_convierten_a_16_mt_y_no_exceden_saldo(self):
         preview = self._preview()
         source = preview["source_data"]

@@ -153,7 +153,8 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
         self.assertEqual(response.status_code, 302)
         guardado = create_mock.call_args.kwargs
         self.assertEqual(guardado['CPA_CTIPO_RECEPCION'], 'NACIONAL')
-        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CNAVE_NAVIERA', 'CPA_CBL', 'CPA_CLOTE_CONTENEDOR'):
+        self.assertEqual(guardado['CPA_CLOTE_CONTENEDOR'], 'MSNU999999')
+        for campo in ('CPA_CCDA', 'CPA_CDI', 'CPA_CNAVE_NAVIERA', 'CPA_CBL'):
             self.assertEqual(guardado[campo], '')
         self.assertEqual(guardado['CPA_CFECHAPRODUCCION'], '01082026')
         self.assertEqual(guardado['CPA_CFECHAVENCIMIENTOPRODUCTO'], '01082027')
@@ -460,7 +461,8 @@ class RegistroDocumentalRecepcionSbhTests(SimpleTestCase):
         self.assertIn("sui.prop('disabled', !mostrarSui).prop('required', false)", contenido)
         self.assertIn("sui[0].setCustomValidity('')", contenido)
         self.assertIn("selectorTipo.prop('disabled', !esRecepcionSbh).prop('required', esRecepcionSbh)", contenido)
-        self.assertIn("camposExtranjeros.add(bl).add(contenedor).val('')", contenido)
+        self.assertIn("camposExtranjeros.add(bl).val('')", contenido)
+        self.assertNotIn("camposExtranjeros.add(bl).add(contenedor).val('')", contenido)
         self.assertNotIn("const camposExtranjeros = $('#patio_cda, #patio_di, #patio_nave_naviera, #patio_sui')", contenido)
         self.assertNotIn('patio_sui_requerido', contenido)
         self.assertNotIn("this.setCustomValidity('Debe ingresar SUI.')", contenido)

@@ -22,6 +22,12 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
     derivar = fixtures.IngresoSbhTests.derivar
 
     def setUp(self):
+        maestro = patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+            {'WhsCode': codigo, 'WhsName': 'Estanque QA', 'Inactive': 'N'}
+            for codigo in ['TK18']
+        ])
+        maestro.start()
+        self.addCleanup(maestro.stop)
         fixtures.IngresoSbhTests.setUp(self)
         self.citacion.CI_BMUESTREO_PATIO = False
         self.citacion.save(update_fields=['CI_BMUESTREO_PATIO'])
@@ -404,6 +410,39 @@ class BorradorCalidadPlantaTests(TransactionTestCase):
         self.assertNotIn('Comments', registro.preparacion['borrador_payload'])
         self.assertEqual(registro.preparacion['borrador_payload']['Reference2'], f'TV{self.citacion.pk}')
         self.client_sap.post_draft.assert_called_once()
+
+    def test_nacional_conserva_analisis_y_envio_automatico_tras_aprobacion(self):
+        detalle = self.citacion.detalle_operacional
+        detalle.CDO_CTIPO_RECEPCION = 'NACIONAL'
+        detalle.save(update_fields=['CDO_CTIPO_RECEPCION'])
+        self.confirmar()
+        self.assertTrue(ingreso.requiere_calidad_planta(self.citacion))
+        self.assertFalse(ingreso.calidad_opcional(self.citacion))
+        self.client_sap.post_draft.assert_not_called()
+        respuesta = self.decidir()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.client_sap.post_draft.assert_called_once()
+
+    def test_aplicacion_documental_importacion_no_genera_json_en_confirmacion(self):
+        from apps.home.services import sbh_ruta_calidad as ruta
+        detalle = self.citacion.detalle_operacional
+        detalle.CDO_CTIPO_RECEPCION = 'IMPORTACION'
+        detalle.save(update_fields=['CDO_CTIPO_RECEPCION'])
+        self.citacion.CI_CVARIANTE_SECUENCIA = ruta.IMPORTACION_CALIDAD_OPCIONAL
+        self.citacion.save(update_fields=['CI_CVARIANTE_SECUENCIA'])
+        self.assertTrue(ruta.calidad_opcional(self.citacion))
+        self.confirmar()
+        self.assertTrue(ingreso.presentacion(self.citacion)['borrador_manual_resultado'])
+        request = RequestFactory().post('/', {'estanque': 'TK18', 'documentos_revisados': '1'})
+        request.user = self.cd
+        with patch.object(views, 'Verificar_empresa', return_value=2), patch.object(
+            views, 'obtener_guardias_relacionados_citacion', return_value=[],
+        ):
+            avance = views.AVANZAR_ESTANQUE_SIGUIENTE_ETAPA(request, self.citacion.pk)
+        self.assertEqual(avance.status_code, 200, avance.content)
+        self.builder.assert_not_called()
+        self.client_sap.post_draft.assert_not_called()
+        self.assertFalse(INGRESO_SAP_SBH.objects.get(CI_NID=self.citacion).preparacion.get('payload'))
 
     def test_alcance_excluye_patio_empresa_uno_y_otras_secuencias(self):
         self.assertTrue(ingreso.requiere_calidad_planta(self.citacion))

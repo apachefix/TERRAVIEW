@@ -110,7 +110,8 @@ class RecepcionSbhBlContenedorTests(SimpleTestCase):
             {'pedido': '456', 'codigo': 'ITEM01', 'proveedor': 'P001'},
         )
 
-        response = views.BUSCAR_OPOR_POR_PEDIDO(request)
+        with patch.object(views, '_empresa_sap_request', return_value=2):
+            response = views.BUSCAR_OPOR_POR_PEDIDO(request)
         data = json.loads(response.content)
 
         self.assertEqual(data['data'][0]['contenedor'], 'CONT123')

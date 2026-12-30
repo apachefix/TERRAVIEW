@@ -84,6 +84,11 @@ class AgregarCitacionesMultiflujoTests(TestCase):
 
     def setUp(self):
         self.factory = RequestFactory()
+        catalogo = patch('apps.home.sap_di_api.consultar_destinos_activos_sbh', return_value=[
+            {'WhsCode': 'TK18', 'WhsName': 'Estanque 18', 'Inactive': 'N'},
+        ])
+        catalogo.start()
+        self.addCleanup(catalogo.stop)
 
     def test_dispatcher_distingue_cinco_formularios_y_rechaza_mezcla(self):
         for formulario, plan in self.planes.items():
@@ -293,7 +298,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
                  plan.PL_NCANTIDADCUPOS, plan.PL_NCANTIDADSOBRECUPO)
         item = {
             'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL',
+            'tipo_origen_recepcion': 'NACIONAL', 'muestreo_patio': 'No',
             'secuencia_id': secuencia.pk, 'almacen_destino': 'SBH',
             'estanque_destino': 'TK18', 'codigo': 'ITEM-recepcion_sbh',
             'insumo': 'Producto recepcion_sbh',
@@ -401,7 +406,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         secuencia = self._secuencia_recepcion_sbh('RECEPCION_ESTANQUE_SBH')
         item = {
             'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
-            'tipo_origen_recepcion': 'NACIONAL', 'secuencia_id': secuencia.pk,
+            'tipo_origen_recepcion': 'NACIONAL', 'muestreo_patio': 'No', 'secuencia_id': secuencia.pk,
             'almacen_destino': 'SBH', 'estanque_destino': 'TK18',
             'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
             'proveedor': 'manual:Proveedor prueba',
@@ -420,6 +425,36 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         }, {'flujo': 'INGRESO_MERCADERIA'})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(CITACION.objects.filter(PL_NID=plan).count(), 1)
+
+    def test_variante_solo_nueva_importacion_estanque_sbh(self):
+        from apps.home.services import sbh_ruta_calidad as ruta
+        plan = self.planes['recepcion_sbh']
+        estanque = self._secuencia_recepcion_sbh('RECEPCION_ESTANQUE_SBH')
+        otra = self._secuencia_recepcion_sbh('RECEPCION_PROSESA_PISO_1')
+        for secuencia, tipo, cliente, esperada in (
+            (estanque, 'IMPORTACION', 'C76957638', ruta.IMPORTACION_CALIDAD_OPCIONAL),
+            (estanque, 'IMPORTACION', 'C-OTRO', None),
+            (estanque, 'IMPORTACION', '', None),
+            (estanque, 'NACIONAL', 'C76957638', None),
+            (otra, 'IMPORTACION', 'C76957638', None),
+        ):
+            with self.subTest(secuencia=secuencia.SE_CCODIGO, tipo=tipo, cliente=cliente):
+                respuesta = self._agregar(plan, {
+                    'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
+                    'tipo_origen_recepcion': tipo, 'secuencia_id': secuencia.pk,
+                    'almacen_destino': 'SBH' if secuencia == estanque else 'PROSESA',
+                    'estanque_destino': 'TK18' if secuencia == estanque else 'PROSESA_PISO',
+                    'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
+                    'proveedor': 'manual:Proveedor prueba', 'muestreo_patio': 'No',
+                    'cliente': cliente, 'cliente_codigo': 'C76957638', 'cliente_nombre': 'ACEITES SBH SPA',
+                    'CI_CVARIANTE_SECUENCIA': ruta.IMPORTACION_CALIDAD_OPCIONAL,
+                }, {'flujo': 'INGRESO_MERCADERIA'}, guardar_detalle=True)
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                nueva = CITACION.objects.filter(PL_NID=plan).latest('id')
+                self.assertEqual(nueva.detalle_operacional.CDO_CTIPO_RECEPCION, tipo)
+                self.assertEqual(ruta.calidad_opcional(nueva), bool(esperada))
+                self.assertEqual(nueva.SC_NID, secuencia)
+                self.assertEqual(nueva.CI_CVARIANTE_SECUENCIA, esperada)
 
     def test_agregar_citaciones_cruza_secuencias_normales(self):
         codigos = (
@@ -455,7 +490,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
                 )
                 response = self._agregar(plan, {
                     'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
-                    'tipo_origen_recepcion': 'NACIONAL',
+                    'tipo_origen_recepcion': 'NACIONAL', 'muestreo_patio': 'No',
                     'secuencia_id': secuencias[destino].pk,
                     'almacen_destino': almacen, 'estanque_destino': estanque,
                     'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
@@ -482,7 +517,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
             with self.subTest(clave=clave):
                 item = {
                     'fecha_llegada': '2026-10-05', 'tipo_operacion': 'RECEPCION',
-                    'tipo_origen_recepcion': 'NACIONAL', 'secuencia_id': secuencia.pk,
+                    'tipo_origen_recepcion': 'NACIONAL', 'muestreo_patio': 'No', 'secuencia_id': secuencia.pk,
                     'almacen_destino': 'PATIO SBH', 'estanque_destino': 'PATIO_LF',
                     'codigo': 'ITEM-recepcion_sbh', 'insumo': 'Producto recepcion_sbh',
                     'proveedor': 'manual:Proveedor prueba', 'pedido': '1001',
@@ -494,7 +529,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
                 }) as consulta:
                     response = self._agregar(plan, item, {'flujo': 'INGRESO_MERCADERIA'})
                 self.assertEqual(response.status_code, 200, response.content)
-                consulta.assert_called_once_with('6618', 'ITEM-recepcion_sbh', 0)
+                consulta.assert_called_once_with('6618', 'ITEM-recepcion_sbh', 0, empresa_id=2)
                 nueva_id = json.loads(response.content)['citaciones'][0]
                 self.assertEqual(OPERACION_NEW_JERSEY.objects.get(
                     procesos__CI_NID_id=nueva_id,
@@ -600,7 +635,7 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         self.assertIn('id="np_form_crear_despacho"', detalle)
         self.assertNotIn('id="ModalCrearDespacho"', detalle)
 
-    def _agregar(self, plan, item, extra=None):
+    def _agregar(self, plan, item, extra=None, *, guardar_detalle=False):
         data = {
             'planificacion_existente_id': str(plan.pk),
             'citaciones_json': json.dumps([item]),
@@ -609,8 +644,9 @@ class AgregarCitacionesMultiflujoTests(TestCase):
         }
         request = self.factory.post('/crear-planificacion-citacion/', data)
         request.user = self.usuario
+        guardar = views.guardar_detalle_operacional_citacion if guardar_detalle else None
         with patch.object(views, 'Verificar_empresa', return_value=plan.EP_NID_id), \
-             patch.object(views, 'guardar_detalle_operacional_citacion'), \
+             patch.object(views, 'guardar_detalle_operacional_citacion', wraps=guardar), \
              patch.object(views, 'guardar_detalle_despacho_citacion'), \
              patch.object(views, 'guardar_detalle_despacho_terramar_citacion'), \
              patch.object(views, 'guardar_cliente_planificacion_despacho_terramar'), \

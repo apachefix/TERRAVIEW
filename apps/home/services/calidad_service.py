@@ -397,13 +397,18 @@ def _crear_borrador_sap_recepcion_interno_post_commit(citacion, usuario):
     return crear_borrador_sap_recepcion_interno(citacion, usuario)
 
 
-def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
+def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id, *, manual_resultado=False):
     """Revalida y serializa el envío SAP después del commit de Calidad."""
     from apps.home.services.saldo_peso_guia import SaldoGuiaError
     from apps.home.services.sbh_transporte import LongitudTransporteError, VerificacionTransporteError
     try:
         from apps.home.services import ingreso_sap_sbh
         citacion = CITACION.objects.select_related('SC_NID', 'PL_NID').get(pk=citacion_id)
+        if manual_resultado:
+            usuario = get_user_model().objects.get(pk=usuario_id)
+            return ingreso_sap_sbh.generar_borrador_en_resultado(citacion, usuario)
+        if ingreso_sap_sbh.calidad_opcional(citacion):
+            return {'success': True, 'skipped': True, 'reason': 'borrador_manual'}
         if ingreso_sap_sbh.requiere_calidad_planta(citacion):
             usuario = get_user_model().objects.filter(pk=usuario_id).first() or _usuario_responsable(citacion, None)
             return ingreso_sap_sbh.generar_borrador_por_calidad(citacion, usuario)
@@ -444,7 +449,7 @@ def crear_borrador_sap_recepcion_por_calidad_aprobada(citacion_id, usuario_id):
         return {'success': False, 'message': str(exc), 'saldo_peso_guia_sap': exc.datos}
     except ValueError as exc:
         # Los controles de borrador de Estanque SBH guardan la causa en el intento.
-        if ingreso_sap_sbh.requiere_calidad_planta(citacion):
+        if manual_resultado or ingreso_sap_sbh.requiere_calidad_planta(citacion):
             return {'success': False, 'message': str(exc), 'status': get_goods_receipt_draft_guide_status(citacion)}
         logger.exception('Error de validación al crear borrador SAP post-calidad para citación %s.', citacion_id)
         return {'success': False, 'message': 'No fue posible crear el borrador SAP post-calidad.'}
@@ -465,6 +470,9 @@ def _agendar_borrador_sap_recepcion_aprobada(citacion, usuario):
     if es_new_jersey_p2_calidad(citacion):
         return
     if not es_flujo_recepcion_estanque_sbh_calidad(citacion):
+        return False
+    from apps.home.services.sbh_ruta_calidad import calidad_opcional
+    if calidad_opcional(citacion):
         return False
     transaction.on_commit(partial(
         crear_borrador_sap_recepcion_por_calidad_aprobada,
@@ -681,7 +689,10 @@ def procesar_resultado_calidad(
     ):
         estado_nuevo = RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION
     estado_anterior = registro.RCO_CESTADO
-    from apps.home.services.ingreso_sap_sbh import requiere_calidad_planta
+    from apps.home.services.ingreso_sap_sbh import requiere_calidad_planta, calidad_opcional
+    requiere_borrador_manual = calidad_opcional(citacion)
+    if requiere_borrador_manual and estado_nuevo != RESULTADO_CALIDAD_OPERACION.Estado.APROBADO:
+        raise ValueError('La decisión paralela de Calidad solo permite registrar la aprobación.')
     if estado_nuevo == estado_anterior:
         from apps.home.transferencia_sbh import es_nuevo
         if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion) or requiere_calidad_planta(citacion)):
@@ -743,7 +754,7 @@ def procesar_resultado_calidad(
         _crear_log(registro, usuario, 'CALIDAD_ESPERANDO_CLIENTE', detalle)
     elif estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION:
         _crear_log(registro, usuario, 'CALIDAD_PENDIENTE_REVISION_MANUAL', detalle)
-    elif not es_p2:
+    elif not es_p2 and not requiere_borrador_manual:
         OPERACION_PLANTA_LOG.objects.get_or_create(
             CI_NID=citacion,
             OPL_CPASO=PASO_ANALISIS_CALIDAD,

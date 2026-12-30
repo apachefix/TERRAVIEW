@@ -37,6 +37,27 @@ class RutaPatioPlantaTests(TransactionTestCase):
              patch.object(views,'_ticket_pesaje_obligatorio_guardado',return_value=ticket):
             return views.OPERACION_PLANTA_GUARDAR_PASO(request,self.citacion.pk)
 
+    def test_importacion_con_toma_en_patio_conserva_resultado_sin_aprobacion_ficticia(self):
+        ci = self.citacion
+        detalle = ci.detalle_operacional
+        detalle.CDO_CTIPO_RECEPCION = 'IMPORTACION'
+        detalle.save(update_fields=['CDO_CTIPO_RECEPCION'])
+        # Variante histórica, sin cliente en los datos de planificación.
+        ci.CI_CVARIANTE_SECUENCIA = ruta.IMPORTACION_CALIDAD_OPCIONAL
+        ci.save(update_fields=['CI_CVARIANTE_SECUENCIA'])
+        self.assertFalse(mp.derivacion_aplica(ci))
+        self.assertTrue(mp.motivo_bloqueo(ci))
+        self.tomar()
+        self.assertFalse(mp.motivo_bloqueo(ci))
+        self.habilitar()
+        respuesta = self.finalizar()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        ci.refresh_from_db()
+        self.assertEqual(views.obtener_paso_activo_operacion(ci)[0], views.PASO_RESULTADO_CALIDAD)
+        self.assertEqual(RESULTADO_CALIDAD_OPERACION.objects.get(CI_NID=ci).RCO_CESTADO, 'PENDIENTE')
+        self.assertIsNone(mp.toma_actual(ci).usuario_resultado_id)
+        self.client_sap.post_draft.assert_not_called()
+
     def test_aprobada_pasa_descarga_persistida_sin_calidad_ficticia(self):
         self.tomar('APROBADO')
         self.habilitar()

@@ -14,6 +14,7 @@ from apps.home.models import CITACION, EMPRESA, INGRESO_SAP_SBH, RESULTADO_CALID
 from apps.home.services import apertura_lote as apertura
 from apps.home.services import apertura_lote_nomenclatura as nombres
 from apps.home.services import sbh_transporte
+from apps.home.services.sbh_ruta_calidad import calidad_opcional
 from apps.home.services.apertura_lote_sap import codigos_hana, codigos_terraview
 from apps.integrations.sap_b1 import sap_recepcion as sap
 from apps.integrations.sap_b1 import recepcion_valorizacion as valorizacion
@@ -48,7 +49,13 @@ def aplica_cierre(citacion):
 
 def requiere_calidad_planta(citacion):
     """Estanque SBH conserva toma y analisis en planta cuando no muestrea en patio."""
-    return aplica(citacion) and getattr(citacion, 'CI_BMUESTREO_PATIO', None) is not True
+    return (aplica(citacion) and getattr(citacion, 'CI_BMUESTREO_PATIO', None) is not True
+            and not calidad_opcional(citacion))
+
+
+def borrador_en_planta(citacion):
+    """En C/D solo se confirma la documentación de estas rutas."""
+    return requiere_calidad_planta(citacion) or calidad_opcional(citacion)
 
 
 def calidad_planta_aprobada(citacion):
@@ -922,9 +929,10 @@ def presentacion(citacion):
             'calidad_aprobada': calidad_planta_aprobada(citacion),
             'sap_environment': normalize_sap_environment(empresa_id=citacion.EP_NID_id),
             'borrador_tras_calidad': requiere_calidad_planta(citacion),
+            'borrador_manual_resultado': calidad_opcional(citacion),
             'rut_transportista': CAMION_PATIO.objects.filter(CI_NID=citacion).order_by('-CPA_FFECHAACTUALIZACION','-id').values_list('CPA_CRUT_TRANSPORTISTA',flat=True).first() or '',
-            'requiere_apertura': apertura.requisito(citacion), 'preview_enabled': preview_habilitado(),
-            'revision_enabled': revision_habilitada(citacion),
+            'requiere_apertura': apertura.requisito(citacion), 'preview_enabled': preview_habilitado() and not calidad_opcional(citacion),
+            'revision_enabled': revision_habilitada(citacion) and not calidad_opcional(citacion),
             'candidatos': [],
             'preview_token': prep.get('token', '') if vigente else '',
             'preview_json': prep.get('payload') if vigente and prep.get('token') else None,
@@ -977,6 +985,11 @@ def _bloquear_citacion_borrador(citacion, *, envio=False):
     from apps.home.services.archivo_citacion import citacion_operable
     from apps.home.vars import CIT_TERMINADO
     actual = CITACION.objects.select_for_update(of=('self',)).select_related('SC_NID', 'PL_NID').get(pk=citacion.pk)
+    if calidad_opcional(actual):
+        from apps.home import views
+        if (not views.citacion_habilitada_operacion(actual) or views.operacion_planta_esta_terminada(actual)
+                or views.obtener_paso_activo_operacion(actual)[0] != views.PASO_RESULTADO_CALIDAD):
+            raise ValueError('Solo puede crear el borrador durante Resultado Calidad.')
     if envio and requiere_calidad_planta(actual) and not calidad_planta_aprobada(actual):
         raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
     if (not citacion_operable(actual) or actual.CI_FFECHATERMINO or actual.CI_CESTADO == CIT_TERMINADO
@@ -999,7 +1012,10 @@ def preparar(citacion, accion):
         raise ValueError('El ingreso ya fue enviado. Consulte su resultado o concilie el intento.')
     if not prep.get('confirmado') or prep.get('fuentes') != fuentes(citacion):
         raise ValueError('Confirme el estanque y los documentos antes de preparar el ingreso.')
-    if accion not in ('preview', 'revision', 'calidad'):
+    if calidad_opcional(citacion):
+        if accion != 'resultado':
+            raise ValueError('Use Creador borrador SAP en Resultado Calidad.')
+    elif accion not in ('preview', 'revision', 'calidad'):
         raise ValueError('Solo puede previsualizar el borrador en esta etapa.')
     if accion == 'calidad' and not (requiere_calidad_planta(citacion) and calidad_planta_aprobada(citacion)):
         raise ValueError('Calidad debe aprobar el analisis en planta antes de crear el borrador.')
@@ -1123,6 +1139,17 @@ def construir_borrador(citacion):
 def generar_borrador_por_calidad(citacion, usuario):
     if not requiere_calidad_planta(citacion) or not calidad_planta_aprobada(citacion):
         return {'success': True, 'skipped': True, 'reason': 'calidad_no_aprobada'}
+    return _generar_borrador_documental(citacion, usuario, 'calidad')
+
+
+def generar_borrador_en_resultado(citacion, usuario):
+    from apps.home import views
+    if not calidad_opcional(citacion) or not views.puede_crear_borrador_resultado(usuario):
+        raise ValueError('Solo Asistente C/D puede crear este borrador SAP.')
+    return _generar_borrador_documental(citacion, usuario, 'resultado')
+
+
+def _generar_borrador_documental(citacion, usuario, accion):
     registro = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
     try:
         if registro:
@@ -1134,11 +1161,11 @@ def generar_borrador_por_calidad(citacion, usuario):
         if not confirmacion_documental_vigente(citacion, registro):
             raise ValueError('Confirme el estanque y los documentos vigentes antes de crear el borrador SAP.')
         if registro.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO':
-            preparar(citacion, 'calidad')
+            preparar(citacion, accion)
             registro.refresh_from_db()
         resultado = generar_borrador(citacion, usuario, registro.preparacion.get('token'))
     except Exception as exc:
-        # Los fallos previos al envío también deben quedar visibles tras aprobar Calidad.
+        # Conservar también los fallos previos al envío para el siguiente intento.
         if registro:
             with transaction.atomic():
                 actual = INGRESO_SAP_SBH.objects.select_for_update().get(pk=registro.pk)
@@ -1177,6 +1204,17 @@ def verificar_duplicados_borrador(client, registro, payload):
             raise ValueError('Existe un documento SAP con la misma guía o referencia. Concilie antes de crear otro borrador.')
 
 
+def _persistir_verificacion_borrador(citacion, registro):
+    if calidad_opcional(citacion):
+        # El intento original y una conciliación por referencia pueden solaparse.
+        # Ninguno puede degradar una lectura ya verificada por el otro.
+        INGRESO_SAP_SBH.objects.filter(pk=registro.pk).exclude(
+            preparacion__borrador_estado='CONFIRMADO',
+        ).update(preparacion=registro.preparacion, actualizado=timezone.now())
+    else:
+        registro.save(update_fields=['preparacion', 'actualizado'])
+
+
 def generar_borrador(citacion, usuario, token):
     if connection.in_atomic_block:
         raise ValueError('El borrador requiere persistir el intento antes de SAP.')
@@ -1184,6 +1222,8 @@ def generar_borrador(citacion, usuario, token):
         raise ValueError('Se requiere Recepcion Estanque SBH.')
     from apps.home import views
     from apps.home.services import saldo_peso_guia
+    if calidad_opcional(citacion) and not views.puede_crear_borrador_resultado(usuario):
+        raise ValueError('Solo Asistente C/D puede crear este borrador SAP.')
     registro_previo = INGRESO_SAP_SBH.objects.filter(CI_NID=citacion).first()
     if (registro_previo and not registro_previo.docentry
             and registro_previo.preparacion.get('borrador_estado', 'NUEVO') == 'NUEVO'
@@ -1200,12 +1240,14 @@ def generar_borrador(citacion, usuario, token):
         p = r.preparacion
         if p.get('borrador_docentry') and p.get('borrador_estado') == 'CONFIRMADO':
             return {**presentacion(citacion), 'reused': True}
-        historico = sap.get_goods_receipt_draft_guide_status(citacion)
+        historico = {} if calidad_opcional(citacion) else sap.get_goods_receipt_draft_guide_status(citacion)
         if historico.get('sent') and historico.get('docentry') and not p.get('borrador_docentry'):
             p.update(borrador_docentry=historico['docentry'], borrador_estado='CONFIRMADO', borrador_docnum=historico.get('docnum'))
             r.save(update_fields=['preparacion','actualizado'])
             return {**presentacion(citacion), 'reused': True}
         nuevo = p.get('borrador_estado', 'NUEVO') == 'NUEVO'
+        if calidad_opcional(citacion) and not nuevo and not p.get('borrador_payload'):
+            raise ValueError('Falta la referencia para conciliar el envío SAP en curso.')
         if nuevo:
             if not confirmacion_documental_vigente(citacion, r) or not token or token != p.get('token'):
                 raise ValueError('Confirme destino y revise una nueva vista previa del borrador.')
@@ -1258,7 +1300,7 @@ def generar_borrador(citacion, usuario, token):
             raise ValueError('Respuesta sin DocEntry. No repita el envío.')
         p.update(borrador_docentry=doc['DocEntry'], borrador_docnum=doc.get('DocNum'))
         r.preparacion = p
-        r.save(update_fields=['preparacion','actualizado'])
+        _persistir_verificacion_borrador(citacion, r)
         guardado = client.get_json(f"Drafts({int(doc['DocEntry'])})", 'Verificar borrador SBH')
         p['borrador_respuesta'] = guardado
         if str(guardado.get('DocEntry')) != str(doc['DocEntry']):
@@ -1295,7 +1337,7 @@ def generar_borrador(citacion, usuario, token):
         raise
     finally:
         r.preparacion = p
-        r.save(update_fields=['preparacion','actualizado'])
+        _persistir_verificacion_borrador(citacion, r)
         if client:
             client.logout()
     return {**presentacion(citacion), 'reused': reutilizado}
