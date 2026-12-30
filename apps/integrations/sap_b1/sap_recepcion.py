@@ -1774,10 +1774,14 @@ def get_goods_receipt_draft_guide_status(citacion: CITACION) -> Dict[str, Any]:
         prep = registro.preparacion if registro else {}
         if prep.get('borrador_docentry') or prep.get('borrador_error_longitud'):
             error = prep.get('borrador_error', '')
+            solicitud = prep.get('borrador_payload')
+            if 'recuperacion_sbh_importacion_v1' in prep:
+                from apps.home.services.recuperacion_sbh import vigente
+                solicitud = vigente(registro)
             return {'sent': prep.get('borrador_estado') == 'CONFIRMADO' and bool(prep.get('borrador_docentry')),
                     'docentry': prep.get('borrador_docentry'), 'docnum': prep.get('borrador_docnum'),
                     'aviso_transporte': aviso_recorte(prep),
-                    'request_json': prep.get('borrador_payload'), 'response_json': prep.get('borrador_respuesta'),
+                    'request_json': solicitud, 'response_json': prep.get('borrador_respuesta'),
                     'sap_error_message': error,
                     'diferencias_transporte': prep.get('borrador_diferencias_transporte', []),
                     'error_transporte': error if prep.get('borrador_error_longitud') or prep.get('borrador_diferencias_transporte') else ''}

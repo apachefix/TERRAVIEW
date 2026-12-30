@@ -129,6 +129,9 @@ def _payload_creacion_borrador(citacion, registro):
     """Solicitud de creación local; nunca la respuesta SAP ni un PATCH posterior."""
     payload = registro.preparacion.get('borrador_payload')
     if payload:
+        if 'recuperacion_sbh_importacion_v1' in registro.preparacion:
+            from .recuperacion_sbh import vigente
+            return vigente(registro)
         return payload
     # Los borradores anteriores a la saga conservan su POST en el log operacional.
     from apps.home.models import OPERACION_PLANTA_LOG
@@ -778,6 +781,14 @@ def construir(citacion, codigos_candidatos=None, *, final=False, requiere_apertu
     payload.pop('Series', None)
     linea = payload['DocumentLines'][0]
     if final:
+        if citacion.pk in (40395, 40397) and citacion.EP_NID_id == 2:
+            recuperado = _registro_cierre(citacion)
+            if 'recuperacion_sbh_importacion_v1' in recuperado.preparacion:
+                from .recuperacion_sbh import vigente
+                base_confirmada = vigente(recuperado)['DocumentLines'][0]
+                if linea.get('BaseLine') != base_confirmada['BaseLine']:
+                    raise ValueError('La selección no coincide con el borrador conciliado.')
+                linea['LineNum'] = base_confirmada['LineNum']
         if Decimal(str(linea['Quantity'])) != cantidad_validada:
             raise ValueError('La cantidad SAP no coincide con el peso neto efectivo.')
     if requiere_apertura:
@@ -1624,7 +1635,17 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 sbh_transporte.verificar_compatibilidad(draft, intento.payload)
             else:
                 sbh_transporte.verificar_borrador(draft, intento.payload)
+            recuperado = 'recuperacion_sbh_importacion_v1' in intento.preparacion
+            if recuperado:
+                from . import recuperacion_sbh as recuperacion
+                recuperacion.vigente(intento)
+                recuperacion.sin_ingreso(intento, client)
+                numero = recuperacion.validar_draft(intento, draft)
+                if linea_final.get('LineNum') != numero:
+                    raise ValueError('Cambió el LineNum conciliado. Detenga el cierre.')
             actualizacion = deepcopy(intento.payload)
+            if recuperado:
+                actualizacion['DocumentLines'][0]['LineNum'] = numero
             actualizacion.pop('Series', None)
             actualizacion.pop('Comments', None)
             # Un PATCH sobre un borrador previo conserva el comentario almacenado en SAP.
@@ -1645,6 +1666,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
             fase = 'verificacion_borrador'
             borrador_actualizado = (draft if ya_actualizado else
                 client.get_json(f'Drafts({draft_id})', 'Verificar valorización del borrador SBH después del PATCH'))
+            if recuperado:
+                recuperacion.validar_draft(intento, borrador_actualizado, posterior=True)
             if not _coincide_referencia(borrador_actualizado, intento.payload):
                 raise ValueError('El borrador no conserva la referencia del cierre. Concilie antes de convertir.')
             _verificar_comerciales(borrador_actualizado, esperado_valorizacion)
@@ -1674,6 +1697,8 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 docentry = vinculado
             else:
                 fase = 'conversion_borrador'
+                if recuperado:
+                    recuperacion.sin_ingreso(intento, client)
                 respuesta = client.post_json('DraftsService_SaveDraftToDocument',
                     {'Document': {'DocEntry': draft_id}}, diagnostic_context='Contabilizar borrador SBH al cierre',
                     allow_no_content=True)
