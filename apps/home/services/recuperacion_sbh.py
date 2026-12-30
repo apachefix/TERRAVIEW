@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 from apps.home import models as m, sap_di_api
 from apps.home.services import ingreso_sap_sbh as servicio
+from apps.home.services import sbh_transporte
 
 CASOS = {
     # intento, borrador, BaseLine anterior y actual, contenedor, guía, plan, apertura, SAL, kg, lote
@@ -50,6 +51,26 @@ def vigente(registro):
     return copia
 
 
+def transporte_previo(registro, draft, esperado):
+    """Proyecta los campos que debe contener el GET previo. No modifica el JSON del PATCH."""
+    campo = 'U_NXNombreTransporte'
+    if registro.CI_NID_id != 40397 or MARCA not in registro.preparacion:
+        return esperado
+
+    # vigente verifica el intento 108, la empresa, el vínculo conciliado y la huella del POST.
+    inicial = vigente(registro)
+    exigir(draft.get('DocEntry') == CASOS[40397][1], 'El transporte no corresponde al borrador 3646.')
+    actual = sbh_transporte.cabecera(registro.CI_NID)
+    nombre = 'LOGISTICA & TRANSPORTE PASCAL LTDA'
+    exigir(inicial.get(campo) == actual.get(campo) == esperado.get(campo) == nombre,
+           'El transportista no coincide con el POST inicial y la cabecera vigente.')
+
+    # El GET histórico devuelve null explícito. Un nombre presente se compara sin excepciones.
+    if campo in draft and draft[campo] is None:
+        return {clave: valor for clave, valor in esperado.items() if clave != campo}
+    return esperado
+
+
 def contenedor(l):
     codigos = {str(l[k]).strip().upper() for k in ('U_NXContenedor', 'U_CONTAINER') if l.get(k)}
     exigir(len(codigos) == 1, 'Contenedor SAP ausente o contradictorio.')
@@ -91,6 +112,10 @@ def validar_draft(registro, doc, *, posterior=False, cliente=None):
         if 'comentario' in evidencia:
             exigir(servicio.huella(doc.get('Comments')) == evidencia['comentario'],
                    'Cambió el comentario comercial del pedido.')
+        if MARCA in registro.preparacion:
+            # Un UDF no enviado (p. ej. semirremolque) tampoco debe aparecer con otro valor en SAP.
+            exigir(not any(doc.get(k) for k in sbh_transporte.CAMPOS_SAP if k not in registro.payload),
+                   'SAP tiene datos de transporte no declarados en el cierre.')
     else:
         exigir(doc.get('Reference2') == ref or (not posterior and not doc.get('Reference2')
                and original.get('Comments') and doc.get('Comments') == original.get('Comments')),

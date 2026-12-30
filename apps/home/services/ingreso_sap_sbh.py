@@ -1388,7 +1388,8 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
         if vinculados:
             raise ValueError('Existe un ingreso vinculado al borrador. Concilie su DocEntry antes de continuar.')
         draft = client.get_json(f'Drafts({draft_id})', 'Verificar borrador abierto para reintento SBH')
-        if c.pk == 40397 and 'recuperacion_sbh_importacion_v1' in registro.preparacion:
+        recuperacion_40397 = c.pk == 40397 and 'recuperacion_sbh_importacion_v1' in registro.preparacion
+        if recuperacion_40397:
             from . import recuperacion_sbh
             recuperacion_sbh.validar_draft(registro, draft, cliente=client)
         if (str(draft.get('DocEntry')) != str(draft_id) or draft.get('DocumentStatus') != 'bost_Open'
@@ -1407,6 +1408,8 @@ def habilitar_reintento_cierre_conciliado(citacion, usuario, motivo):
         transporte = registro.payload if aplica_trasvasije(c) else sbh_transporte.cabecera(c)
         if not aplica_trasvasije(c):
             sbh_transporte.aplicar_recorte_borrador(transporte, registro.preparacion)
+        if recuperacion_40397:
+            transporte = recuperacion_sbh.transporte_previo(registro, draft, transporte)
         sbh_transporte.verificar_borrador(draft, transporte)
     finally:
         client.logout()
@@ -1634,10 +1637,7 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                         or (existentes and [b.get('BatchNumber') for b in existentes]
                             != [linea_final['BatchNumbers'][0]['BatchNumber']])):
                     raise ValueError('El borrador tiene otra asignación de lotes. Concilie antes del cierre automático.')
-            if trasvasije:
-                sbh_transporte.verificar_compatibilidad(draft, intento.payload)
-            else:
-                sbh_transporte.verificar_borrador(draft, intento.payload)
+            transporte = intento.payload
             recuperado = 'recuperacion_sbh_importacion_v1' in intento.preparacion
             if recuperado:
                 from . import recuperacion_sbh as recuperacion
@@ -1645,6 +1645,11 @@ def registrar(citacion, usuario, *, cierre=False, preview_token=None, solo_conci
                 numero = recuperacion.validar_draft(intento, draft, cliente=client)
                 if linea_final.get('LineNum') != numero:
                     raise ValueError('Cambió el LineNum conciliado. Detenga el cierre.')
+                transporte = recuperacion.transporte_previo(intento, draft, transporte)
+            if trasvasije:
+                sbh_transporte.verificar_compatibilidad(draft, intento.payload)
+            else:
+                sbh_transporte.verificar_borrador(draft, transporte)
             actualizacion = deepcopy(intento.payload)
             if recuperado:
                 actualizacion['DocumentLines'][0]['LineNum'] = numero
