@@ -1005,6 +1005,54 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.client_sap.post_inventory_transfer_request.side_effect = HTTPError('HTTP 400', response=response)
         return self.decidir()
 
+    def test_aprobar_envia_folio_numerico_de_la_guia_de_origen(self):
+        snapshot = guia()
+        snapshot.update(folio='56', doc_entry=34892, doc_num=29091)
+        linea = snapshot['lines'][0]
+        linea.update(quantity='20.42', batch_quantity='20.4200', batches=[
+            {'batch_number': 'LOTE-MP-800040-472-01', 'quantity': '10.2405'},
+            {'batch_number': 'LOTE-MP-800040-473-01', 'quantity': '10.1795'},
+        ])
+        flujo.guardar_dato(self.citacion, self.ar, flujo.CAMPO_GUIA, snapshot)
+        self.detalle.CDO_CESTANQUE_DESTINO = 'TK07'
+        self.detalle.save(update_fields=['CDO_CESTANQUE_DESTINO'])
+        self.citacion.refresh_from_db()
+        with patch.object(sap, 'consultar_guia', return_value=snapshot):
+            respuesta = self.decidir()
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.client_sap.post_inventory_transfer_request.assert_called_once()
+        enviado = self.client_sap.post_inventory_transfer_request.call_args.args[0]
+        self.assertIs(type(enviado['FolioNumber']), int)
+        self.assertEqual(enviado['FolioNumber'], 56)
+        self.assertEqual(enviado['Reference2'], str(self.citacion.pk))
+        self.assertEqual((enviado['FromWarehouse'], enviado['ToWarehouse']), ('Z_DESCAR', 'TK07'))
+        self.assertEqual(enviado['StockTransferLines'], [{
+            'ItemCode': '800040', 'Quantity': 20.42,
+            'FromWarehouseCode': 'Z_DESCAR', 'WarehouseCode': 'TK07',
+        }])
+        self.assertNotIn('Printed', enviado)
+        self.assertNotIn('FolioPrefixString', enviado)
+        self.assertEqual(sap.estado(self.citacion, 'solicitud')['payload'], enviado)
+
+    def test_folio_invalido_bloquea_aprobacion_antes_del_envio(self):
+        for folio in (None, '', '  ', '0', '-1', '56.5', 'GD56', '2147483648'):
+            with self.subTest(folio=folio):
+                flujo.guardar_dato(self.citacion, self.ar, flujo.CAMPO_GUIA, dict(guia(), folio=folio))
+                respuesta = self.decidir()
+                self.assertEqual(respuesta.status_code, 409, respuesta.content)
+                self.assertIn('folio', json.loads(respuesta.content)['message'].lower())
+                self.assert_pendiente()
+        self.client_sap.login.assert_not_called()
+        self.client_sap.post_inventory_transfer_request.assert_not_called()
+
+    def test_folio_distinto_en_relectura_no_envia_ni_aprueba(self):
+        with patch.object(sap, 'consultar_guia', return_value=dict(guia(), folio='99')):
+            respuesta = self.decidir()
+        self.assertEqual(respuesta.status_code, 409, respuesta.content)
+        self.assertIn('folio', json.loads(respuesta.content)['message'].lower())
+        self.assert_pendiente()
+        self.client_sap.post_inventory_transfer_request.assert_not_called()
+
     def test_exito_confirma_sap_antes_de_aprobar_sin_transaccion_remota(self):
         payload = sap.build_documento(self.citacion, 'solicitud')['payload']
         def post(data):
@@ -1046,6 +1094,7 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(repetido.status_code, 200, repetido.content)
         self.client_sap.post_stock_transfer.assert_called_once()
+        self.assertNotIn('FolioNumber', self.client_sap.post_stock_transfer.call_args.args[0])
         estado_final = sap.estado(self.citacion, 'final')
         self.assertEqual(estado_final['docentry'], 601)
         audit = json.loads(OPERACION_PLANTA_LOG.objects.get(
@@ -1231,6 +1280,8 @@ class TransferenciaSagaTests(TransactionTestCase):
         self.calidad.refresh_from_db()
         self.assertEqual(self.calidad.RCO_CESTADO, 'APROBADO')
         self.client_sap.post_inventory_transfer_request.assert_called_once()
+        enviado = self.client_sap.post_inventory_transfer_request.call_args.args[0]
+        self.assertEqual(enviado['FolioNumber'], int(guia()['folio']))
 
     def test_url_real_flag_false_bloquea_preview_conserva_reenvio_y_archivo_protegido(self):
         self.rechazo()
@@ -1336,8 +1387,11 @@ class TransferenciaSagaTests(TransactionTestCase):
             self.assertEqual(self.decidir().status_code, 409)
         self.assert_pendiente()
         self.assertTrue(sap.estado(self.citacion, 'solicitud')['created'])
+        confirmado = sap.estado(self.citacion, 'solicitud')
+        self.assertEqual(confirmado['payload']['FolioNumber'], int(guia()['folio']))
         self.assertEqual(self.decidir().status_code, 200)
         self.client_sap.post_inventory_transfer_request.assert_called_once()
+        self.assertEqual(sap.estado(self.citacion, 'solicitud')['docentry'], confirmado['docentry'])
 
     def test_fallo_persistiendo_respuesta_mantiene_reserva_y_bloquea_reenvio(self):
         with patch.object(flujo, 'guardar_dato', side_effect=RuntimeError('DB caída')):

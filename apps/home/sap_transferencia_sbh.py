@@ -505,8 +505,15 @@ def build_documento(citacion, tipo):
         if tipo == 'final' and not _calidad_aprobada(citacion):
             raise ValueError('Calidad debe estar APROBADA para crear el documento SAP.')
         snapshot = flujo.guia_citacion(citacion)
+        if tipo == 'solicitud':
+            # FolioNumber es Edm.Int32. No usar el DocEntry ni el número interno del traslado.
+            folio = str(snapshot.get('folio') or '').strip()
+            if not re.fullmatch(r'[0-9]{1,18}', folio) or not 0 < int(folio) <= 2_147_483_647:
+                raise ValueError('El folio de la guía de origen no es válido para la solicitud de traslado.')
         # Releer la guía en HANA: nunca confiar en datos críticos recibidos del JS.
         vigente = consultar_guia(snapshot['folio'])
+        if tipo == 'solicitud' and str(vigente.get('folio')) != str(int(folio)):
+            raise ValueError('El folio de la guía SAP difiere del registrado en la citación.')
         structural = lambda g: (g['doc_entry'], g['to_warehouse'], g['lines'])
         if structural(vigente) != structural(snapshot):
             raise ValueError('La guía SAP cambió desde el ingreso. Requiere revisión y conciliación por TI.')
@@ -618,6 +625,8 @@ def build_documento(citacion, tipo):
                              'Reference1': 'TERRAVIEW', 'Reference2': str(citacion.pk),
                              'Comments': f'Transferencia SBH #{citacion.pk}; Guía {snapshot["folio"]}; OWTR {snapshot["doc_entry"]}; Solicitud {solicitud or "pendiente"}'[:254],
                              'StockTransferLines': lines}
+        if tipo == 'solicitud':
+            result['payload']['FolioNumber'] = int(folio)
         result['ready_for_post'] = not result['status']['blocked']
         if result['status']['blocked']:
             result['errors'].append('Documento ya confirmado o pendiente de conciliación.')
