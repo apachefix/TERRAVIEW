@@ -100,12 +100,13 @@ def validar_draft(registro, doc, *, posterior=False):
 
 def validar_pedido(po, ci, proveedor):
     _, _, _, base, codigo, *_ = CASOS[ci]
+    bodega_pedido = 'Z_DESCAR' if ci == 40397 else 'TK01'
     exigir((po['DocEntry'], po['DocNum'], po['CardCode']) == (7657, 10001241, proveedor),
            'Pedido o proveedor distinto.')
     filas = [l for l in po['DocumentLines'] if codigo in {
         str(l.get(k) or '').strip().upper() for k in ('U_NXContenedor','U_CONTAINER')}]
     exigir(len(filas) == 1 and contenedor(filas[0]) == codigo and filas[0]['LineNum'] == base
-           and filas[0]['ItemCode'] == '800099' and filas[0]['WarehouseCode'] == 'TK01'
+           and filas[0]['ItemCode'] == '800099' and filas[0]['WarehouseCode'] == bodega_pedido
            and filas[0]['LineStatus'] == 'bost_Open', 'POR1 no acredita la línea única esperada.')
 
 
