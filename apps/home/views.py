@@ -21094,6 +21094,14 @@ def _ticket_pesaje_archivo_asociado_valido(citacion, paso, metadata, patente):
     ])
 
 
+def _sal_manual_habilitado(citacion, paso):
+    return (
+        getattr(settings, 'TICKET_MANUAL', False) is True
+        and citacion.CI_CTIPO == CIT_RECEPCION
+        and paso == 'Pesaje Salida'
+    )
+
+
 def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=False):
     tipo_ticket = _tipo_ticket_pesaje(paso)
     if not tipo_ticket:
@@ -21128,7 +21136,11 @@ def _ticket_pesaje_obligatorio_guardado(citacion, paso, *, validar_en_cierre=Fal
         timestamp_entrada=_timestamp_metadata_ticket(entrada),
         folio_entrada=entrada.get('folio', '') if tipo_ticket == 'SAL' else None,
         buscar_uso=lambda item: _citacion_que_ya_usa_ticket(citacion, item),
-        permitir_historicos=_permitir_tickets_historicos(citacion),
+        # Tarjeta, confirmación y cierre usan el origen persistido, nunca el indicado por el cliente.
+        permitir_historicos=(
+            _permitir_tickets_historicos(citacion)
+            or (metadata.get('origen') == 'MANUAL' and _sal_manual_habilitado(citacion, paso))
+        ),
         qa_sbh_sin_ventana=_qa_sbh_tickets_sin_ventana(citacion),
     )
     return resultado.candidato is not None
@@ -35772,8 +35784,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             }.get(responsables[0], responsables_visibles) if es_flujo_terramar else responsables_visibles),
             'es_flujo_terramar': es_flujo_terramar,
             'permite_sal_manual': (
-                getattr(settings, 'TICKET_MANUAL', False) is True and es_recepcion
-                and nombre_paso == 'Pesaje Salida' and puede_obtener_ticket_pesaje
+                _sal_manual_habilitado(citacion, nombre_paso) and puede_obtener_ticket_pesaje
                 and not ticket_pesaje and not citacion.CI_BARCHIVADO and nombre_paso not in pasos_completados
             ),
             'es_despacho': str(citacion.CI_CTIPO or '').strip().upper() == CIT_DESPACHO,
@@ -41834,7 +41845,7 @@ def _bloquear_ticket_pendiente(citacion, paso):
 
 def _cargar_sal_manual(request, citacion, paso, patente):
     """Recupera evidencia local. No completa Pesaje Salida ni confirma la salida."""
-    if citacion.CI_CTIPO != CIT_RECEPCION or paso != 'Pesaje Salida':
+    if not _sal_manual_habilitado(citacion, paso):
         return JsonResponse({'valid': False, 'msg': 'La carga manual solo admite SAL de recepción.'}, status=409)
     if not patente:
         raise ValueError('No hay patente operacional para esta recepción.')
@@ -41889,7 +41900,8 @@ def _cargar_sal_manual(request, citacion, paso, patente):
             motivo_invalido = ticket_pesaje_service.motivo_invalidez(
                 candidato, 'SAL', timezone.now(), patente=patente,
                 timestamp_entrada=_timestamp_metadata_ticket(entrada), folio_entrada=entrada.get('folio', ''),
-                permitir_historicos=_permitir_tickets_historicos(citacion),
+                # La recuperación excepcional admite un SAL antiguo, pero mantiene el ciclo ENT/SAL.
+                permitir_historicos=True,
             )
             if motivo_invalido:
                 raise ValueError(f'El SAL no corresponde al ciclo de pesaje vigente ({motivo_invalido}).')

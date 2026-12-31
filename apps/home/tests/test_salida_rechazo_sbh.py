@@ -604,6 +604,96 @@ class SalidaRechazoTests(TestCase):
                         self.assertEqual(respuesta.status_code, 403)
                         self.assertIsNone(v._dato_ticket_pesaje(self.citacion, ruta.PESAJE))
 
+    def preparar_sal_fuera_ventana(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_ESTANQUE_SBH'
+        self.secuencia.SE_CNOMBRE = 'Recepción Estanque SBH'
+        self.secuencia.save()
+        self.citacion.refresh_from_db()
+        self.preparar_salida_pendiente(True)
+        self.folio = '356343'
+        self.fecha_sal = (v.timezone.localtime() - timedelta(days=1)).replace(
+            hour=12, minute=29, second=0, microsecond=0, tzinfo=None,
+        )
+        self.fecha_ent = self.fecha_sal - timedelta(hours=16, minutes=13)
+        entrada = v._dato_ticket_pesaje(self.citacion, 'Pesaje Entrada')
+        datos = v._leer_metadata_ticket_dato(entrada)
+        datos.update(folio=self.folio, fecha_hora_ticket=self.fecha_ent.isoformat())
+        entrada.DO_CVALOR = json.dumps(datos)
+        entrada.save(update_fields=['DO_CVALOR'])
+
+    def pdf_sal_con_fecha(self, fecha, patente='TEST12'):
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((38, 54), (
+                f'Ticket SAL\nFolio Nro: {self.folio}\nPatente: {patente}\n'
+                f'{self.fecha_ent:%d-%m-%Y %H:%M:%S} 42.000 kg\n'
+                f'{fecha:%d-%m-%Y %H:%M:%S} 20.510 kg\nPeso Neto: 21.490 kg'
+            ))
+            return pdf.tobytes()
+
+    def test_sal_antiguo_solo_manual_ciclo_y_cierre(self):
+        self.preparar_sal_fuera_ventana()
+        self.contenido_sal = self.pdf_sal_con_fecha(self.fecha_sal)
+        archivo = self.pdf.with_name('COM_SAL_TEST12.pdf')
+        archivo.write_bytes(self.contenido_sal)
+        candidato = v.ticket_pesaje_service.TicketCandidato(
+            ruta=str(archivo), nombre=archivo.name, tipo='SAL', patente='TEST12',
+            timestamp=self.fecha_sal, timestamp_nombre=None, timestamp_origen='PDF',
+            mtime=archivo.stat().st_mtime, folio=self.folio, patente_pdf='TEST12',
+        )
+        with patch.object(v.ticket_pesaje_service, 'descubrir_candidatos', return_value=[candidato]):
+            automatico = v._seleccionar_ticket_operacional(self.citacion, 'SAL', 'TEST12')
+        self.assertIsNone(automatico.candidato)
+        self.assertEqual(automatico.descartes[0].motivo, 'FUERA_VENTANA_8H')
+        self.comprobar_sal_manual()
+        dato = v._dato_ticket_pesaje(self.citacion, ruta.PESAJE)
+        metadata = v._leer_metadata_ticket_dato(dato)
+        self.assertEqual(metadata['fecha_hora_ticket'], self.fecha_sal.isoformat())
+        self.assertEqual(metadata['timestamp_origen'], 'PDF')
+        confirmacion = v.parse_datetime(metadata['fecha_confirmacion'])
+        self.assertLess(abs((dato.DO_FFECHAREGISTRO - confirmacion).total_seconds()), 5)
+        self.assertGreater(confirmacion - v.ticket_pesaje_service.instante_ticket(self.fecha_sal), timedelta(hours=8))
+        tarjeta = self.pantalla(self.romana).split(
+            'data-etapa-nombre="Pesaje Salida"'
+        )[-1].split('role="tabpanel"')[0]
+        self.assertIn(self.folio, tarjeta)
+        self.assertIn('Falla del enlace con romana', tarjeta)
+        self.assertIn('finalizar-pesaje-btn', tarjeta)
+        self.assertFalse(v._payload_ticket_pesaje_guardado(self.citacion, ruta.PESAJE)['rechazo_validacion'])
+        self.ok(self.paso(self.romana, ruta.PESAJE))
+        self.assertEqual(self.activo(), ruta.DOCUMENTACION)
+        self.assertTrue(v._ticket_pesaje_obligatorio_guardado(self.citacion, ruta.PESAJE, validar_en_cierre=True))
+
+    def test_sal_guardado_antiguo_exige_origen_manual_y_opcion_activa(self):
+        self.preparar_sal_fuera_ventana()
+        self.contenido_sal = self.pdf_sal_con_fecha(self.fecha_sal)
+        self.ok(self.cargar_sal(self.romana))
+        dato = v._dato_ticket_pesaje(self.citacion, ruta.PESAJE)
+        with self.settings(TICKET_MANUAL=False):
+            self.assertFalse(v._ticket_pesaje_obligatorio_guardado(self.citacion, ruta.PESAJE))
+        datos = v._leer_metadata_ticket_dato(dato)
+        datos.pop('origen')
+        dato.DO_CVALOR = json.dumps(datos)
+        dato.save(update_fields=['DO_CVALOR'])
+        self.assertFalse(v._ticket_pesaje_obligatorio_guardado(self.citacion, ruta.PESAJE))
+        self.assertEqual(self.activo(), ruta.PESAJE)
+
+    def test_sal_manual_antiguo_no_omite_identidad_ni_orden(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.preparar_sal_fuera_ventana()
+        for fecha, patente, error in (
+            (self.fecha_sal, 'ABCD34', 'PATENTE_NO_COINCIDE'),
+            (self.fecha_ent - timedelta(minutes=1), 'TEST12', 'ANTERIOR_AL_ENT'),
+            (self.fecha_sal + timedelta(days=2), 'TEST12', 'FECHA_FUTURA'),
+        ):
+            with self.subTest(error=error):
+                evidencia = self.pdf_sal_con_fecha(fecha, patente)
+                respuesta = self.cargar_sal(self.romana, pdf=SimpleUploadedFile('SAL.pdf', evidencia))
+                self.assertEqual(respuesta.status_code, 400)
+                self.assertIn(error, json.loads(respuesta.content)['msg'])
+                self.assertIsNone(v._dato_ticket_pesaje(self.citacion, ruta.PESAJE))
+        self.assertEqual(self.activo(), ruta.PESAJE)
+
     def test_sal_manual_recepcion_aprobada(self):
         self.preparar_salida_pendiente(False)
         self.comprobar_sal_manual()
