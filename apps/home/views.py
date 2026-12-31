@@ -21502,6 +21502,35 @@ def _clave_documento_terramar(origen, source_id):
     return clave_documento_terramar(origen, source_id)
 
 
+def _ruta_archivo_rechazo(citacion, ruta):
+    """Una copia restaurada puede conservar la ruta absoluta de otra instalación."""
+    if not ruta or not os.path.isabs(ruta) or not rechazo_sbh.resultado(citacion):
+        return ruta
+    if _ruta_documento_terramar_permitida(ruta):
+        return ruta
+    partes = str(ruta).replace('\\', '/').split('/')
+    if '..' in partes:
+        return ''
+    for raiz, prefijo in (
+        (TICKET_PESAJE_LOCAL_PATH, ('tickets', f'citacion_{citacion.pk}')),
+        (TICKET_PESAJE_LOCAL_PATH, ('tickets', 'calidad', str(citacion.pk))),
+        (settings.MEDIA_ROOT, ('media', 'documentos_citaciones', f'citacion_{citacion.pk}')),
+    ):
+        if not raiz:
+            continue
+        for i, parte in enumerate(partes):
+            if parte.lower() != prefijo[0]:
+                continue
+            relativa = partes[i + 1:]
+            if tuple(p.lower() for p in relativa[:len(prefijo) - 1]) != prefijo[1:]:
+                continue
+            candidata = os.path.join(raiz, *relativa)
+            carpeta = os.path.join(raiz, *prefijo[1:])
+            if _ruta_dentro_de_raiz(candidata, carpeta) and _ruta_dentro_de_raiz(candidata, raiz):
+                return candidata
+    return ''
+
+
 def _documentos_fuente_terramar(citacion):
     documentos = []
     deduplicados = set()
@@ -21509,6 +21538,8 @@ def _documentos_fuente_terramar(citacion):
 
     def agregar(origen, source_id, tipo, nombre, ruta, categoria='original', obligatorio=False, *, es_guia=False):
         ruta_resuelta = _resolver_ruta_archivo_citacion(ruta)
+        if rechazo:
+            ruta_resuelta = _ruta_archivo_rechazo(citacion, ruta_resuelta)
         disponible = bool(
             ruta_resuelta
             and os.path.isfile(ruta_resuelta)
@@ -21519,8 +21550,8 @@ def _documentos_fuente_terramar(citacion):
         ruta_normalizada = os.path.normcase(os.path.realpath(ruta_resuelta)) if ruta_resuelta else ''
         nombre_seguro = os.path.basename(str(nombre or ruta or 'documento'))
         # En rechazo, cada guía se identifica por su adjunto, incluso si los PDF tienen igual contenido.
-        if rechazo and es_guia:
-            dedupe_key = f'guia:{origen}:{source_id}'
+        if rechazo and (es_guia or origen == 'TICKET_PESAJE'):
+            dedupe_key = f'{origen}:{source_id}'
         elif source_hash:
             dedupe_key = f'{categoria}:hash:{source_hash}'
         elif ruta_normalizada:
@@ -21672,12 +21703,14 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
     por_clave = {item.get('key'): item for item in registros if isinstance(item, dict) and item.get('key')}
     rechazo = rechazo_sbh.resultado(citacion)
     datos_rechazo = rechazo_sbh.datos(rechazo) if rechazo else None
+    historico = bool(rechazo and _salida_fisica_confirmada(citacion))
     actuales = []
     for fuente in fuentes:
         registro = por_clave.get(fuente['key']) or {}
         vigente = bool(
             registro.get('source_hash')
-            and registro.get('source_hash') == fuente.get('source_hash')
+            and (registro.get('source_hash') == fuente.get('source_hash')
+                 or (historico and not fuente.get('disponible')))
             and registro.get('stamp_version') == STAMP_VERSION
             and bool(registro.get('codigo_validacion'))
             and (not rechazo or (
@@ -21689,6 +21722,8 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
             ))
         )
         ruta_timbrada = registro.get('stamped_path') if vigente else ''
+        if historico:
+            ruta_timbrada = _ruta_archivo_rechazo(citacion, ruta_timbrada)
         timbrado_disponible = bool(
             ruta_timbrada
             and os.path.isfile(ruta_timbrada)
@@ -21702,6 +21737,8 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
         estado = registro.get('estado') if vigente else ''
         if timbrado_disponible:
             estado = 'TIMBRADO'
+        elif historico and registro:
+            estado = 'TIMBRE_NO_DISPONIBLE'
         elif fuente.get('disponible') and not fuente.get('formato_timbrable'):
             estado = 'NO_COMPATIBLE'
         elif not fuente.get('disponible'):
@@ -21739,6 +21776,8 @@ def _payload_documentacion_terramar(citacion, request=None):
     documentos = []
     for item in estado_timbrado['documentos']:
         publico = _documento_terramar_publico(citacion, item, request)
+        if rechazo:
+            publico['timbre_registrado'] = item['estado_timbrado'] == 'TIMBRE_NO_DISPONIBLE'
         if item.get('codigo_validacion'):
             publico['codigo_validacion'] = item['codigo_validacion']
         if item.get('timbrado_disponible'):
@@ -33226,10 +33265,20 @@ def CITACION_LISTALL_RECEPCIONES(request):
             CI_NID_id=OuterRef('pk'), EP_NID_id=Empresa,
             TBD_CESTADO=TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO,
         )
-        cierre_normal = Exists(confirmacion_salida) | (Exists(proceso_p2_completado) & Exists(calidad_p2_final))
+        # Un rechazo de empresa 2 termina con la salida física, no con la decisión de Calidad.
+        rechazo_recepcion = Q(
+            EP_NID_id=2, CI_CTIPO=CIT_RECEPCION,
+            resultado_calidad_operacion__RCO_CESTADO=RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
+            resultado_calidad_operacion__EP_NID_id=F('EP_NID_id'),
+            resultado_calidad_operacion__PL_NID_id=F('PL_NID_id'),
+        )
+        cierre_normal = Exists(confirmacion_salida) | (
+            Exists(proceso_p2_completado) & Exists(calidad_p2_final) & ~rechazo_recepcion
+        )
         cierre_administrativo = (
             Q(CI_CESTADO=CIT_TERMINADO, CI_FFECHATERMINO__isnull=False)
-            & ~Exists(confirmacion_salida) & ~Exists(proceso_p2_completado) & ~Exists(traslado_completado)
+            & ~rechazo_recepcion & ~Exists(confirmacion_salida)
+            & ~Exists(proceso_p2_completado) & ~Exists(traslado_completado)
         )
         queryset = queryset.annotate(
             operacion_cierre_administrativo=cierre_administrativo,
@@ -33291,6 +33340,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
                     )
                     | Q(id__in=procesos_p2)
                     | Q(operacion_p3_habilitada=True)
+                    | (rechazo_recepcion & Exists(confirmacion_salida))
                     | Q(operacion_cierre_administrativo=True)
                     | Q(SC_NID__SE_CCODIGO__in=sap_manual.CODIGOS_MANUALES, EP_NID_id=2)
                 )
@@ -33314,20 +33364,20 @@ def CITACION_LISTALL_RECEPCIONES(request):
         if secuencia_id:
             queryset = queryset.filter(SC_NID__in=secuencia_id)
 
-        if fecha_desde and fecha_hasta:
-            queryset = queryset.filter(
-                CI_FFECHACITACION__date__range=[fecha_desde, fecha_hasta]
+        fecha_filtro = 'CI_FFECHACITACION'
+        if contexto_operacion_terminadas and Empresa == 2 and tipo_citacion == CIT_RECEPCION:
+            # En esta ruta la fecha de citación puede ser anterior al cierre en Portería.
+            queryset = queryset.alias(
+                fecha_historial=Case(
+                    When(rechazo_recepcion, then=F('operacion_fecha_termino')),
+                    default=F('CI_FFECHACITACION'),
+                )
             )
-        else:
-            if fecha_desde:
-                queryset = queryset.filter(
-                    CI_FFECHACITACION__date__gte=fecha_desde
-                )
-
-            if fecha_hasta:
-                queryset = queryset.filter(
-                    CI_FFECHACITACION__date__lte=fecha_hasta
-                )
+            fecha_filtro = 'fecha_historial'
+        if fecha_desde:
+            queryset = queryset.filter(**{f'{fecha_filtro}__date__gte': fecha_desde})
+        if fecha_hasta:
+            queryset = queryset.filter(**{f'{fecha_filtro}__date__lte': fecha_hasta})
 
         if proveedor:
             queryset = queryset.filter(PRO_NID=proveedor)
@@ -33482,14 +33532,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
         return redirect('/')
 
 
-def _operacion_planta_cierre_normal(citacion):
-    if tb.es_traslado(citacion):
-        return citacion.detalle_traslado_bodega.TBD_CESTADO == TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO
-    if es_recepcion_new_jersey_p2(citacion) and not rechazo_sbh.resultado(citacion):
-        return OPERACION_NEW_JERSEY_PROCESO.objects.filter(
-            CI_NID=citacion, ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
-            ONJP_CESTADO=OPERACION_NEW_JERSEY_PROCESO.Estado.COMPLETADO,
-        ).exists()
+def _salida_fisica_confirmada(citacion):
     return OPERACION_PLANTA_LOG.objects.filter(
         CI_NID=citacion,
         EP_NID_id=citacion.EP_NID_id,
@@ -33498,7 +33541,20 @@ def _operacion_planta_cierre_normal(citacion):
     ).exists()
 
 
+def _operacion_planta_cierre_normal(citacion):
+    if tb.es_traslado(citacion):
+        return citacion.detalle_traslado_bodega.TBD_CESTADO == TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO
+    if es_recepcion_new_jersey_p2(citacion) and not rechazo_sbh.resultado(citacion):
+        return OPERACION_NEW_JERSEY_PROCESO.objects.filter(
+            CI_NID=citacion, ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
+            ONJP_CESTADO=OPERACION_NEW_JERSEY_PROCESO.Estado.COMPLETADO,
+        ).exists()
+    return _salida_fisica_confirmada(citacion)
+
+
 def operacion_planta_cierre_administrativo(citacion):
+    if rechazo_sbh.resultado(citacion):
+        return False
     return bool(
         getattr(citacion, 'CI_CESTADO', None) == CIT_TERMINADO
         and getattr(citacion, 'CI_FFECHATERMINO', None)
@@ -33507,6 +33563,8 @@ def operacion_planta_cierre_administrativo(citacion):
 
 
 def operacion_planta_esta_terminada(citacion):
+    if rechazo_sbh.resultado(citacion):
+        return _salida_fisica_confirmada(citacion)
     return bool(
         (getattr(citacion, 'CI_CESTADO', None) == CIT_TERMINADO
          and getattr(citacion, 'CI_FFECHATERMINO', None))
@@ -33717,7 +33775,9 @@ def requiere_accion_operacion_planta(
         citacion, usuario, empresa_id, permisos_contexto,
     )
     if operacion_terminada:
-        if calidad_pendiente_usuario and sbh_ruta_calidad.calidad_opcional(citacion):
+        if rechazo_sbh.resultado(citacion):
+            citacion.operacion_estado_visible = 'Terminada por rechazo de Calidad'
+        elif calidad_pendiente_usuario and sbh_ruta_calidad.calidad_opcional(citacion):
             citacion.operacion_estado_visible = 'Operación terminada / Calidad pendiente'
             citacion.nombre_paso_activo = 'Calidad pendiente'
         elif es_recepcion_new_jersey_p2(citacion) and calidad_pendiente_usuario:
@@ -35236,10 +35296,34 @@ def ajax_operacion_planta_relleno_retorno_planta(request, pk):
     siguiente = 'segundo pesaje' if not es_despacho_terramar_bodega_externa_con_relleno(citacion) or usa_orden_historico_despacho_terramar_bodega_externa(citacion) else 'carga final en planta'
     return JsonResponse({'ok': True, 'mensaje': f'Retorno a planta verificado. Se habilito la {siguiente}.', 'trayecto': _payload_trayecto_relleno(citacion)})
 
+def _puede_leer_adjunto_operacion(request, citacion, empresa):
+    """Consulta de Terminadas únicamente tras la salida física. No concede permisos de ejecución."""
+    if citacion.EP_NID_id != empresa or not citacion.CI_BHABILITADO:
+        return False
+    usuario = request.user
+    lectura_operativa = usuario_puede_leer_documento_operacion_planta(usuario, empresa)
+    if not rechazo_sbh.resultado(citacion):
+        return lectura_operativa
+    if not (usuario.is_superuser or _usuario_tiene_acceso_empresa(usuario, empresa)):
+        return False
+    if not _salida_fisica_confirmada(citacion):
+        return lectura_operativa
+    if request.method not in ('GET', 'HEAD') or not usuario_puede_consultar_operaciones_terminadas(usuario, empresa):
+        return False
+    return not (
+        usuario_es_encargado_bodega_servicio(usuario, empresa)
+        and not usuario_es_operacion_planta(usuario)
+        and not usuario_es_asistente_bodega_empresa(usuario, empresa)
+        and not usuario_es_maesc_consulta(usuario)
+        and not rs.es_recepcion_servicio(citacion)
+        and not ds.es_despacho_servicio(citacion)
+    )
+
+
 def _adjuntos_lectura_rechazo(citacion, request):
     # El paquete de timbrado es exclusivamente SAL. La consulta conserva todas las fuentes.
     adjuntos = {}
-    if not usuario_puede_leer_documento_operacion_planta(request.user, citacion.EP_NID_id):
+    if not _puede_leer_adjunto_operacion(request, citacion, citacion.EP_NID_id):
         return adjuntos
     for fuente in _documentos_fuente_terramar(citacion):
         if fuente['origen'] == 'TICKET_PESAJE':
@@ -35250,10 +35334,13 @@ def _adjuntos_lectura_rechazo(citacion, request):
     metadata = _leer_metadata_resultado_calidad(citacion) or {}
     if metadata.get('documento_nombre') and metadata.get('documento_ruta'):
         url = reverse('ajax_operacion_planta_descargar_documento_calidad')
+        ruta = _ruta_archivo_rechazo(citacion, metadata['documento_ruta'])
+        disponible = bool(ruta and _ruta_ticket_permitida(ruta) and os.path.isfile(ruta))
         adjuntos.setdefault(PASO_ANALISIS_CALIDAD, []).append({
+            'disponible': disponible,
             'nombre': metadata['documento_nombre'], 'tipo': 'Informe de Calidad',
-            'view_url': f'{url}?citacion_id={citacion.pk}',
-            'download_url': f'{url}?citacion_id={citacion.pk}&accion=descargar',
+            'view_url': f'{url}?citacion_id={citacion.pk}' if disponible else '',
+            'download_url': f'{url}?citacion_id={citacion.pk}&accion=descargar' if disponible else '',
         })
     return adjuntos
 
@@ -35298,7 +35385,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
         return JsonResponse({'success': False, 'message': 'Sin permiso de consulta de operaciones terminadas.'}, status=403)
     if citacion.CI_BARCHIVADO and not (operacion_terminada and puede_ver_terminadas):
         return JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
-    historial_forzado = cierre_administrativo or citacion.CI_BARCHIVADO
+    historial_forzado = cierre_administrativo or citacion.CI_BARCHIVADO or (
+        operacion_terminada and bool(rechazo_sbh.resultado(citacion))
+    )
     if not puede_ver_operacion and not operacion_terminada:
         return JsonResponse({
             'success': False,
@@ -36021,7 +36110,20 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 paso_ctx['omitida_rechazo'] = True
             if es_etapa_calidad:
                 paso_ctx['informe_rechazo'] = next(iter(adjuntos_rechazo.get(PASO_ANALISIS_CALIDAD, [])), None)
-            if ticket_pesaje and not ticket_pesaje.get('download_url'):
+            if operacion_terminada and nombre_paso in ('Pesaje Entrada', rechazo_sbh.PESAJE):
+                # La consulta del archivo registrado no revalida la ventana de captura de Romana.
+                fuente = next(iter(adjuntos_rechazo.get(nombre_paso, [])), None)
+                if fuente:
+                    ticket_pesaje = ticket_pesaje or {}
+                    descarga = reverse('ajax_operacion_planta_descargar_ticket_pesaje')
+                    ticket_pesaje.update(
+                        download_url=f"{descarga}?dato_id={fuente['source_id']}" if fuente['disponible'] else '',
+                        view_url=fuente['view_url'],
+                        nombre_archivo_pdf=fuente['nombre'], archivo_no_disponible=not fuente['disponible'],
+                        rechazo_validacion='',
+                    )
+                    paso_ctx['ticket_pesaje'] = ticket_pesaje
+            elif ticket_pesaje and not ticket_pesaje.get('download_url'):
                 fuente = next(iter(adjuntos_rechazo.get(nombre_paso, [])), None)
                 if fuente:
                     ticket_pesaje['download_url'] = fuente['download_url']
@@ -36178,7 +36280,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'estado_rechazo_sbh': rechazo_sbh.AVISOS.get(paso_actual_visible, '') if not operacion_terminada else 'Salida confirmada por Portería',
             'ticket_rechazo': (
                 next(iter((documentacion_terramar_ctx or {}).get('tickets', [])), None)
-                if usuario_puede_leer_documento_operacion_planta(request.user, Empresa) else None
+                if _puede_leer_adjunto_operacion(request, citacion, Empresa) else None
             ),
         })
     return render(request, 'home/CITACION/operacion_planta.html', ctx)
@@ -38389,7 +38491,7 @@ def _obtener_citacion_operacion_planta_ajax(request, pk, *, permitir_historial=F
         return None, JsonResponse({'success': False, 'message': 'Use la operacion SAP manual.'}, status=409)
     lectura_historica = (permitir_historial and request.method in ('GET', 'HEAD')
         and operacion_planta_esta_terminada(citacion)
-        and usuario_puede_leer_documento_operacion_planta(request.user, Empresa))
+        and _puede_leer_adjunto_operacion(request, citacion, Empresa))
     if citacion.CI_BARCHIVADO and not lectura_historica:
         return None, JsonResponse({'success': False, 'message': 'La citación está archivada y no admite operaciones.'}, status=409)
     if not lectura_historica and not citacion_habilitada_operacion(citacion):
@@ -38455,11 +38557,11 @@ def _validar_citacion_terramar_etapa2(request, pk, responsables=None, *, permiti
         return None, JsonResponse({'success': False, 'message': 'Usuario no autenticado o inactivo.'}, status=403)
     if lectura_documento and request.method in {'GET', 'HEAD'}:
         empresa = Verificar_empresa(request)
-        if empresa and usuario_puede_leer_documento_operacion_planta(request.user, empresa):
+        if empresa:
             citacion = CITACION.objects.filter(pk=pk, EP_NID_id=empresa, CI_BHABILITADO=True).first()
             if rechazo_sbh.resultado(citacion):
-                if not _usuario_tiene_acceso_empresa(request.user, empresa):
-                    return None, JsonResponse({'success': False, 'message': 'Sin acceso a la empresa.'}, status=403)
+                if not _puede_leer_adjunto_operacion(request, citacion, empresa):
+                    return None, JsonResponse({'success': False, 'message': 'Sin acceso al documento.'}, status=403)
                 return _obtener_citacion_operacion_planta_ajax(request, pk, permitir_historial=True)
     if not usuario_es_operacion_planta(request.user):
         return None, JsonResponse({'success': False, 'message': 'No tiene permisos para Operacion Planta.'}, status=403)
@@ -41355,12 +41457,13 @@ def ajax_operacion_planta_descargar_documento_calidad(request):
     except CITACION.DoesNotExist:
         return JsonResponse({'success': False, 'message': 'Citacion no encontrada.'}, status=404)
 
-    if not usuario_puede_leer_documento_operacion_planta(request.user, Empresa):
+    if not _puede_leer_adjunto_operacion(request, citacion, Empresa):
         return JsonResponse({'success': False, 'message': 'No tiene permisos para descargar este documento.'}, status=403)
 
     metadata = _leer_metadata_resultado_calidad(citacion)
     ruta = metadata.get('documento_ruta') if metadata else ''
     nombre = metadata.get('documento_nombre') if metadata else ''
+    ruta = _ruta_archivo_rechazo(citacion, ruta)
     if not ruta or not nombre or not os.path.isfile(ruta) or not _ruta_ticket_permitida(ruta):
         return JsonResponse({'success': False, 'message': 'Documento de calidad no disponible.'}, status=404)
 
@@ -41368,7 +41471,7 @@ def ajax_operacion_planta_descargar_documento_calidad(request):
         open(ruta, 'rb'),
         as_attachment=(request.GET.get('accion') == 'descargar' and bool(rechazo_sbh.resultado(citacion))),
         filename=nombre,
-        content_type='application/octet-stream'
+        content_type=mime_archivo(ruta) if rechazo_sbh.resultado(citacion) else 'application/octet-stream'
     )
 
 
@@ -42338,7 +42441,7 @@ def ajax_operacion_planta_descargar_ticket_pesaje(request):
         return JsonResponse({'valid': False, 'msg': 'P3 requiere autorización de ingreso de Guardia Portería antes del pesaje.'}, status=409)
 
     if not (
-        usuario_puede_leer_documento_operacion_planta(request.user, Empresa)
+        _puede_leer_adjunto_operacion(request, dato.CI_NID, Empresa)
         or _puede_leer_documento_desde_proforma(request, dato.CI_NID, Empresa)
     ):
         return JsonResponse({'valid': False, 'msg': 'No tiene permisos para descargar este ticket.'}, status=403)
@@ -42354,6 +42457,9 @@ def ajax_operacion_planta_descargar_ticket_pesaje(request):
     else:
         metadata = _leer_metadata_ticket_dato(dato)
         ruta_pdf = metadata.get('ruta_real_pdf') if metadata else ''
+        if metadata and rechazo_sbh.resultado(dato.CI_NID):
+            ruta_pdf = _ruta_archivo_rechazo(dato.CI_NID, ruta_pdf)
+            metadata = dict(metadata, ruta_real_pdf=ruta_pdf)
         nombre_descarga = os.path.basename(ruta_pdf) if ruta_pdf else ''
         valido = _archivo_ticket_pesaje_disponible(metadata)
 
@@ -45449,12 +45555,19 @@ def obtener_documento_expediente_autorizado(request, pk):
         pk=pk,
         EP_NID_id=empresa
     )
+    if rechazo_sbh.resultado(documento.CI_NID):
+        if not documento.CD_BACTIVO or not _puede_leer_adjunto_operacion(request, documento.CI_NID, empresa):
+            raise Http404
     return documento
 
 
 def responder_documento_expediente(request, pk, descargar=False):
     documento = obtener_documento_expediente_autorizado(request, pk)
     file_path = _resolver_ruta_archivo_citacion(documento.CD_CRUTA_ARCHIVO)
+    if rechazo_sbh.resultado(documento.CI_NID):
+        file_path = _ruta_archivo_rechazo(documento.CI_NID, file_path)
+        if not _ruta_documento_terramar_permitida(file_path) or not os.path.isfile(file_path):
+            raise Http404
     if not os.path.exists(file_path):
         messages.error(request, 'Documento no encontrado')
         return redirect('expediente_citacion_detail', pk=documento.CI_NID_id)

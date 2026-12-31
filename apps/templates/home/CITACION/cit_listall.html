@@ -251,6 +251,9 @@
                                 <div class="col-md-6">
                                     <label class="ml-2 my-2" for="buscar">Buscar por citación o guía</label>
                                     <input type="search" class="form-control" id="buscar" name="buscar" value="{{ buscar }}" placeholder="Número de citación o guía">
+                                    {% if empresa_activa_id == 2 and tipo_citacion_actual == 'RECEPCION' %}
+                                        <small class="form-text text-muted">Para rechazos de Calidad, las fechas filtran por salida confirmada en Portería.</small>
+                                    {% endif %}
                                 </div>
                             </div>
                             {% endif %}

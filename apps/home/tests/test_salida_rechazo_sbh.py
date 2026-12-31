@@ -368,11 +368,7 @@ class SalidaRechazoTests(TestCase):
             for boton in ('Timbrar ticket SAL', '>Autorizar salida</button>', 'class="op-confirmar-salida-form"'):
                 self.assertNotIn(boton, pagina)
 
-    def test_consulta_antes_y_despues_del_cierre(self):
-        self.secuencia.SE_CCODIGO = 'RECEPCION_ESTANQUE_SBH'
-        self.secuencia.SE_CNOMBRE = 'Recepción Estanque SBH'
-        self.secuencia.save()
-        self.citacion.refresh_from_db()
+    def registrar_informe_calidad(self):
         self.informe = self.pdf.with_name('calidad.pdf')
         self.informe.write_bytes(self.pdf.read_bytes() + b' Informe de Calidad')
         campo = v._obtener_campo_resultado_calidad(self.citacion, self.qa)
@@ -385,6 +381,13 @@ class SalidaRechazoTests(TestCase):
                 'documento_ruta': str(self.informe),
             }),
         )
+
+    def test_consulta_antes_y_despues_del_cierre(self):
+        self.secuencia.SE_CCODIGO = 'RECEPCION_ESTANQUE_SBH'
+        self.secuencia.SE_CNOMBRE = 'Recepción Estanque SBH'
+        self.secuencia.save()
+        self.citacion.refresh_from_db()
+        self.registrar_informe_calidad()
         self.configuracion = v.obtener_pasos_operacion_citacion(self.citacion)[1]
         Log.objects.filter(CI_NID=self.citacion, OPL_CPASO=v.PASO_TOMA_MUESTRA).update(
             OPL_COBSERVACION='Muestra de estanque 16')
@@ -538,6 +541,126 @@ class SalidaRechazoTests(TestCase):
                     self.assertIn(valor, texto)
             descarga = next(link for link in enlaces if clave in link and 'version=original' in link and 'accion=descargar' in link)
             self.assertEqual(self.leer_adjunto(descarga, usuario), originales[clave])
+
+    def test_historial_resuelve_solo_la_carpeta_local_de_su_citacion(self):
+        self.rechazar()
+        self.citacion.refresh_from_db()
+        prefijo = self.pdf.parent.parent / 'otra_instalacion'
+        with TemporaryDirectory() as local, patch.object(v, 'TICKET_PESAJE_LOCAL_PATH', local):
+            carpeta = f'citacion_{self.citacion.pk}'
+            for segmentos in ((carpeta,), ('calidad', str(self.citacion.pk))):
+                ruta = prefijo.joinpath('tickets', *segmentos, 'caso.pdf')
+                self.assertEqual(v._ruta_archivo_rechazo(self.citacion, str(ruta)),
+                                 str(Path(local).joinpath(*segmentos, 'caso.pdf')))
+            for segmento in ('citacion_9999999', '..'):
+                otra = prefijo / 'tickets' / segmento / 'archivo.pdf'
+                self.assertFalse(v._ruta_archivo_rechazo(self.citacion, str(otra)))
+
+    def test_historial_filtra_por_confirmacion_y_no_por_decision_o_cierre_administrativo(self):
+        from django.urls import reverse
+
+        self.rechazar()
+        self.citacion.refresh_from_db()
+        ahora = v.timezone.now()
+        anterior = ahora - timedelta(days=3)
+        v.CITACION.objects.filter(pk=self.citacion.pk).update(
+            CI_FFECHACITACION=anterior, CI_CESTADO=v.CIT_TERMINADO, CI_FFECHATERMINO=anterior,
+        )
+        self.client.force_login(self.ar)
+        listado = reverse('cit_listall_recepciones')
+        filtros = dict(contexto='operacion_planta_terminadas', tipo='RECEPCION',
+                       _empresa_id=2, buscar=f'#{self.citacion.pk}')
+        def ids():
+            response = self.client.get(listado, filtros)
+            self.assertEqual(response.status_code, 200)
+            return [fila.pk for fila in response.context['object_list']]
+
+        for pendiente in ruta.ETAPAS_SALIDA:
+            self.assertEqual(ids(), [], pendiente)
+            self.log(pendiente)
+        filtros.update(fecha_desde=v.timezone.localdate().isoformat(),
+                       fecha_hasta=v.timezone.localdate().isoformat(), page='1')
+        self.assertEqual(ids(), [self.citacion.pk])
+        filtros['fecha_hasta'] = filtros['fecha_desde'] = v.timezone.localtime(anterior).date().isoformat()
+        self.assertEqual(ids(), [])
+
+    def test_lectura_historica_por_empresa_sin_permisos_operativos(self):
+        from html import unescape
+        import re
+        from urllib.parse import urlsplit
+        from django.http import QueryDict
+        from django.urls import resolve, reverse
+
+        self.rechazar()
+        self.registrar_informe_calidad()
+        self.citacion.refresh_from_db()
+        clave, original = self.adjuntar_documento('guia-lectura.pdf', v.CITACION_DOCUMENTO.TIPO_GUIA)
+        self.ok(self.paso(self.romana, ruta.PESAJE))
+        guia = self.ok(self.timbrar_adjunto(clave, self.ar))
+        self.ok(self.timbrar(self.ar))
+        self.ok(self.autorizar(self.ar))
+        self.ok(self.paso(self.guardia, ruta.PORTERIA))
+        self.citacion.refresh_from_db()
+
+        consulta = get_user_model().objects.create_user('consulta_historial_sbh')
+        USERS_EMPRESA.objects.create(US_NID=consulta, EP_NID=self.empresa)
+        otra = get_user_model().objects.create_user('consulta_otra_empresa')
+        sin_perfil = get_user_model().objects.create_user('sin_perfil_historial')
+        USERS_EMPRESA.objects.create(US_NID=sin_perfil, EP_NID=self.empresa)
+
+        def get(url, usuario):
+            dest = resolve(urlsplit(url).path)
+            req = self.request(usuario, 'get')
+            req.GET = QueryDict(urlsplit(url).query)
+            return dest.func(req, **dest.kwargs)
+
+        perfil = PERFIL.objects.create(
+            US_NID=self.ar, PR_CCODIGO='MAESC', PR_CNOMBRE='Consulta', PR_BHABILITADO=True,
+        )
+        for usuario in (consulta, otra):
+            PERFIL_USUARIO.objects.create(US_NID=usuario, PR_NID=perfil)
+
+        self.assertTrue(v.usuario_puede_consultar_operaciones_terminadas(consulta, 2))
+        self.assertFalse(v.usuario_puede_leer_documento_operacion_planta(consulta, 2))
+        pagina = self.pantalla(consulta)
+        links = [unescape(url) for url in re.findall('href="([^"]+)"', pagina)]
+        self.assertIn(guia['codigo_validacion'], pagina)
+        self.assertNotIn('data-documento-key=', pagina)
+        original_url = next(l for l in links if clave in l and 'version=original' in l and 'accion=descargar' in l)
+        self.assertEqual(self.leer_adjunto(original_url, consulta), original)
+        timbrados = [l for l in links if 'version=timbrado' in l and 'accion=descargar' in l]
+        self.assertEqual(len(timbrados), 3)
+        informe = next(l for l in links if 'citacion_id=' in l and 'accion=descargar' in l)
+        self.assertEqual(self.leer_adjunto(informe, consulta), self.informe.read_bytes())
+        self.assertIn(get(informe, otra).status_code, (403, 404))
+        for link in timbrados:
+            self.assertTrue(self.leer_adjunto(link, consulta).startswith(b'%PDF'))
+        for paso in ('Pesaje Entrada', ruta.PESAJE):
+            dato = v._dato_ticket_pesaje(self.citacion, paso)
+            link = reverse('ajax_operacion_planta_descargar_ticket_pesaje') + f'?dato_id={dato.pk}'
+            self.assertEqual(self.leer_adjunto(link, consulta),
+                             Path(v._leer_metadata_ticket_dato(dato)['ruta_real_pdf']).read_bytes())
+            self.assertIn(link, pagina)
+            self.assertIn(get(link, otra).status_code, (403, 404))
+            self.assertIn(get(link, sin_perfil).status_code, (403, 404))
+        for link in [*timbrados, original_url]:
+            self.assertIn(get(link, otra).status_code, (403, 404))
+            self.assertIn(get(link, sin_perfil).status_code, (403, 404))
+        self.assertEqual(self.timbrar(consulta).status_code, 403)
+        self.assertNotEqual(self.autorizar(consulta).status_code, 200)
+        self.assertNotEqual(self.paso(consulta, ruta.PORTERIA).status_code, 200)
+        sellada = next(l for l in timbrados if clave in l)
+        fuente = next(d for d in v._documentos_fuente_terramar(self.citacion) if d['key'] == clave)
+        Path(fuente['_ruta']).unlink()
+        self.assertEqual(get(original_url, consulta).status_code, 404)
+        self.assertIn('Archivo no disponible', self.pantalla(consulta))
+        self.assertTrue(self.leer_adjunto(sellada, consulta).startswith(b'%PDF'))
+        sal = v._sal_timbrado_rechazo(self.citacion)
+        Path(sal['stamped_path']).unlink()
+        self.assertIn('SAL timbrado · copia no disponible', self.pantalla(consulta))
+        self.assertEqual(get(sellada.replace(clave, sal['key']), consulta).status_code, 404)
+        Log.objects.filter(CI_NID=self.citacion, OPL_CPASO=ruta.PORTERIA).delete()
+        self.assertEqual(get(sellada, consulta).status_code, 403)
 
     def test_guias_y_sal_independientes_hasta_historico(self):
         self.rechazar()

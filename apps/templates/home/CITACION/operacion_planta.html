@@ -2983,6 +2983,13 @@
                                                         {{ paso.ticket_pesaje.nombre_archivo_pdf|default:'Sin PDF congelado' }}
                                                     </div>
                                                 </div>
+                                                {% if rechazo_calidad_sbh and operacion_solo_lectura %}
+                                                    {% if paso.ticket_pesaje.view_url %}
+                                                        <a class="btn btn-outline-primary btn-sm" href="{{ paso.ticket_pesaje.view_url }}" target="_blank" rel="noopener">Ver PDF original</a>
+                                                    {% else %}
+                                                        <span class="text-muted">Archivo original no disponible</span>
+                                                    {% endif %}
+                                                {% endif %}
                                                 <a class="btn btn-outline-secondary btn-sm btn-descargar-ticket-pesaje {% if not paso.ticket_pesaje.download_url %}d-none{% endif %}"
                                                    href="{{ paso.ticket_pesaje.download_url|default:'#' }}"
                                                    target="_blank"
@@ -3497,8 +3504,12 @@
                                                 {% endfor %}
                                             {% if paso.informe_rechazo %}
                                                 <div class="mt-2">
+                                                    {% if paso.informe_rechazo.view_url %}
                                                     <a class="op-dashboard-document-link" href="{{ paso.informe_rechazo.view_url }}" target="_blank" rel="noopener"><i class="fas fa-paperclip"></i> {{ paso.informe_rechazo.nombre }}</a>
                                                     <a class="ml-2" href="{{ paso.informe_rechazo.download_url }}">Descargar</a>
+                                                    {% else %}
+                                                        {{ paso.informe_rechazo.nombre }} · Archivo no disponible
+                                                    {% endif %}
                                                 </div>
                                             {% endif %}
                                         </div>
@@ -5934,6 +5945,12 @@
                                                             <a class="btn btn-sm btn-outline-primary" href="{{ documento.stamped_view_url }}" target="_blank" rel="noopener">Ver guía timbrada</a>
                                                             <a class="btn btn-sm btn-outline-secondary" href="{{ documento.stamped_download_url }}">Descargar guía timbrada</a>
                                                             <div class="small mt-1">Código de validación: {{ documento.codigo_validacion }}</div>
+                                                        {% elif operacion_solo_lectura %}
+                                                            {% if documento.timbre_registrado %}
+                                                                <span class="text-muted">Guía timbrada · copia no disponible o no verificable</span>
+                                                            {% else %}
+                                                                <span class="text-muted">Guía sin timbrar</span>
+                                                            {% endif %}
                                                         {% elif paso.permite_timbrar_guias and documento.download_url and documento.formato_timbrable %}
                                                             <button type="button" class="btn btn-sm btn-primary btn-timbrar-documentos-terramar" data-documento-key="{{ documento.key }}">
                                                                 <i class="fas fa-stamp mr-1"></i>Timbrar guía
@@ -5961,7 +5978,7 @@
                                         {% if paso.documentacion_terramar.antecedentes %}
                                         <div class="table-responsive mb-3"><table class="table table-sm table-bordered"><tbody>
                                             {% for documento in paso.documentacion_terramar.antecedentes %}
-                                            <tr><td>{{ documento.nombre }}</td><td>{{ documento.tipo }}</td><td><span class="badge badge-secondary">No se timbra ni se envía</span></td><td>{% if documento.view_url %}<a class="btn btn-sm btn-outline-primary" href="{{ documento.view_url }}" target="_blank" rel="noopener">Ver</a>{% endif %} {% if documento.download_url %}<a class="btn btn-sm btn-outline-secondary" href="{{ documento.download_url }}">Descargar</a>{% endif %}</td></tr>
+                                            <tr><td>{{ documento.nombre }}</td><td>{{ documento.tipo }}</td><td><span class="badge badge-secondary">{% if rechazo_calidad_sbh and not documento.disponible %}Archivo no disponible{% else %}No se timbra ni se envía{% endif %}</span></td><td>{% if documento.view_url %}<a class="btn btn-sm btn-outline-primary" href="{{ documento.view_url }}" target="_blank" rel="noopener">Ver</a>{% endif %} {% if documento.download_url %}<a class="btn btn-sm btn-outline-secondary" href="{{ documento.download_url }}">Descargar</a>{% endif %}</td></tr>
                                             {% endfor %}
                                         </tbody></table></div>
                                         {% else %}<div class="alert alert-light border">No hay ticket de Pesaje Entrada como antecedente.</div>{% endif %}
@@ -5995,6 +6012,8 @@
                                                 <a href="{{ ticket_rechazo.stamped_view_url }}" target="_blank" rel="noopener">Ver ticket SAL timbrado</a>
                                                 <a class="ml-2" href="{{ ticket_rechazo.stamped_download_url }}">Descargar SAL timbrado</a>
                                                 <div>Código de validación: {{ ticket_rechazo.codigo_validacion }}</div>
+                                            {% elif operacion_solo_lectura %}
+                                                <div class="text-muted">{% if ticket_rechazo.timbre_registrado %}SAL timbrado · copia no disponible o no verificable{% else %}SAL sin timbrar{% endif %}</div>
                                             {% elif paso.activo and paso.puede_editar %}
                                                 <button type="button" class="btn btn-primary btn-timbrar-documentos-terramar mt-3">Timbrar ticket SAL</button>
                                             {% endif %}
