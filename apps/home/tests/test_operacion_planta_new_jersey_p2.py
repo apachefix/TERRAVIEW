@@ -211,6 +211,13 @@ class NewJerseyProceso2Tests(TestCase):
                 self.assertEqual(respuesta.status_code, 200, respuesta.content)
                 citacion.refresh_from_db()
                 contexto = views.construir_contexto_permisos_operacion_planta(calidad, 2)
+                if decision == 'RECHAZADO':
+                    self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+                    self.assertIsNone(citacion.CI_FFECHATERMINO)
+                    self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], 'Pesaje Salida')
+                    with self.assertRaises(ValueError):
+                        p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_DESCARGA, 'iniciar')
+                    continue
                 self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
                 self.assertIsNone(citacion.CI_FFECHATERMINO)
                 self.assertFalse(views.requiere_accion_operacion_planta(
@@ -279,6 +286,13 @@ class NewJerseyProceso2Tests(TestCase):
                     )
                 self.assertEqual(respuesta.status_code, 200, respuesta.content)
                 citacion.refresh_from_db()
+                if decision == 'RECHAZADO':
+                    self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+                    self.assertIsNone(citacion.CI_FFECHATERMINO)
+                    self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], 'Pesaje Salida')
+                    with self.assertRaises(ValueError):
+                        p2.registrar_accion_p2(citacion.id, self.user, p2.PASO_DESCARGA, 'iniciar')
+                    continue
                 self.assertEqual(citacion.CI_CESTADO, 'EN PROCESO')
                 self.assertIsNone(citacion.CI_FFECHATERMINO)
                 self.simular_solicitud_sap_creada(citacion)
@@ -313,6 +327,11 @@ class NewJerseyProceso2Tests(TestCase):
                     )
                 self.assertEqual(respuesta.status_code, 200, respuesta.content)
                 citacion.refresh_from_db()
+                if decision == 'RECHAZADO':
+                    self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+                    self.assertFalse(views.operacion_planta_esta_terminada(citacion))
+                    self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], 'Pesaje Salida')
+                    continue
                 self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
                 self.assertIsNotNone(citacion.CI_FFECHATERMINO)
                 parametros = {'tipo': 'RECEPCION', 'empresa_id': 2, '_empresa_id': 2}
@@ -809,7 +828,9 @@ class NewJerseyProceso2Tests(TestCase):
         self.assertEqual(calidad.RCO_COBSERVACION, 'Muestra fuera de especificacion')
         citacion.refresh_from_db()
         operacion.refresh_from_db()
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+        self.assertIsNone(citacion.CI_FFECHATERMINO)
+        self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], 'Pesaje Salida')
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
 
     def test_rechazo_manual_no_reabre_p2_ni_autoriza_salida(self):
@@ -826,7 +847,9 @@ class NewJerseyProceso2Tests(TestCase):
         operacion.refresh_from_db()
         self.assertEqual(calidad.RCO_CESTADO, calidad.Estado.RECHAZADO)
         self.assertFalse(calidad.RCO_BAUTORIZA_SALIDA)
-        self.assertEqual(citacion.CI_CESTADO, 'TERMINADO')
+        self.assertEqual(citacion.CI_CESTADO, 'RECHAZADO')
+        self.assertIsNone(citacion.CI_FFECHATERMINO)
+        self.assertEqual(views.obtener_paso_activo_operacion(citacion)[0], 'Pesaje Salida')
         self.assertEqual(operacion.ONJ_CESTADO, operacion.Estado.PENDIENTE_PROCESO_3)
 
     def test_guia_legacy_p2_sin_guardar_se_resuelve_sin_prioridad_ambigua(self):

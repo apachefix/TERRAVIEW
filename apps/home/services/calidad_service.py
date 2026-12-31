@@ -22,6 +22,7 @@ from apps.home.models import (
     RESULTADO_CALIDAD_HISTORIAL,
     RESULTADO_CALIDAD_OPERACION,
 )
+from . import salida_rechazo_sbh as rechazo_sbh
 
 logger = logging.getLogger(__name__)
 
@@ -691,13 +692,30 @@ def procesar_resultado_calidad(
     estado_anterior = registro.RCO_CESTADO
     from apps.home.services.ingreso_sap_sbh import requiere_calidad_planta, calidad_opcional
     requiere_borrador_manual = calidad_opcional(citacion)
-    if requiere_borrador_manual and estado_nuevo != RESULTADO_CALIDAD_OPERACION.Estado.APROBADO:
+    rechazo = (
+        estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and rechazo_sbh.recepcion(citacion)
+    )
+    if rechazo and not str(observacion or '').strip():
+        raise ValueError('Debe indicar el motivo del rechazo de Calidad.')
+    if rechazo and (
+        citacion.CI_CESTADO == 'TERMINADO'
+        or OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            OPL_CPASO='Confirmar Salida',
+        ).exists()
+    ):
+        raise ValueError('No puede rechazar una recepción cerrada.')
+    if rechazo and not usuario and not responsable_sistema:
+        raise ValueError('Falta el responsable del rechazo de Calidad.')
+    if requiere_borrador_manual and not rechazo and estado_nuevo != RESULTADO_CALIDAD_OPERACION.Estado.APROBADO:
         raise ValueError('La decisión paralela de Calidad solo permite registrar la aprobación.')
     if estado_nuevo == estado_anterior:
         from apps.home.transferencia_sbh import es_nuevo
         if estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO and (enviar_draft_post_commit or es_nuevo(citacion) or requiere_calidad_planta(citacion)):
             _agendar_borrador_sap_recepcion_aprobada(citacion, usuario)
         return registro, False
+    if rechazo_sbh.recepcion(citacion) and estado_anterior == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO:
+        raise ValueError('Calidad ya registró el rechazo definitivo.')
     correccion_p2 = (
         es_p2 and estado_anterior == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO
         and estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO
@@ -729,8 +747,8 @@ def procesar_resultado_calidad(
         registro.RCO_FRESOLUCION_FINAL = fecha
         registro.RCO_FCIERRE = fecha
         registro.RCO_BCIERRE_AUTOMATICO = not manual_calidad
-        registro.RCO_BAUTORIZA_SALIDA = estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and not es_p2
-        if es_p2 and estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO:
+        registro.RCO_BAUTORIZA_SALIDA = estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and not es_p2 and not rechazo
+        if es_p2 and not rechazo and estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO:
             registro.RCO_FCIERRE = None
             registro.RCO_BCIERRE_AUTOMATICO = False
             registro.RCO_FDETENCION_TEMPORIZADOR = None
@@ -754,7 +772,7 @@ def procesar_resultado_calidad(
         _crear_log(registro, usuario, 'CALIDAD_ESPERANDO_CLIENTE', detalle)
     elif estado_nuevo == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO_PENDIENTE_REVISION:
         _crear_log(registro, usuario, 'CALIDAD_PENDIENTE_REVISION_MANUAL', detalle)
-    elif not es_p2 and not requiere_borrador_manual:
+    elif rechazo or (not es_p2 and not requiere_borrador_manual):
         OPERACION_PLANTA_LOG.objects.get_or_create(
             CI_NID=citacion,
             OPL_CPASO=PASO_ANALISIS_CALIDAD,
@@ -779,6 +797,13 @@ def procesar_resultado_calidad(
                 'CALIDAD_AVANCE_MANUAL' if manual_calidad else 'CALIDAD_AVANCE_AUTOMATICO',
                 detalle,
             )
+        elif rechazo:
+            _crear_log(registro, usuario, 'CALIDAD_PENDIENTE_PESAJE_SALIDA',
+                       dict(detalle, observacion=rechazo_sbh.PENDIENTE))
+            # El rechazo cierra Calidad. Portería es quien termina la operación.
+            citacion.CI_CESTADO = 'RECHAZADO'
+            citacion.CI_FFECHATERMINO = None
+            citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
         else:
             salida_detalle = dict(detalle, observacion=MENSAJE_SALIDA_RECHAZO)
             _crear_log(registro, usuario, 'CALIDAD_SALIDA_AUTORIZADA', salida_detalle)
@@ -788,7 +813,7 @@ def procesar_resultado_calidad(
                 citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
 
     _sincronizar_metadata_legacy(registro, usuario, fecha)
-    if es_p2 and estado_nuevo in {
+    if es_p2 and not rechazo and estado_nuevo in {
         RESULTADO_CALIDAD_OPERACION.Estado.APROBADO,
         RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
     }:
@@ -814,6 +839,7 @@ def serializar_resultado_calidad(registro, ahora=None):
         registro.Estado.PENDIENTE: 'En espera de resultados de análisis',
         registro.Estado.APROBADO: 'Resultado de calidad: APROBADO',
         registro.Estado.RECHAZADO: (
+            rechazo_sbh.PENDIENTE if rechazo_sbh.recepcion(registro.CI_NID) else
             'Resultado de calidad: RECHAZADO'
             if es_new_jersey_p2_calidad(registro.CI_NID) else MENSAJE_SALIDA_RECHAZO
         ),

@@ -61,6 +61,8 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 SITE_ID = 1
 
+# Tanto la vista como el POST requieren habilitación explícita.
+TICKET_MANUAL = os.getenv("TICKET_MANUAL", "").strip().lower() == "true"
 # Sin excepciones QA por defecto. El backend también valida empresa/sociedad SAP.
 QA_PESAJE = os.environ.get('QA_PESAJE', 'False').strip().lower() in {'1', 'true', 'yes', 'on'}
 # core.settings carga .env antes de importar este módulo. Respetar la bandera

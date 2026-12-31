@@ -1,0 +1,16 @@
+<section class="alert alert-danger mb-3" aria-label="Rechazo de Calidad">
+    <h5 class="mb-2">CARGA RECHAZADA</h5>
+    {% if estado_rechazo_sbh %}<p><strong>{{ estado_rechazo_sbh }}</strong></p>{% endif %}
+    <div><strong>Motivo:</strong> {{ rechazo_calidad_sbh.motivo|linebreaksbr }}</div>
+    <div><strong>Responsable de Calidad:</strong> {{ rechazo_calidad_sbh.responsable }}</div>
+    <div><strong>Fecha:</strong> {{ rechazo_calidad_sbh.fecha }}</div>
+    <div class="mt-2">
+        {% if ticket_rechazo.download_url %}
+            <a class="btn btn-outline-dark mr-2" href="{{ ticket_rechazo.download_url }}">Descargar SAL original</a>
+        {% endif %}
+        {% if ticket_rechazo.timbrado_disponible %}
+            <a class="btn btn-outline-dark" href="{{ ticket_rechazo.stamped_download_url }}">Descargar ticket SAL timbrado</a>
+            <div class="mt-2">Código de validación: <strong>{{ ticket_rechazo.codigo_validacion }}</strong></div>
+        {% endif %}
+    </div>
+</section>

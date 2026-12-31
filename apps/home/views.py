@@ -345,12 +345,14 @@ from pypdf import PdfReader
 import base64
 import fitz
 import hashlib
+from tempfile import TemporaryDirectory
 import math
 import os
 import uuid
 import calendar
 import json
 from apps.home.services import muestreo_patio as mp
+from apps.home.services import salida_rechazo_sbh as rechazo_sbh
 from apps.home.services import sbh_ruta_calidad
 from apps.home.services import ingreso_sap_sbh as ingreso_sbh
 import openpyxl
@@ -1474,7 +1476,7 @@ def aplica_timbraje_recepcion(citacion):
         citacion
         and str(getattr(citacion, 'CI_CTIPO', '') or '').strip().upper() == CIT_RECEPCION
         and _empresa_timbre_recepcion(citacion) in {'TERRAMAR', 'SBH'}
-        and not rs.es_recepcion_servicio(citacion)
+        and (not rs.es_recepcion_servicio(citacion) or rechazo_sbh.resultado(citacion))
     )
 
 
@@ -19536,6 +19538,8 @@ def obtener_etapa_actual_operacional_citacion(citacion):
         return sap_manual.paso_actual(citacion)[0] or citacion.CI_CESTADO
     if not citacion:
         return ''
+    if rechazo_sbh.resultado(citacion) and citacion.CI_CESTADO != CIT_TERMINADO:
+        return obtener_paso_activo_operacion(citacion)[0]
     if es_recepcion_new_jersey_p3(citacion) and citacion_habilitada_operacion(citacion):
         paso_actual, _, _ = obtener_paso_activo_operacion(citacion)
         return nombre_visible_paso_operacion(citacion, paso_actual) if paso_actual else 'P3 completado'
@@ -19626,6 +19630,13 @@ def obtener_boton_operacional_desde_etapa_tecnica(citacion):
 
 
 def obtener_pasos_operacion_citacion(citacion):
+    nombre, pasos = _pasos_operacion_configurados(citacion)
+    if rechazo_sbh.resultado(citacion):
+        pasos = rechazo_sbh.secuencia(pasos)
+    return nombre, pasos
+
+
+def _pasos_operacion_configurados(citacion):
     if sap_manual.es_manual(citacion):
         return citacion.SC_NID.SE_CNOMBRE, sap_manual.pasos_citacion(citacion)
     tipo_citacion = str(
@@ -19781,6 +19792,8 @@ def etiqueta_estado_mapa_seguimiento(citacion, paso, completados, calidad, inici
     if espera_calidad:
         return espera_calidad
     if calidad and calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO:
+        if rechazo_sbh.recepcion(citacion):
+            return rechazo_sbh.AVISOS.get(paso, rechazo_sbh.PENDIENTE)
         if calidad.RCO_BAUTORIZA_SALIDA:
             return 'Camión autorizado para salir de planta por rechazo de calidad'
         if paso == PASO_ANALISIS_CALIDAD:
@@ -19803,10 +19816,11 @@ def rechazo_calidad_en_planta_q():
     return Q(
         CI_CESTADO=CIT_RECHAZADO,
         resultado_calidad_operacion__RCO_CESTADO=RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO,
-        resultado_calidad_operacion__RCO_BAUTORIZA_SALIDA=True,
         resultado_calidad_operacion__EP_NID_id=F('EP_NID_id'),
         resultado_calidad_operacion__PL_NID_id=F('PL_NID_id'),
-    ) & Q(Exists(camion_asociado))
+    ) & Q(Exists(camion_asociado)) & (
+        Q(resultado_calidad_operacion__RCO_BAUTORIZA_SALIDA=True) | Q(EP_NID_id=2, CI_CTIPO=CIT_RECEPCION)
+    )
 
 
 _CALIDAD_NO_PRECARGADA = object()
@@ -19824,6 +19838,21 @@ def pasos_completados_visibles_despacho_terramar(citacion, completados):
 
 
 def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completados=None, *, resultado_calidad=_CALIDAD_NO_PRECARGADA):
+    if rechazo_sbh.resultado(citacion):
+        if pasos_completados is None:
+            pasos_completados = OPERACION_PLANTA_LOG.objects.filter(
+                CI_NID=citacion, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            ).values_list('OPL_CPASO', flat=True)
+        completados = set(pasos_completados)
+        if rechazo_sbh.DOCUMENTACION in completados and PASO_CONFIRMAR_SALIDA not in completados:
+            if not _salida_rechazada_documentada(citacion):
+                completados.discard(rechazo_sbh.DOCUMENTACION)
+                completados.discard(PASO_AUTORIZAR_SALIDA)
+            elif PASO_AUTORIZAR_SALIDA in completados and not _salida_rechazada_documentada(
+                citacion, exigir_autorizacion=True,
+            ):
+                completados.discard(PASO_AUTORIZAR_SALIDA)
+        return rechazo_sbh.activo(completados)
     if sap_manual.es_manual(citacion):
         return sap_manual.paso_actual(citacion)[0] or citacion.CI_CESTADO
     patio_aprobado = sbh_ruta_calidad.estado(citacion)['aprobada']
@@ -19873,12 +19902,12 @@ def resolver_estado_operacional_visible(citacion, pasos_config, pasos_completado
 
 
 def obtener_paso_activo_operacion(citacion, pasos_config=None):
-    if sap_manual.es_manual(citacion):
+    if not rechazo_sbh.resultado(citacion) and sap_manual.es_manual(citacion):
         nombre, responsables = sap_manual.paso_actual(citacion)
         completados = set(OPERACION_PLANTA_LOG.objects.filter(CI_NID=citacion, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO).values_list('OPL_CPASO', flat=True))
         return nombre, responsables, completados
     logs_precargados = getattr(citacion, '_operacion_logs_completados_precargados', None)
-    if es_recepcion_new_jersey_p2(citacion):
+    if es_recepcion_new_jersey_p2(citacion) and not rechazo_sbh.resultado(citacion):
         completados = (
             set(logs_precargados)
             if logs_precargados is not None
@@ -20654,12 +20683,18 @@ def _extraer_datos_ticket_pesaje(
     tipo_ticket,
     semantica_despacho_sbh=False,
     conservar_pesos_brutos=False,
+    carga_manual=None,
 ):
-    texto_paginas = []
-    with open(ruta_pdf, 'rb') as archivo:
-        reader = PdfReader(BytesIO(archivo.read()))
-        for page in reader.pages:
-            texto_paginas.append(page.extract_text() or '')
+    try:
+        with open(ruta_pdf, 'rb') as archivo:
+            reader = PdfReader(BytesIO(archivo.read()))
+            if carga_manual and not reader.pages:
+                raise ValueError('Sin páginas')
+            texto_paginas = [page.extract_text() or '' for page in reader.pages]
+    except Exception as exc:
+        if carga_manual:
+            raise ValueError('El PDF del ticket SAL no es legible o está protegido.') from exc
+        raise
     texto = '\n'.join(texto_paginas)
     lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
 
@@ -20714,6 +20749,15 @@ def _extraer_datos_ticket_pesaje(
             else filas_ticket[-1]['timestamp']
         )
 
+    if carga_manual:
+        folio_manual, peso_manual = carga_manual
+        if folio and folio != folio_manual:
+            raise ValueError('El folio no coincide con el PDF.')
+        if peso and peso != peso_manual:
+            raise ValueError('El peso neto no coincide con el PDF.')
+        if re.search(r'\b(?:COM_ENT|TICKET (?:DE )?ENTRADA)\b', texto, re.I):
+            raise ValueError('Se requiere un ticket de salida, no de entrada.')
+        folio, peso = folio_manual, peso_manual
     if not folio:
         raise ValueError('No fue posible leer el folio del ticket de pesaje.')
     if (
@@ -20735,6 +20779,8 @@ def _extraer_datos_ticket_pesaje(
         'guia': guia_match.group(1).strip() if guia_match else '',
         'fecha_hora_ticket': fecha_hora_ticket,
     }
+    if carga_manual:
+        resultado['patente_pdf'] = ticket_pesaje_service.extraer_patente(lineas)
     if semantica_despacho_sbh or conservar_pesos_brutos:
         resultado.update(pesos_semanticos)
         if tipo_ticket == 'ENT' and not resultado.get('peso_entrada_kg'):
@@ -21195,6 +21241,10 @@ def _payload_ticket_pesaje_guardado(citacion, paso, request=None, *, dato=None):
         'folio': metadata.get('folio') or '',
         'patente': metadata.get('patente') or '',
         'fecha_hora_ticket': metadata.get('fecha_hora_ticket') or '',
+        'origen': metadata.get('origen', ''),
+        'motivo_carga_manual': metadata.get('motivo_carga_manual', ''),
+        'responsable_carga': dato.US_NID.get_username() if metadata.get('origen') == 'MANUAL' else '',
+        'fecha_carga': dato.DO_FFECHAREGISTRO if metadata.get('origen') == 'MANUAL' else None,
         'observacion': metadata.get('observacion') or '',
         'download_url': url,
         'nombre_archivo_pdf': metadata.get('nombre_archivo_pdf') or '',
@@ -21443,8 +21493,9 @@ def _clave_documento_terramar(origen, source_id):
 def _documentos_fuente_terramar(citacion):
     documentos = []
     deduplicados = set()
+    rechazo = rechazo_sbh.resultado(citacion)
 
-    def agregar(origen, source_id, tipo, nombre, ruta, categoria='original', obligatorio=False):
+    def agregar(origen, source_id, tipo, nombre, ruta, categoria='original', obligatorio=False, *, es_guia=False):
         ruta_resuelta = _resolver_ruta_archivo_citacion(ruta)
         disponible = bool(
             ruta_resuelta
@@ -21455,7 +21506,10 @@ def _documentos_fuente_terramar(citacion):
         source_hash = sha256_archivo(ruta_resuelta) if disponible else ''
         ruta_normalizada = os.path.normcase(os.path.realpath(ruta_resuelta)) if ruta_resuelta else ''
         nombre_seguro = os.path.basename(str(nombre or ruta or 'documento'))
-        if source_hash:
+        # En rechazo, cada guía se identifica por su adjunto, incluso si los PDF tienen igual contenido.
+        if rechazo and es_guia:
+            dedupe_key = f'guia:{origen}:{source_id}'
+        elif source_hash:
             dedupe_key = f'{categoria}:hash:{source_hash}'
         elif ruta_normalizada:
             dedupe_key = f'{categoria}:ruta:{ruta_normalizada}'
@@ -21473,6 +21527,7 @@ def _documentos_fuente_terramar(citacion):
             'origen': origen,
             'tipo': tipo or 'Documento',
             'nombre': nombre_seguro,
+            'es_guia': es_guia,
             'categoria': categoria,
             'obligatorio': bool(obligatorio),
             'disponible': disponible,
@@ -21496,6 +21551,7 @@ def _documentos_fuente_terramar(citacion):
             labels.get(documento.CD_CTIPO, documento.get_CD_CTIPO_display()),
             documento.CD_CNOMBRE_ARCHIVO,
             documento.CD_CRUTA_ARCHIVO,
+            es_guia=documento.CD_CTIPO == CITACION_DOCUMENTO.TIPO_GUIA,
             obligatorio=documento.CD_CTIPO in {
                 CITACION_DOCUMENTO.TIPO_GUIA,
                 CITACION_DOCUMENTO.TIPO_TICKET_ORIGEN,
@@ -21513,6 +21569,7 @@ def _documentos_fuente_terramar(citacion):
             adjunto.get_CPA_CTIPO_DOCUMENTO_display(),
             os.path.basename(adjunto.CPA_FARCHIVO.name),
             adjunto.CPA_FARCHIVO.name,
+            es_guia=adjunto.CPA_CTIPO_DOCUMENTO == CAMION_PATIO_ADJUNTO.TIPO_GUIA,
             obligatorio=adjunto.CPA_CTIPO_DOCUMENTO != CAMION_PATIO_ADJUNTO.TIPO_OTRO,
         )
 
@@ -21527,6 +21584,7 @@ def _documentos_fuente_terramar(citacion):
             dato.CAMP_NID.CA_CETIQUETA or dato.CAMP_NID.CA_CCODIGO,
             os.path.basename(dato.DO_CVALOR),
             dato.DO_CVALOR,
+            es_guia=dato.CAMP_NID.CA_CCODIGO == 'ING_DOC_GUIA',
             obligatorio=str(dato.CAMP_NID.CA_CCODIGO or '').startswith('ING_DOC_'),
         )
 
@@ -21556,6 +21614,11 @@ def obtener_documentos_salida_recepcion(citacion):
         if documento.get('origen') == 'CITACION_DOCUMENTO'
         or (documento.get('origen') == 'TICKET_PESAJE' and documento.get('tipo') == 'Ticket Pesaje Salida')
     ]
+    if rechazo_sbh.resultado(citacion):
+        return [
+            dict(item, obligatorio=item['origen'] == 'TICKET_PESAJE')
+            for item in salida if item['origen'] == 'TICKET_PESAJE' or item['es_guia']
+        ]
     if _empresa_timbre_recepcion(citacion) == 'SBH':
         salida = [
             documento for documento in salida
@@ -21595,6 +21658,8 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
     metadata = _leer_metadata_terramar(citacion, _campo_timbrado_recepcion(citacion))
     registros = metadata.get('documentos') if isinstance(metadata.get('documentos'), list) else []
     por_clave = {item.get('key'): item for item in registros if isinstance(item, dict) and item.get('key')}
+    rechazo = rechazo_sbh.resultado(citacion)
+    datos_rechazo = rechazo_sbh.datos(rechazo) if rechazo else None
     actuales = []
     for fuente in fuentes:
         registro = por_clave.get(fuente['key']) or {}
@@ -21603,6 +21668,13 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
             and registro.get('source_hash') == fuente.get('source_hash')
             and registro.get('stamp_version') == STAMP_VERSION
             and bool(registro.get('codigo_validacion'))
+            and (not rechazo or (
+                registro.get('rechazo_calidad') == datos_rechazo
+                and registro.get('citacion_id') == citacion.pk
+                and registro.get('usuario_calidad_id') == rechazo.US_NID_id
+                and registro.get('empresa_id') == citacion.EP_NID_id
+                and registro.get('estado') == 'TIMBRADO'
+            ))
         )
         ruta_timbrada = registro.get('stamped_path') if vigente else ''
         timbrado_disponible = bool(
@@ -21610,6 +21682,11 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
             and os.path.isfile(ruta_timbrada)
             and _ruta_documento_terramar_permitida(ruta_timbrada)
         )
+        if timbrado_disponible and rechazo:
+            try:
+                timbrado_disponible = registro.get('stamped_hash') == sha256_archivo(ruta_timbrada)
+            except OSError:
+                timbrado_disponible = False
         estado = registro.get('estado') if vigente else ''
         if timbrado_disponible:
             estado = 'TIMBRADO'
@@ -21621,6 +21698,7 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
             estado = 'PENDIENTE'
         actuales.append({
             **fuente,
+            **({'codigo_validacion': registro.get('codigo_validacion')} if rechazo and timbrado_disponible else {}),
             'estado_timbrado': estado,
             'timbrado_disponible': timbrado_disponible,
             'stamped_name': registro.get('stamped_name') if timbrado_disponible else '',
@@ -21642,12 +21720,15 @@ def _estado_timbrado_documentos_terramar(citacion, fuentes=None):
 
 
 def _payload_documentacion_terramar(citacion, request=None):
+    rechazo = rechazo_sbh.resultado(citacion)
     fuentes = obtener_documentos_salida_terramar(citacion)
     estado_timbrado = _estado_timbrado_documentos_terramar(citacion, fuentes)
     validacion = _leer_metadata_terramar(citacion, CAMPO_DOCUMENTACION_TERRAMAR)
     documentos = []
     for item in estado_timbrado['documentos']:
         publico = _documento_terramar_publico(citacion, item, request)
+        if item.get('codigo_validacion'):
+            publico['codigo_validacion'] = item['codigo_validacion']
         if item.get('timbrado_disponible'):
             stamped_url = reverse(
                 'ajax_operacion_planta_documento_terramar',
@@ -21655,6 +21736,8 @@ def _payload_documentacion_terramar(citacion, request=None):
             )
             stamped_url = f'{stamped_url}?version=timbrado&accion=descargar'
             publico['stamped_download_url'] = request.build_absolute_uri(stamped_url) if request else stamped_url
+            if rechazo:
+                publico['stamped_view_url'] = publico['stamped_download_url'].replace('accion=descargar', 'accion=ver')
         else:
             publico['stamped_download_url'] = ''
         documentos.append(publico)
@@ -24468,7 +24551,7 @@ def _perfil_log_ciclo_descarga(citacion, usuario):
 
 
 def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None, estanque_destino=None):
-    if es_citacion_recepcion_terramar(citacion) or sbh_ruta_calidad.estado(citacion)['aplica'] or es_recepcion_borrador_sbh(citacion):
+    if rechazo_sbh.recepcion(citacion) or es_citacion_recepcion_terramar(citacion) or sbh_ruta_calidad.estado(citacion)['aplica'] or es_recepcion_borrador_sbh(citacion):
         with transaction.atomic():
             citacion = _recargar_citacion_bloqueada_operacion(citacion)
             return _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga, bomba_descarga, estanque_destino)
@@ -24476,6 +24559,8 @@ def _iniciar_ciclo_descarga(citacion, usuario, tipo_descarga, sitio_descarga=Non
 
 
 def _iniciar_ciclo_descarga_persistida(citacion, usuario, tipo_descarga, sitio_descarga=None, bomba_descarga=None, estanque_destino=None):
+    if rechazo_sbh.resultado(citacion):
+        raise ValueError(rechazo_sbh.PENDIENTE)
     if (es_recepcion_terramar_bodega_externa_operacion(citacion)
             and not usa_ciclo_historico_recepcion_terramar_bodega_externa(citacion)):
         if obtener_paso_activo_operacion(citacion)[0] != PASO_CICLO_DESCARGA:
@@ -24780,7 +24865,7 @@ def _finalizar_proceso_ciclo_carga_despacho_legacy(citacion, usuario, proceso_ke
 def _finalizar_ciclo_descarga(citacion, usuario, observacion=''):
     if aplica_inspeccion_inicio_carga(citacion):
         raise ValueError('Finalice cada estanque desde su tarjeta de carga y luego envíe la siguiente etapa.')
-    if es_citacion_recepcion_terramar(citacion):
+    if rechazo_sbh.recepcion(citacion) or es_citacion_recepcion_terramar(citacion):
         with transaction.atomic():
             citacion = _recargar_citacion_bloqueada_operacion(citacion)
             return _finalizar_ciclo_descarga_persistida(citacion, usuario, observacion)
@@ -24788,6 +24873,8 @@ def _finalizar_ciclo_descarga(citacion, usuario, observacion=''):
 
 
 def _finalizar_ciclo_descarga_persistida(citacion, usuario, observacion=''):
+    if rechazo_sbh.resultado(citacion):
+        raise ValueError(rechazo_sbh.PENDIENTE)
     if (es_recepcion_terramar_bodega_externa_operacion(citacion)
             and not usa_ciclo_historico_recepcion_terramar_bodega_externa(citacion)
             and obtener_paso_activo_operacion(citacion)[0] != PASO_CICLO_DESCARGA):
@@ -33386,7 +33473,7 @@ def CITACION_LISTALL_RECEPCIONES(request):
 def _operacion_planta_cierre_normal(citacion):
     if tb.es_traslado(citacion):
         return citacion.detalle_traslado_bodega.TBD_CESTADO == TRASLADO_BODEGA_DETALLE.ESTADO_COMPLETADO
-    if es_recepcion_new_jersey_p2(citacion):
+    if es_recepcion_new_jersey_p2(citacion) and not rechazo_sbh.resultado(citacion):
         return OPERACION_NEW_JERSEY_PROCESO.objects.filter(
             CI_NID=citacion, ONJP_CTIPO=OPERACION_NEW_JERSEY_PROCESO.TipoProceso.PROCESO_2,
             ONJP_CESTADO=OPERACION_NEW_JERSEY_PROCESO.Estado.COMPLETADO,
@@ -35137,6 +35224,27 @@ def ajax_operacion_planta_relleno_retorno_planta(request, pk):
     siguiente = 'segundo pesaje' if not es_despacho_terramar_bodega_externa_con_relleno(citacion) or usa_orden_historico_despacho_terramar_bodega_externa(citacion) else 'carga final en planta'
     return JsonResponse({'ok': True, 'mensaje': f'Retorno a planta verificado. Se habilito la {siguiente}.', 'trayecto': _payload_trayecto_relleno(citacion)})
 
+def _adjuntos_lectura_rechazo(citacion, request):
+    # El paquete de timbrado es exclusivamente SAL. La consulta conserva todas las fuentes.
+    adjuntos = {}
+    if not usuario_puede_leer_documento_operacion_planta(request.user, citacion.EP_NID_id):
+        return adjuntos
+    for fuente in _documentos_fuente_terramar(citacion):
+        if fuente['origen'] == 'TICKET_PESAJE':
+            nombre = 'Pesaje Entrada' if fuente['tipo'] == 'Ticket Pesaje Entrada' else rechazo_sbh.PESAJE
+        else:
+            nombre = rechazo_sbh.DOCUMENTACION
+        adjuntos.setdefault(nombre, []).append(_documento_terramar_publico(citacion, fuente, request))
+    metadata = _leer_metadata_resultado_calidad(citacion) or {}
+    if metadata.get('documento_nombre') and metadata.get('documento_ruta'):
+        url = reverse('ajax_operacion_planta_descargar_documento_calidad')
+        adjuntos.setdefault(PASO_ANALISIS_CALIDAD, []).append({
+            'nombre': metadata['documento_nombre'], 'tipo': 'Informe de Calidad',
+            'view_url': f'{url}?citacion_id={citacion.pk}',
+            'download_url': f'{url}?citacion_id={citacion.pk}&accion=descargar',
+        })
+    return adjuntos
+
 
 def OPERACION_PLANTA_CITACION(request, pk):
     citacion_manual = CITACION.objects.select_related('SC_NID').filter(
@@ -35198,7 +35306,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
     ):
         raise Http404
 
-    calidad_opcional = sbh_ruta_calidad.calidad_opcional(citacion)
+    calidad_opcional = sbh_ruta_calidad.calidad_opcional(citacion) and not rechazo_sbh.resultado(citacion)
     if not historial_forzado and not (calidad_opcional and operacion_terminada) and not citacion_habilitada_operacion(citacion):
         if es_recepcion_new_jersey_p3(citacion):
             messages.error(request, (
@@ -35210,7 +35318,8 @@ def OPERACION_PLANTA_CITACION(request, pk):
             messages.error(request, 'La citacion aun no fue autorizada por Guardia_Porteria para operar en planta.')
         return redirect('/cit_listall_despachos/' if citacion.CI_CTIPO == CIT_DESPACHO else '/cit_listall_recepciones/')
 
-    if es_recepcion_new_jersey_p2(citacion):
+    rechazo = rechazo_sbh.resultado(citacion)
+    if not rechazo and es_recepcion_new_jersey_p2(citacion):
         return _render_operacion_new_jersey_p2(request, citacion, Empresa, historial_forzado=historial_forzado, cierre_administrativo=cierre_administrativo)
 
     es_despacho = es_citacion_despacho(citacion)
@@ -35221,12 +35330,14 @@ def OPERACION_PLANTA_CITACION(request, pk):
         CI_NID=citacion
     ).order_by('-OPL_FFECHAREGISTRO')
     paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
-    operacion_solo_lectura = operacion_terminada
+    operacion_solo_lectura = operacion_terminada or (bool(rechazo) and historial_forzado)
+    if rechazo and operacion_terminada:
+        paso_actual_visible = PASO_CONFIRMAR_SALIDA
     modo_consulta_operacion = historial_forzado or not usuario_puede_operar_operacion_planta(request.user, Empresa)
-    if not operacion_solo_lectura and not modo_consulta_operacion:
+    if not rechazo and not operacion_solo_lectura and not modo_consulta_operacion:
         if mp.reconocer_en_planta(citacion, request.user):
             paso_actual_visible, _, pasos_completados = obtener_paso_activo_operacion(citacion, pasos_config)
-    if not operacion_solo_lectura and not modo_consulta_operacion and (
+    if not rechazo and not operacion_solo_lectura and not modo_consulta_operacion and (
         paso_actual_visible == PASO_ANALISIS_CALIDAD
         or (calidad_opcional and paso_actual_visible == PASO_RESULTADO_CALIDAD)
     ):
@@ -35258,17 +35369,17 @@ def OPERACION_PLANTA_CITACION(request, pk):
     )
     es_despacho_bodega_externa = es_despacho_bodega_externa_operacion(citacion)
     es_despacho_sbh_op = es_despacho_sbh_operacion(citacion)
-    es_recepcion_bodega_externa = es_recepcion_bodega_externa_operacion(citacion)
+    es_recepcion_bodega_externa = not rechazo and es_recepcion_bodega_externa_operacion(citacion)
     es_terramar_bodega_externa = es_recepcion_terramar_bodega_externa_operacion(citacion)
     ciclo_externo_terramar_historico = (
         es_terramar_bodega_externa
         and usa_ciclo_historico_recepcion_terramar_bodega_externa(citacion)
     )
-    es_prosesa_piso_1_salida_temporal = es_recepcion_prosesa_contenedor_piso_1(citacion)
-    es_prosesa_piso_2_retiro_temporal = es_recepcion_prosesa_piso_2(citacion)
-    es_new_jersey_p1 = es_recepcion_new_jersey_p1(citacion)
-    es_new_jersey_p3 = es_recepcion_new_jersey_p3(citacion)
-    es_recepcion_servicio = rs.es_recepcion_servicio(citacion)
+    es_prosesa_piso_1_salida_temporal = not rechazo and es_recepcion_prosesa_contenedor_piso_1(citacion)
+    es_prosesa_piso_2_retiro_temporal = not rechazo and es_recepcion_prosesa_piso_2(citacion)
+    es_new_jersey_p1 = not rechazo and es_recepcion_new_jersey_p1(citacion)
+    es_new_jersey_p3 = not rechazo and es_recepcion_new_jersey_p3(citacion)
+    es_recepcion_servicio = not rechazo and rs.es_recepcion_servicio(citacion)
     es_despacho_servicio = ds.es_despacho_servicio(citacion)
     detalle_despacho_servicio = (
         DESPACHO_SERVICIO_DETALLE.objects.select_related('CLI_NID').filter(
@@ -35355,9 +35466,12 @@ def OPERACION_PLANTA_CITACION(request, pk):
         es_citacion_despacho_terramar_bodega_externa(citacion)
         or (es_terramar_bodega_externa and not ciclo_externo_terramar_historico)
     ) else {'aplicable': False}
+    if rechazo:
+        es_flujo_timbraje_recepcion = True
+    # Documentación trabaja con el SAL original, aun cuando no hay guía de salida ni documento SAP.
     documentacion_terramar_ctx = (
         _payload_documentacion_terramar(citacion, request)
-        if es_flujo_timbraje_recepcion
+        if es_flujo_timbraje_recepcion or rechazo
         else None
     )
     if documentacion_terramar_ctx is not None and es_terramar_bodega_externa:
@@ -35366,7 +35480,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
     tiempo_toma_muestra_finalizada = bool(metadata_toma_muestra.get('fecha_fin_iso'))
     calidad_diferida_hasta_fin_toma = _calidad_inicia_al_finalizar_toma_muestra(citacion)
     if (
-        es_recepcion_bodega_externa
+        not rechazo and es_recepcion_bodega_externa
         and (
             tiempo_toma_muestra_finalizada
             if calidad_diferida_hasta_fin_toma
@@ -35399,6 +35513,18 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 and RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion, RCO_CESTADO='APROBADO').exists()
             ))
         )
+    if rechazo:
+        adjuntos_rechazo = _adjuntos_lectura_rechazo(citacion, request)
+        guias = {
+            doc['key']: doc for doc in documentacion_terramar_ctx['originales'] if doc.get('es_guia')
+        }
+        originales = adjuntos_rechazo.get(rechazo_sbh.DOCUMENTACION, [])
+        for adjunto in originales:
+            if adjunto['key'] in guias:
+                adjunto.update(guias[adjunto['key']])
+        documentacion_terramar_ctx['originales'] = originales
+        calidad_opcional = False
+        modo_consulta_operacion = modo_consulta_operacion or operacion_solo_lectura
     for indice, (nombre_paso, responsables) in enumerate(pasos_config, start=1):
         es_panel_toma_bodega_externa = es_recepcion_bodega_externa and nombre_paso == PASO_TOMA_MUESTRA
         vapor_permitido = bool(
@@ -35434,6 +35560,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         log_paso = ultimo_log_por_paso.get(nombre_paso)
         puede_editar = (
             not operacion_solo_lectura
+            and (not rechazo or nombre_paso == paso_actual_visible)
             and not modo_consulta_operacion
             and (
                 ds.usuario_puede_paso(request.user, Empresa, nombre_paso)
@@ -35449,7 +35576,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 metadata_entrada = metadata_entrada or {}
                 ticket_pesaje = {
                     'dato_id': dato_entrada.id,
-                    'peso_neto': metadata_entrada.get('peso_neto'),
+                    'peso_neto': metadata_entrada.get('peso_neto') or dato_entrada.DO_NPESO,
                     'folio': metadata_entrada.get('folio'),
                     'observacion': metadata_entrada.get('observacion'),
                     'nombre_archivo_pdf': metadata_entrada.get('nombre_archivo_pdf'),
@@ -35491,12 +35618,14 @@ def OPERACION_PLANTA_CITACION(request, pk):
         )
         ticket_mop = (
             _payload_ticket_mop_guardado(citacion, request)
-            if nombre_paso == 'Pesaje Salida'
+            if not rechazo and nombre_paso == 'Pesaje Salida'
             else {
                 'requerido': False, 'ok': False, 'nombre': '', 'tipo': '',
                 'diferencia_segundos': 0, 'diferencia_minutos': 0, 'download_url': '',
             }
         )
+        if rechazo and paso_actual_visible == nombre_paso == PASO_CONFIRMAR_SALIDA:
+            puede_editar = puede_editar and _salida_rechazada_documentada(citacion, exigir_autorizacion=True)
         bloqueo_finalizar_ticket_pesaje = bool(
             (ticket_pesaje or {}).get('historico_bloqueado')
             or (ticket_pesaje or {}).get('archivo_no_disponible')
@@ -35509,8 +35638,9 @@ def OPERACION_PLANTA_CITACION(request, pk):
         accion_toma_muestra = _payload_toma_muestra_accion(citacion, nombre_flujo) if nombre_paso == PASO_TOMA_MUESTRA else None
         tiempo_vapor = _payload_tiempo_vapor(citacion) if nombre_paso == PASO_TOMA_MUESTRA else None
         tiempo_toma_muestra = _payload_tiempo_toma_muestra(citacion, nombre_flujo) if nombre_paso == PASO_TOMA_MUESTRA else None
-        resultado_calidad = _payload_resultado_calidad(citacion) if nombre_paso == PASO_ANALISIS_CALIDAD or calidad_paralela else None
-        validacion_calidad = _payload_validacion_calidad(citacion) if nombre_paso == PASO_ANALISIS_CALIDAD else None
+        es_etapa_calidad = nombre_paso == PASO_ANALISIS_CALIDAD or (rechazo and nombre_paso == nj_p2.PASO_CALIDAD)
+        resultado_calidad = _payload_resultado_calidad(citacion) if es_etapa_calidad or calidad_paralela else None
+        validacion_calidad = _payload_validacion_calidad(citacion) if es_etapa_calidad else None
         observacion_toma_muestra = _observacion_toma_muestra_visible(
             citacion,
             ultimo_log_por_paso.get(PASO_TOMA_MUESTRA)
@@ -35543,7 +35673,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             if es_new_jersey_p1 and nombre_paso == PASO_NJ_DESCARGA_CONTENEDOR
             else None
         )
-        autorizar_salida = _payload_autorizar_salida(citacion) if nombre_paso == PASO_AUTORIZAR_SALIDA and not es_prosesa_piso_2_retiro_temporal else None
+        autorizar_salida = _payload_autorizar_salida(citacion) if not rechazo and nombre_paso == PASO_AUTORIZAR_SALIDA and not es_prosesa_piso_2_retiro_temporal else None
         datos_finales_despacho_sbh = (
             _payload_datos_finales_despacho_sbh(citacion, datos_operacion)
             if nombre_paso == PASO_AUTORIZAR_SALIDA and es_despacho_sbh_op
@@ -35564,7 +35694,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         )
         sap_update_recepcion = (
             get_goods_receipt_draft_update_status(citacion)
-            if es_recepcion and not ingreso_sbh.aplica_cierre(citacion) and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
+            if not rechazo and es_recepcion and not ingreso_sbh.aplica_cierre(citacion) and not tsbh.es_nuevo(citacion) and not es_flujo_terramar and not es_prosesa_piso_1_salida_temporal and not es_prosesa_piso_2_retiro_temporal and not es_new_jersey_p1 and not es_new_jersey_p3 and nombre_paso == PASO_AUTORIZAR_SALIDA
             else None
         )
         autorizacion_salida_bodega = (
@@ -35601,7 +35731,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         estado_paso = log_paso.OPL_CESTADO if log_paso else 'PENDIENTE'
         if calidad_opcional and nombre_paso == PASO_ANALISIS_CALIDAD and (resultado_calidad or {}).get('estado') == 'APROBADO':
             estado_paso = OPERACION_PLANTA_LOG.ESTADO_COMPLETADO
-        if es_doc_despacho_terramar and nombre_paso == PASO_DOCUMENTACION_TERRAMAR and paso_actual_visible == nombre_paso:
+        if (es_doc_despacho_terramar or rechazo) and nombre_paso == PASO_DOCUMENTACION_TERRAMAR and paso_actual_visible == nombre_paso:
             estado_paso = 'PENDIENTE'  # Puede faltar solamente la revisión de un cierre histórico.
         observacion_bloqueada_por_operacion = (
             nombre_paso == PASO_RESULTADO_CALIDAD
@@ -35641,6 +35771,11 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 'GUARDIA PORTERIA': 'Guardia Portería',
             }.get(responsables[0], responsables_visibles) if es_flujo_terramar else responsables_visibles),
             'es_flujo_terramar': es_flujo_terramar,
+            'permite_sal_manual': (
+                getattr(settings, 'TICKET_MANUAL', False) is True and es_recepcion
+                and nombre_paso == 'Pesaje Salida' and puede_obtener_ticket_pesaje
+                and not ticket_pesaje and not citacion.CI_BARCHIVADO and nombre_paso not in pasos_completados
+            ),
             'es_despacho': str(citacion.CI_CTIPO or '').strip().upper() == CIT_DESPACHO,
             'es_new_jersey_p3': es_new_jersey_p3,
             'es_recepcion_terramar_principal': es_recepcion_terramar_principal(citacion),
@@ -35674,10 +35809,10 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 'detalle': detalle_recepcion_servicio,
                 'documentos': documentos_recepcion_servicio,
             } if es_recepcion_servicio else None,
-            'requiere_documentacion_terramar': es_flujo_timbraje_recepcion and nombre_paso == PASO_DOCUMENTACION_TERRAMAR,
+            'requiere_documentacion_terramar': (es_flujo_timbraje_recepcion or bool(rechazo)) and nombre_paso == PASO_DOCUMENTACION_TERRAMAR,
             'requiere_documentacion_despacho_terramar': es_doc_despacho_terramar and nombre_paso == PASO_DOCUMENTACION_TERRAMAR,
             'requiere_autorizar_salida_terramar': (
-                es_flujo_timbraje_recepcion
+                not rechazo and es_flujo_timbraje_recepcion
                 and nombre_paso == PASO_AUTORIZAR_SALIDA
                 and not es_recepcion_terramar_principal(citacion)
             ),
@@ -35719,7 +35854,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'accion_toma_muestra': accion_toma_muestra,
             'tiempo_vapor': tiempo_vapor,
             'tiempo_toma_muestra': tiempo_toma_muestra,
-            'requiere_resultado_calidad': nombre_paso == PASO_ANALISIS_CALIDAD or calidad_paralela,
+            'requiere_resultado_calidad': es_etapa_calidad or calidad_paralela,
             'es_calidad_manual_sbh': es_recepcion_estanque_sbh and nombre_paso == PASO_ANALISIS_CALIDAD,
             'es_calidad_manual': nombre_paso == PASO_ANALISIS_CALIDAD or calidad_paralela,
             'puede_decidir_calidad': (
@@ -35790,7 +35925,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
             ),
             'requiere_borrador_sap': nombre_paso == PASO_BORRADOR_SAP,
             'borrador_sap': borrador_sap,
-            'requiere_autorizar_salida': nombre_paso == PASO_AUTORIZAR_SALIDA and not es_doc_despacho_terramar and (not es_flujo_timbraje_recepcion or _empresa_timbre_recepcion(citacion) == 'SBH'),
+            'requiere_autorizar_salida': not rechazo and nombre_paso == PASO_AUTORIZAR_SALIDA and not es_doc_despacho_terramar and (not es_flujo_timbraje_recepcion or _empresa_timbre_recepcion(citacion) == 'SBH'),
             'requiere_autorizar_salida_prosesa_piso_2': es_prosesa_piso_2_retiro_temporal and nombre_paso == PASO_AUTORIZAR_SALIDA,
             'requiere_autorizar_salida_prosesa_piso_1': es_prosesa_piso_1_salida_temporal and nombre_paso == PASO_AUTORIZAR_SALIDA,
             'ticket_salida_autorizacion': (
@@ -35804,26 +35939,26 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'requiere_update_sap_despacho': bool(sap_update_despacho),
             'sap_update_despacho': sap_update_despacho,
             'requiere_update_sap_recepcion': bool(sap_update_recepcion),
-            'es_recepcion_borrador_sbh': es_recepcion_borrador_sbh(citacion) and not ingreso_sbh.aplica_trasvasije(citacion),
+            'es_recepcion_borrador_sbh': not rechazo and es_recepcion_borrador_sbh(citacion) and not ingreso_sbh.aplica_trasvasije(citacion),
             'trasvasije_cierre': (ingreso_sbh.presentacion_trasvasije(citacion)
-                                  if nombre_paso == PASO_AUTORIZAR_SALIDA and ingreso_sbh.aplica_trasvasije(citacion) else None),
+                                  if not rechazo and nombre_paso == PASO_AUTORIZAR_SALIDA and ingreso_sbh.aplica_trasvasije(citacion) else None),
             'sap_update_recepcion': sap_update_recepcion,
-            'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'ingreso_sbh_cierre': _payload_ingreso_sbh_cierre(citacion) if not rechazo and ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
             'ingreso_sbh_preparacion_cierre': (
                 ingreso_sbh.presentacion_cierre(citacion)
-                if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA
+                if not rechazo and ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA
                 and nombre_paso not in pasos_completados and not (autorizar_salida or {}).get('registrada')
                 else None
             ),
-            'borrador_sbh_cierre': get_goods_receipt_draft_guide_status(citacion) if ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
-            'puede_recuperar_apertura_sbh': (nombre_paso == PASO_AUTORIZAR_SALIDA
+            'borrador_sbh_cierre': get_goods_receipt_draft_guide_status(citacion) if not rechazo and ingreso_sbh.aplica(citacion) and nombre_paso == PASO_AUTORIZAR_SALIDA else None,
+            'puede_recuperar_apertura_sbh': (not rechazo and nombre_paso == PASO_AUTORIZAR_SALIDA
                 and paso_actual_visible == PASO_AUTORIZAR_SALIDA and ingreso_sbh.aplica(citacion)
                 and ingreso_sbh.apertura.requisito(citacion, solo_planificacion=True) is True
                 and ingreso_sbh.apertura.puede_editar(request.user, citacion)),
             'permite_generar_lote_sap_recepcion': False,
-            'sin_lote_sap_recepcion': bool(es_recepcion_estanque_sbh and nombre_paso == PASO_AUTORIZAR_SALIDA),
+            'sin_lote_sap_recepcion': bool(not rechazo and es_recepcion_estanque_sbh and nombre_paso == PASO_AUTORIZAR_SALIDA),
             'lote_sap_recepcion': lote_sap_recepcion,
-            'puede_operar_sap_recepcion': not modo_consulta_operacion and usuario_puede_actualizar_borrador_sap_recepcion(citacion, request.user),
+            'puede_operar_sap_recepcion': not rechazo and not modo_consulta_operacion and usuario_puede_actualizar_borrador_sap_recepcion(citacion, request.user),
             'puede_ver_detalle_tecnico_sap': usuario_puede_ver_detalle_tecnico_sap(request.user),
             'sap_despacho_preview_enabled': bool(qa_feature_enabled(citacion.EP_NID_id, 'SAP_DESPACHO_PREVIEW_ENABLED')),
             'requiere_autorizacion_salida_bodega_externa': bool(autorizacion_salida_bodega),
@@ -35848,6 +35983,37 @@ def OPERACION_PLANTA_CITACION(request, pk):
             'usuario': log_paso.US_NID.username if log_paso and log_paso.US_NID else '',
             'fecha': log_paso.OPL_FFECHAREGISTRO if log_paso else None,
         }
+        if rechazo:
+            # El rechazo cambia permisos y estado, nunca sustituye el panel configurado.
+            paso_ctx['consulta_rechazo'] = not (paso_ctx['activo'] and paso_ctx['puede_editar'])
+            if nombre_paso == rechazo_sbh.DOCUMENTACION:
+                # El timbrado de una guía es opcional y no acredita un SAL.
+                paso_ctx['permite_timbrar_guias'] = (
+                    not modo_consulta_operacion and not operacion_solo_lectura
+                    and paso_actual_visible in {rechazo_sbh.DOCUMENTACION, PASO_AUTORIZAR_SALIDA}
+                    and usuario_puede_paso_operacion(request.user, [rechazo_sbh.PERFIL_DOCUMENTACION])
+                )
+            paso_ctx['puede_guardar_observacion'] = False
+            if not paso_ctx['activo']:
+                paso_ctx['solo_lectura_msg'] = ''
+            if nombre_paso == PASO_AUTORIZAR_SALIDA:
+                info = rechazo_sbh.datos_autorizacion(log_paso.OPL_COBSERVACION if log_paso else '')
+                paso_ctx['observacion'] = info.get('observacion', '')
+                paso_ctx['observacion_registrada'] = bool(log_paso)
+                paso_ctx['autorizacion_rechazo'] = True
+            if es_etapa_calidad:
+                paso_ctx['estado'] = 'RECHAZADO'
+            elif (nombre_paso not in rechazo_sbh.ETAPAS_SALIDA and nombre_paso not in pasos_completados
+                    and not (log_paso or paso_ctx['observacion'] or ticket_pesaje
+                             or (tiempo_toma_muestra or {}).get('inicio_legible') or adjuntos_rechazo.get(nombre_paso))):
+                paso_ctx['estado'] = 'OMITIDA'
+                paso_ctx['omitida_rechazo'] = True
+            if es_etapa_calidad:
+                paso_ctx['informe_rechazo'] = next(iter(adjuntos_rechazo.get(PASO_ANALISIS_CALIDAD, [])), None)
+            if ticket_pesaje and not ticket_pesaje.get('download_url'):
+                fuente = next(iter(adjuntos_rechazo.get(nombre_paso, [])), None)
+                if fuente:
+                    ticket_pesaje['download_url'] = fuente['download_url']
         pasos.append(paso_ctx)
         if (
             paso_ctx['activo']
@@ -35875,6 +36041,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'sui': _sui_camion_patio_asociado_citacion(citacion),
         **datos_adicionales_calidad_sbh,
     } if es_recepcion_estanque_sbh else {}
+    es_transferencia_operativa = not rechazo and tsbh.es_nuevo(citacion)
     ctx = {
         'citacion': citacion,
         'es_new_jersey_p1': es_new_jersey_p1,
@@ -35886,18 +36053,18 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'detalle_despacho_servicio': detalle_despacho_servicio,
         'documento_despacho_servicio': documento_despacho_servicio,
         'nombre_flujo': nombre_flujo,
-        'transferencia_sbh_v2': tsbh.es_nuevo(citacion),
-        'transferencia_sbh_preview_enabled': sap_tsbh.preview_habilitado(),
-        'transferencia_sbh_solicitud': sap_tsbh.estado(citacion, 'solicitud') if tsbh.es_nuevo(citacion) else {},
-        'transferencia_sbh_final': sap_tsbh.estado(citacion, 'final') if tsbh.es_nuevo(citacion) else {},
-        'transferencia_sbh_tk': str(getattr(obtener_detalle_operacional_citacion(citacion), 'CDO_CESTANQUE_DESTINO', '') or '') if tsbh.es_nuevo(citacion) else '',
-        'transferencia_sbh_origen': tsbh.bodega_virtual() if tsbh.es_nuevo(citacion) else '',
-        'transferencia_sbh_peso': sap_tsbh.resumen_peso_final(citacion) if tsbh.es_nuevo(citacion) else {},
+        'transferencia_sbh_v2': es_transferencia_operativa,
+        'transferencia_sbh_preview_enabled': es_transferencia_operativa and sap_tsbh.preview_habilitado(),
+        'transferencia_sbh_solicitud': sap_tsbh.estado(citacion, 'solicitud') if es_transferencia_operativa else {},
+        'transferencia_sbh_final': sap_tsbh.estado(citacion, 'final') if es_transferencia_operativa else {},
+        'transferencia_sbh_tk': str(getattr(obtener_detalle_operacional_citacion(citacion), 'CDO_CESTANQUE_DESTINO', '') or '') if es_transferencia_operativa else '',
+        'transferencia_sbh_origen': tsbh.bodega_virtual() if es_transferencia_operativa else '',
+        'transferencia_sbh_peso': sap_tsbh.resumen_peso_final(citacion) if es_transferencia_operativa else {},
         'transferencia_sbh_editar_pesos_qa': bool(not modo_consulta_operacion and not operacion_solo_lectura
-            and sap_tsbh.puede_editar_pesos_qa(citacion, request.user)) if tsbh.es_nuevo(citacion) else False,
-        'transferencia_sbh_guia': tsbh.guia_citacion(citacion),
-        'transferencia_sbh_puede_solicitud': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and usuario_puede_paso_operacion(request.user, ['CALIDAD', 'ASISTENTE RECEPCION'])),
-        'transferencia_sbh_puede_final': bool(tsbh.es_nuevo(citacion) and not modo_consulta_operacion and not operacion_solo_lectura and paso_actual_visible == PASO_AUTORIZAR_SALIDA and usuario_puede_paso_operacion(request.user, ['ASISTENTE RECEPCION'])),
+            and sap_tsbh.puede_editar_pesos_qa(citacion, request.user)) if es_transferencia_operativa else False,
+        'transferencia_sbh_guia': tsbh.guia_citacion(citacion) if not rechazo else {},
+        'transferencia_sbh_puede_solicitud': bool(not rechazo and es_transferencia_operativa and not modo_consulta_operacion and not operacion_solo_lectura and usuario_puede_paso_operacion(request.user, ['CALIDAD', 'ASISTENTE RECEPCION'])),
+        'transferencia_sbh_puede_final': bool(not rechazo and es_transferencia_operativa and not modo_consulta_operacion and not operacion_solo_lectura and paso_actual_visible == PASO_AUTORIZAR_SALIDA and usuario_puede_paso_operacion(request.user, ['ASISTENTE RECEPCION'])),
         'pasos': pasos,
         'calidad_patio_estanque': calidad_patio_estanque,
         'observaciones_calidad_planta': observaciones_calidad_planta,
@@ -35941,7 +36108,7 @@ def OPERACION_PLANTA_CITACION(request, pk):
         'snapshot_recepcion_sbh': snapshot_recepcion_sbh or {},
         'apertura_lote_operacion': (snapshot_recepcion_sbh or {}).get('Apertura de lote'),
         'sap_recepcion_preview_enabled': bool(
-            not modo_consulta_operacion
+            not rechazo and not modo_consulta_operacion
             and not calidad_opcional
             and preview_recepcion_estanque_sbh_habilitado()
             and not es_recepcion_servicio
@@ -35949,25 +36116,25 @@ def OPERACION_PLANTA_CITACION(request, pk):
         ),
         'sap_recepcion_update_preview_enabled': bool(
             (
-                not modo_consulta_operacion
+                not rechazo and not modo_consulta_operacion
                 and es_recepcion_estanque_sbh
                 and not tsbh.es_nuevo(citacion)
                 and preview_recepcion_estanque_sbh_habilitado()
             )
             or (
-                not modo_consulta_operacion
+                not rechazo and not modo_consulta_operacion
                 and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
                 and es_recepcion_prosesa_descarga_camion(citacion)
             )
-            or (not modo_consulta_operacion and es_recepcion_borrador_sbh(citacion))
+            or (not rechazo and not modo_consulta_operacion and es_recepcion_borrador_sbh(citacion))
         ),
-        'sap_recepcion_reintento_manual': {} if historial_forzado else contexto_reintento_manual_draft_sap_recepcion(
+        'sap_recepcion_reintento_manual': {} if rechazo or historial_forzado else contexto_reintento_manual_draft_sap_recepcion(
             citacion,
             request.user,
         ),
     }
     ctx['prosesa_transferencia_preview_enabled'] = bool(
-        qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
+        not rechazo and qa_feature_enabled(citacion.EP_NID_id, 'SAP_RECEPCION_PREVIEW_ENABLED')
         and es_recepcion_prosesa_piso_2(citacion)
     )
     ctx['transferencia_sap_creada'] = bool(
@@ -35990,6 +36157,19 @@ def OPERACION_PLANTA_CITACION(request, pk):
                 'p2': relacion_p2,
                 'estado_p3': 'PENDIENTE',
             }
+    ctx['puede_rechazar_sbh'] = (
+        rechazo_sbh.recepcion(citacion) and not operacion_terminada
+        and PASO_CICLO_DESCARGA not in pasos_completados
+    )
+    if rechazo:
+        ctx.update({
+            'rechazo_calidad_sbh': rechazo_sbh.datos(rechazo),
+            'estado_rechazo_sbh': rechazo_sbh.AVISOS.get(paso_actual_visible, '') if not operacion_terminada else 'Salida confirmada por Portería',
+            'ticket_rechazo': (
+                next(iter((documentacion_terramar_ctx or {}).get('tickets', [])), None)
+                if usuario_puede_leer_documento_operacion_planta(request.user, Empresa) else None
+            ),
+        })
     return render(request, 'home/CITACION/operacion_planta.html', ctx)
 
 
@@ -36861,7 +37041,11 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         ):
             return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
         return respuesta_error('Operacion terminada: el historial esta disponible en modo solo lectura.', status=409, citacion_obj=citacion)
-    if es_recepcion_new_jersey_p2(citacion):
+    rechazo = rechazo_sbh.resultado(citacion)
+    if rechazo and request.POST.get('paso') not in {rechazo_sbh.PESAJE, PASO_CONFIRMAR_SALIDA}:
+        return respuesta_error('Carga rechazada. Solo corresponde seguir el circuito de salida.',
+                               status=409, citacion_obj=citacion)
+    if es_recepcion_new_jersey_p2(citacion) and not rechazo:
         try:
             resultado = _accion_new_jersey_p2_compartida(
                 citacion, request.user, str(request.POST.get('paso') or '').strip(),
@@ -36896,7 +37080,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     nombre_flujo, pasos_config = obtener_pasos_operacion_citacion(citacion)
     if (
         paso == 'Pesaje Salida'
-        and es_recepcion_prosesa_piso_1(citacion)
+        and not rechazo and es_recepcion_prosesa_piso_1(citacion)
         and _payload_salida_temporal_prosesa_piso_1(citacion)['en_proceso']
     ):
         return respuesta_error('Debe registrar el retorno a planta antes de Pesaje Salida.', status=409, citacion_obj=citacion)
@@ -37236,7 +37420,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         if paso == PASO_RESULTADO_CALIDAD and sbh_ruta_calidad.calidad_opcional(citacion):
             return respuesta_error('Guarde sitio y bomba en Preparación Descarga.', status=409, citacion_obj=citacion)
 
-    if tsbh.es_nuevo(citacion) and paso in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, 'Pesaje Salida', PASO_CONFIRMAR_SALIDA}:
+    if not rechazo and tsbh.es_nuevo(citacion) and paso in {PASO_RESULTADO_CALIDAD, PASO_CICLO_DESCARGA, 'Pesaje Salida', PASO_CONFIRMAR_SALIDA}:
         try:
             sap_tsbh.validar_continuacion(citacion, final=paso == PASO_CONFIRMAR_SALIDA)
         except ValueError as exc:
@@ -37248,7 +37432,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     if paso == PASO_AUTORIZAR_SALIDA:
         return respuesta_error('Debe autorizar la salida desde el panel Autorizar Salida.', status=400, citacion_obj=citacion)
 
-    if paso == PASO_CONFIRMAR_SALIDA and es_recepcion_prosesa_piso_2(citacion):
+    if paso == PASO_CONFIRMAR_SALIDA and not rechazo and es_recepcion_prosesa_piso_2(citacion):
         try:
             validar_cierre_prosesa_piso_2(citacion)
         except ValueError as exc:
@@ -37258,7 +37442,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 citacion_obj=citacion,
             )
 
-    if paso == PASO_CONFIRMAR_SALIDA and rs.es_sidelifter(citacion):
+    if paso == PASO_CONFIRMAR_SALIDA and not rechazo and rs.es_sidelifter(citacion):
         movimiento = _payload_movimiento_sidelifter(citacion)
         if not movimiento['finalizada'] or rs.PASO_MOVIMIENTO_CONTENEDOR not in logs_completados:
             return respuesta_error('Debe finalizar Movimiento de contenedor antes de confirmar la salida.', status=409, citacion_obj=citacion)
@@ -37316,6 +37500,12 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         observacion = observacion or ''
 
     with transaction.atomic():
+        if rechazo_sbh.recepcion(citacion):
+            citacion = _recargar_citacion_bloqueada_operacion(citacion)
+            if bool(rechazo_sbh.resultado(citacion)) != bool(rechazo):
+                return respuesta_error('Calidad cambió. Actualice la operación.', status=409, citacion_obj=citacion)
+            if rechazo and obtener_paso_activo_operacion(citacion)[0] != paso:
+                return respuesta_error('La etapa de salida cambió.', status=409, citacion_obj=citacion)
         if paso == PASO_CIERRE_CARGA and es_citacion_despacho(citacion):
             if es_despacho_desde_estanque_sbh(citacion):
                 citacion = _recargar_citacion_bloqueada_operacion(citacion)
@@ -37340,7 +37530,8 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 f'Avance a Ciclo Descarga por Calidad aprobada en patio. Muestra #{ruta_patio["muestra_id"]}; '
                 f'responsable: {ruta_patio["responsable"]}; fecha de aprobación: {ruta_patio["fecha"].isoformat()}.')
         if paso == PASO_CONFIRMAR_SALIDA:
-            citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
+            if not rechazo_sbh.recepcion(citacion):
+                citacion = CITACION.objects.select_for_update().get(pk=citacion.pk)
             if OPERACION_PLANTA_LOG.objects.filter(
                 CI_NID=citacion, OPL_CPASO=PASO_CONFIRMAR_SALIDA,
                 OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
@@ -37348,7 +37539,11 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 if origen_post == 'confirmar_salida' and usuario_es_guardia_porteria(request.user):
                     return redirect(f"{reverse('operacion_planta_citacion', args=[citacion.pk])}?{EMPRESA_ACTIVA_PARAM}={citacion.EP_NID_id}")
                 return respuesta_error('La salida ya fue confirmada.', status=409, citacion_obj=citacion)
-            if ingreso_sbh.aplica_trasvasije(citacion):
+            if rechazo:
+                if not _salida_rechazada_documentada(citacion, exigir_autorizacion=True):
+                    return respuesta_error('Se requiere pesaje de salida confirmado y ticket SAL timbrado vigente.',
+                                           status=409, citacion_obj=citacion)
+            elif ingreso_sbh.aplica_trasvasije(citacion):
                 if not ingreso_sbh.trasvasije_verificado(citacion):
                     return respuesta_error('Debe conciliar y verificar el ingreso definitivo SAP con el SAL confirmado antes de confirmar la salida.', status=409, citacion_obj=citacion)
             elif es_recepcion_borrador_sbh(citacion) and not get_goods_receipt_draft_update_status(citacion).get('updated'):
@@ -37357,7 +37552,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                 exigir_citacion_camiones_validos(citacion, bloquear=True)
             except ModalidadTransporteInvalida as exc:
                 return respuesta_error(str(exc), status=409, citacion_obj=citacion)
-            if rs.es_sidelifter(citacion) and (
+            if not rechazo and rs.es_sidelifter(citacion) and (
                 obtener_paso_activo_operacion(citacion)[0] != PASO_CONFIRMAR_SALIDA
                 or not _payload_movimiento_sidelifter(citacion)['finalizada']
             ):
@@ -37430,14 +37625,14 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                     f'Citacion #{citacion.id}: segundo pesaje completo. Registre la documentacion final.',
                 )
         if paso == PASO_CONFIRMAR_SALIDA:
-            if not _cerrar_operacion_prosesa(citacion, log.OPL_FFECHAREGISTRO):
+            if rechazo or not _cerrar_operacion_prosesa(citacion, log.OPL_FFECHAREGISTRO):
                 citacion.CI_CESTADO = CIT_TERMINADO
                 citacion.CI_FFECHATERMINO = log.OPL_FFECHAREGISTRO
                 citacion.save(update_fields=['CI_CESTADO', 'CI_FFECHATERMINO'])
                 _cerrar_ciclo_camion_patio(citacion, log.OPL_FFECHAREGISTRO)
-                if es_recepcion_new_jersey_p3(citacion):
+                if not rechazo and es_recepcion_new_jersey_p3(citacion):
                     nj_p3.completar_p3(citacion, request.user, log.OPL_FFECHAREGISTRO)
-                if es_recepcion_new_jersey_p1(citacion):
+                if not rechazo and es_recepcion_new_jersey_p1(citacion):
                     try:
                         nj_p2.preparar_p2_desde_cierre_p1(
                             citacion, request.user, resolver_numero_guia_operacion(citacion),
@@ -37447,7 +37642,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
                         return respuesta_error(str(exc), status=409, citacion_obj=citacion)
             if es_documentacion_despacho_terramar(citacion):
                 _resolver_notificaciones_relleno(citacion, 'confirmar_salida')
-            if rs.es_sidelifter(citacion):
+            if not rechazo and rs.es_sidelifter(citacion):
                 rs.resolver_notificaciones_guardia_salida_sidelifter(citacion)
 
     if paso == 'Pesaje Salida' and es_documentacion_despacho_terramar(citacion):
@@ -37456,7 +37651,7 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
     if ds.es_despacho_servicio(citacion):
         ds.transicion(citacion, request.user, paso)
 
-    if mp.reconocer_en_planta(citacion, request.user):
+    if not rechazo and mp.reconocer_en_planta(citacion, request.user):
         logs_completados.add(PASO_TOMA_MUESTRA)
     siguiente_paso = resolver_estado_operacional_visible(
         citacion,
@@ -37494,7 +37689,9 @@ def OPERACION_PLANTA_GUARDAR_PASO(request, pk):
         )
 
     mensaje_ok = 'Paso operacional registrado.'
-    if es_bodega_externa and paso == PASO_AUTORIZACION_SALIDA_INICIAL:
+    if rechazo and paso == rechazo_sbh.PESAJE:
+        mensaje_ok = rechazo_sbh.AVISOS[rechazo_sbh.DOCUMENTACION]
+    elif es_bodega_externa and paso == PASO_AUTORIZACION_SALIDA_INICIAL:
         mensaje_ok = 'Salida de planta autorizada. La citacion avanzo a Ingreso Planta.'
     elif es_bodega_externa and paso == PASO_INGRESO_PLANTA_DESPACHO:
         mensaje_ok = 'Ingreso a planta autorizado. La citacion avanzo a Pesaje Salida.'
@@ -37779,8 +37976,6 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
     resultado = str(request.POST.get('resultado_calidad') or '').strip().upper()
     comentario = str(request.POST.get('comentario') or '').strip()
 
-    if opcional and resultado != RESULTADO_CALIDAD_OPERACION.Estado.APROBADO:
-        return JsonResponse({'success': False, 'message': 'Solo se admite la aprobación de Calidad.'}, status=409)
 
     # Camino unico para todas las decisiones manuales; solo SBH ejecuta Draft SAP.
     if requiere_calidad_manual(citacion):
@@ -37805,6 +38000,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
                 if opcional and (not citacion.CI_BHABILITADO or citacion.CI_BARCHIVADO
                                  or not sbh_ruta_calidad.calidad_opcional(citacion)):
                     return JsonResponse({'success': False, 'message': 'La citación cambió. Actualice la pantalla.'}, status=409)
+                if (resultado == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and opcional
+                        and PASO_CICLO_DESCARGA in obtener_paso_activo_operacion(citacion)[2]):
+                    return JsonResponse({'success': False, 'message': 'La descarga ya fue completada.'}, status=409)
                 if not calidad_paralela and obtener_paso_activo_operacion(citacion)[0] != PASO_ANALISIS_CALIDAD:
                     return JsonResponse({'success': False, 'message': 'Analisis y calidad ya no es la etapa activa.'}, status=409)
 
@@ -37815,7 +38013,9 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
                     return JsonResponse({'success': False, 'message': 'Existe un ingreso SAP registrado o en conciliación; resuelva esa operación antes de rechazar.'}, status=409)
                 if estado_actual == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO or (
                     estado_actual == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO
-                    and not (es_recepcion_new_jersey_p2(citacion) and resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO)
+                    and not (es_recepcion_new_jersey_p2(citacion)
+                             and not rechazo_sbh.recepcion(citacion)
+                             and resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO)
                 ):
                     return JsonResponse({
                         'success': False,
@@ -37839,6 +38039,8 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
                             responsable_sistema='MANUAL_CALIDAD',
                             enviar_draft_post_commit=False,
                         )
+                except ValueError:
+                    raise
                 except Exception:
                     if ingreso_definitivo:
                         return JsonResponse({'success': False,
@@ -37884,16 +38086,20 @@ def ajax_operacion_planta_registrar_resultado_calidad(request, pk):
             estado = get_goods_receipt_draft_guide_status(citacion)
             advertencia_borrador = (estado.get('aviso_transporte', '') if estado.get('sent')
                                     else error_borrador_estanque_sbh_para_avanzar(citacion))
+        rechazo_guardado = (
+            resultado == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO and rechazo_sbh.recepcion(citacion)
+        )
+        mensaje = (
+            'Calidad aprobada correctamente.' if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO
+            else 'Calidad rechazada correctamente.'
+        )
+        paso = nj_p2.PASO_CALIDAD if es_recepcion_new_jersey_p2(citacion) else PASO_ANALISIS_CALIDAD
         return JsonResponse({
             'success': True,
             'advertencia_borrador': advertencia_borrador,
-            'message': (
-                'Calidad aprobada correctamente.'
-                if resultado == RESULTADO_CALIDAD_OPERACION.Estado.APROBADO
-                else 'Calidad rechazada correctamente.'
-            ),
+            'message': rechazo_sbh.PENDIENTE if rechazo_guardado else mensaje,
             'resultado_calidad': metadata,
-            'paso': nj_p2.PASO_CALIDAD if es_recepcion_new_jersey_p2(citacion) else PASO_ANALISIS_CALIDAD,
+            'paso': rechazo_sbh.PESAJE if rechazo_guardado else paso,
             'usuario': request.user.username,
             'fecha': metadata.get('ultimo_cambio') or '',
             'cambiado': cambiado,
@@ -38151,7 +38357,7 @@ def ajax_operacion_planta_guardar_preparacion_descarga(request, pk):
     })
 
 
-def _obtener_citacion_operacion_planta_ajax(request, pk, *, permitir_historial=False):
+def _obtener_citacion_operacion_planta_ajax(request, pk, *, permitir_historial=False, permitir_timbre=False, permitir_autorizacion=False):
     Empresa = Verificar_empresa(request)
     if Empresa is None:
         if _pk_corresponde_recepcion_terramar(pk):
@@ -38182,6 +38388,8 @@ def _obtener_citacion_operacion_planta_ajax(request, pk, *, permitir_historial=F
             'success': False,
             'message': 'Operacion terminada: el historial esta disponible en modo solo lectura.',
         }, status=409)
+    if request.method not in {'GET', 'HEAD'} and not (permitir_timbre or permitir_autorizacion) and rechazo_sbh.resultado(citacion):
+        return None, JsonResponse({'success': False, 'message': 'Operación bloqueada por rechazo de Calidad.'}, status=409)
     return citacion, None
 
 
@@ -38231,15 +38439,23 @@ def ajax_operacion_planta_guardar_control_carguio(request, pk):
     return JsonResponse({'success': True, 'message': 'Control de Carguío guardado.', 'control_carguio': resultado})
 
 
-def _validar_citacion_terramar_etapa2(request, pk, responsables=None):
+def _validar_citacion_terramar_etapa2(request, pk, responsables=None, *, permitir_timbre=False, lectura_documento=False):
     if not request.user.is_authenticated or not request.user.is_active:
         return None, JsonResponse({'success': False, 'message': 'Usuario no autenticado o inactivo.'}, status=403)
+    if lectura_documento and request.method in {'GET', 'HEAD'}:
+        empresa = Verificar_empresa(request)
+        if empresa and usuario_puede_leer_documento_operacion_planta(request.user, empresa):
+            citacion = CITACION.objects.filter(pk=pk, EP_NID_id=empresa, CI_BHABILITADO=True).first()
+            if rechazo_sbh.resultado(citacion):
+                if not _usuario_tiene_acceso_empresa(request.user, empresa):
+                    return None, JsonResponse({'success': False, 'message': 'Sin acceso a la empresa.'}, status=403)
+                return _obtener_citacion_operacion_planta_ajax(request, pk, permitir_historial=True)
     if not usuario_es_operacion_planta(request.user):
         return None, JsonResponse({'success': False, 'message': 'No tiene permisos para Operacion Planta.'}, status=403)
-    citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
+    citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk, permitir_timbre=permitir_timbre)
     if error_response:
         return None, error_response
-    if not aplica_timbraje_recepcion(citacion):
+    if not aplica_timbraje_recepcion(citacion) and not rechazo_sbh.resultado(citacion):
         return None, JsonResponse({'success': False, 'message': 'Esta accion solo aplica a Recepciones Terramar o SBH.'}, status=404)
     if not _usuario_tiene_acceso_empresa(request.user, citacion.EP_NID_id):
         return None, JsonResponse({'success': False, 'message': 'No tiene acceso a la empresa de la citacion.'}, status=403)
@@ -38269,6 +38485,15 @@ def _paso_activo_es(citacion, paso):
 def _configuracion_timbrado_recepcion(citacion):
     """Resuelve etapa y perfil autorizados sin ampliar el alcance de cada flujo."""
     paso_activo, _, _ = obtener_paso_activo_operacion(citacion)
+    # Antes de autorizar se admiten guías y consultas del SAL ya emitido.
+    if rechazo_sbh.resultado(citacion):
+        if paso_activo not in {rechazo_sbh.DOCUMENTACION, PASO_AUTORIZAR_SALIDA}:
+            return None
+        return {
+            'paso': rechazo_sbh.DOCUMENTACION,
+            'responsables': [rechazo_sbh.PERFIL_DOCUMENTACION],
+            'requiere_documentacion_validada': False,
+        }
     if (es_recepcion_terramar_principal(citacion)
             or es_recepcion_terramar_bodega_externa_operacion(citacion)) and paso_activo == PASO_DOCUMENTACION_TERRAMAR:
         return {
@@ -38442,6 +38667,9 @@ def _nombre_timbrado_terramar(documento):
 def _lineas_timbre_recepcion(citacion, usuario, fecha_local):
     nombre_usuario = usuario.get_full_name().strip() or usuario.username
     razon_social, rut = _datos_empresa_timbre(citacion)
+    rechazo = rechazo_sbh.resultado(citacion)
+    if rechazo:
+        return rechazo_sbh.lineas_timbre(rechazo_sbh.datos(rechazo))
     return [
         'ÁREA DE RECEPCIÓN',
         'Oficina de Operaciones',
@@ -38458,7 +38686,7 @@ def _lineas_timbre_terramar(usuario, fecha_local):
     return ['ÁREA DE RECEPCIÓN', 'Oficina de Operaciones', fecha_local.strftime('%d/%m/%Y %H:%M'), nombre_usuario, 'Terramar Chile SpA', '77.620.020-4']
 
 
-def _procesar_documentos_timbrados_terramar(citacion, usuario):
+def _procesar_documentos_timbrados_terramar(citacion, usuario, *, documento_key=None):
     fuentes = obtener_documentos_salida_terramar(citacion)
     estado_previo = _estado_timbrado_documentos_terramar(citacion, fuentes)
     previos = {
@@ -38482,12 +38710,21 @@ def _procesar_documentos_timbrados_terramar(citacion, usuario):
     documentos = []
     generados = 0
     reutilizados = 0
+    rechazo = rechazo_sbh.resultado(citacion)
+    vigentes = {
+        item['key'] for item in estado_previo['documentos'] if item['timbrado_disponible']
+    } if rechazo else set()
     for fuente in fuentes:
+        if documento_key is not None and fuente['key'] != documento_key:
+            if fuente['key'] in previos:
+                documentos.append(previos[fuente['key']])
+            continue
         previo = previos.get(fuente['key']) or {}
         previo_vigente = (
             previo.get('source_hash') == fuente.get('source_hash')
             and previo.get('stamp_version') == STAMP_VERSION
             and bool(previo.get('codigo_validacion'))
+            and (not rechazo or fuente['key'] in vigentes)
         )
         ruta_previa = previo.get('stamped_path') if previo_vigente else ''
         if (
@@ -38521,6 +38758,11 @@ def _procesar_documentos_timbrados_terramar(citacion, usuario):
             'fecha_timbrado': fecha_local.strftime('%d/%m/%Y %H:%M'),
             'ubicacion_timbre': 'Esquina inferior derecha, margen proporcional, sello rectangular negro.',
         }
+        if rechazo:
+            registro.update({
+                'rechazo_calidad': rechazo_sbh.datos(rechazo),
+                'usuario_calidad_id': rechazo.US_NID_id,
+            })
         if not fuente.get('disponible'):
             registro.update({'estado': 'NO_DISPONIBLE', 'mensaje': 'Archivo original no disponible.'})
         elif not fuente.get('formato_timbrable'):
@@ -38564,13 +38806,114 @@ def _procesar_documentos_timbrados_terramar(citacion, usuario):
     }
 
 
+def _pesaje_salida_rechazo_confirmado(citacion):
+    """Comprueba el SAL a la hora registrada por Romana, sin recalcular la ventana al salir."""
+    return (
+        OPERACION_PLANTA_LOG.objects.filter(
+            CI_NID=citacion, EP_NID_id=citacion.EP_NID_id,
+            OPL_CPASO=rechazo_sbh.PESAJE, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+        ).exists()
+        and _ticket_pesaje_obligatorio_guardado(citacion, rechazo_sbh.PESAJE, validar_en_cierre=True)
+    )
+
+
+def _sal_timbrado_rechazo(citacion):
+    documentos = _estado_timbrado_documentos_terramar(citacion)['documentos']
+    return next((item for item in documentos if item['origen'] == 'TICKET_PESAJE'
+                 and item['tipo'] == 'Ticket Pesaje Salida' and item['timbrado_disponible']), None)
+
+
+def _codigo_salida_rechazada(citacion):
+    return (_sal_timbrado_rechazo(citacion) or {}).get('codigo_validacion') or ''
+
+
+def _salida_rechazada_documentada(citacion, *, exigir_autorizacion=False):
+    if not _pesaje_salida_rechazo_confirmado(citacion):
+        return False
+    codigo = _codigo_salida_rechazada(citacion)
+    if not codigo:
+        return False
+    pasos = {rechazo_sbh.DOCUMENTACION}
+    if exigir_autorizacion:
+        pasos.add(PASO_AUTORIZAR_SALIDA)
+    registros = OPERACION_PLANTA_LOG.objects.filter(
+        CI_NID=citacion, EP_NID_id=citacion.EP_NID_id, OPL_CPASO__in=pasos,
+        OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+    ).values_list('OPL_CPASO', 'OPL_COBSERVACION')
+    acreditados = {
+        paso for paso, valor in registros
+        if (rechazo_sbh.datos_autorizacion(valor).get('codigo_validacion')
+            if paso == PASO_AUTORIZAR_SALIDA else valor) == codigo
+    }
+    return pasos.issubset(acreditados)
+
+
+def _timbrar_salida_rechazada(citacion, usuario, documento_key=''):
+    # El bloqueo de citación serializa el timbrado, el reintento y el cierre de Portería.
+    with transaction.atomic():
+        citacion = _recargar_citacion_bloqueada_operacion(citacion)
+        calidad = rechazo_sbh.resultado(citacion)
+        if (not calidad or operacion_planta_esta_terminada(citacion)
+                or not _configuracion_timbrado_recepcion(citacion)
+                or not _pesaje_salida_rechazo_confirmado(citacion)):
+            return JsonResponse({'success': False, 'message': 'Debe confirmar el pesaje de salida y su ticket SAL.'}, status=409)
+        # Sin clave se conserva la acción histórica de timbrar exclusivamente el SAL.
+        fuentes = obtener_documentos_salida_recepcion(citacion)
+        fuente = next((item for item in fuentes if (
+            item['key'] == documento_key if documento_key else item['origen'] == 'TICKET_PESAJE'
+        )), None)
+        if not fuente:
+            return JsonResponse({'success': False, 'message': 'El documento no corresponde a la salida por rechazo.'}, status=404)
+        es_guia = fuente['es_guia']
+        if not _paso_activo_es(citacion, rechazo_sbh.DOCUMENTACION):
+            if not _salida_rechazada_documentada(citacion):
+                return JsonResponse({'success': False, 'message': 'El ticket timbrado no está vigente.'}, status=409)
+            if not es_guia:
+                return JsonResponse({
+                    'success': True, 'message': rechazo_sbh.AVISOS[PASO_AUTORIZAR_SALIDA],
+                    'codigo_validacion': _codigo_salida_rechazada(citacion), 'generados': 0, 'reutilizados': 1,
+                })
+        datos = rechazo_sbh.datos(calidad)
+        if not all(datos.values()):
+            return JsonResponse({'success': False, 'message': 'Faltan antecedentes del rechazo de Calidad.'}, status=409)
+        metadata = _procesar_documentos_timbrados_terramar(citacion, usuario, documento_key=fuente['key'])
+        registro = next(item for item in metadata['documentos'] if item['key'] == fuente['key'])
+        if registro['estado'] != 'TIMBRADO':
+            mensaje = 'No fue posible timbrar la guía.' if es_guia else 'No fue posible timbrar el ticket SAL.'
+            return JsonResponse({'success': False, 'message': mensaje}, status=409)
+        codigo = registro['codigo_validacion']
+        if metadata['generados']:
+            _guardar_metadata_terramar(
+                citacion, usuario, _campo_timbrado_recepcion(citacion),
+                'Documentación · Carga rechazada', metadata,
+            )
+        if es_guia:
+            return JsonResponse({
+                'success': True, 'message': 'Guía timbrada por rechazo de Calidad.',
+                'codigo_validacion': codigo, 'generados': metadata['generados'],
+                'reutilizados': metadata['reutilizados'],
+            })
+        OPERACION_PLANTA_LOG.objects.get_or_create(
+            CI_NID=citacion, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID,
+            OPL_CPASO=rechazo_sbh.DOCUMENTACION, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            OPL_COBSERVACION=codigo,
+            # El código en el log vincula la etapa al ejemplar exacto que verá Portería.
+            defaults={'US_NID': usuario, 'OPL_CPERFIL_RESPONSABLE': rechazo_sbh.PERFIL_DOCUMENTACION},
+        )
+    return JsonResponse({
+        'success': True, 'message': rechazo_sbh.AVISOS[PASO_AUTORIZAR_SALIDA],
+        'codigo_validacion': codigo, 'generados': metadata['generados'],
+        'reutilizados': metadata['reutilizados'],
+    })
+
+
 def ajax_operacion_planta_timbrar_documentos_terramar(request, pk):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Metodo no permitido.'}, status=405)
     citacion, error_response = _validar_citacion_terramar_etapa2(
         request,
         pk,
-        None,
+        permitir_timbre=True,
     )
     if error_response:
         return error_response
@@ -38583,6 +38926,8 @@ def ajax_operacion_planta_timbrar_documentos_terramar(request, pk):
         }, status=409)
     if not usuario_puede_paso_operacion(request.user, configuracion['responsables']):
         return JsonResponse({'success': False, 'message': 'Solo el perfil responsable puede timbrar documentos.'}, status=403)
+    if rechazo_sbh.resultado(citacion):
+        return _timbrar_salida_rechazada(citacion, request.user, request.POST.get('documento_key', '').strip())
     if configuracion['requiere_documentacion_validada']:
         validacion = _leer_metadata_terramar(citacion, CAMPO_DOCUMENTACION_TERRAMAR)
         if not validacion.get('validada'):
@@ -38633,7 +38978,7 @@ def ajax_operacion_planta_documento_terramar(request, pk, documento_key):
     ):
         citacion, error_response = citacion_proforma, None
     else:
-        citacion, error_response = _validar_citacion_terramar_etapa2(request, pk)
+        citacion, error_response = _validar_citacion_terramar_etapa2(request, pk, lectura_documento=True)
     if error_response:
         return error_response
     fuente = next(
@@ -39840,6 +40185,30 @@ def _autorizar_salida_prosesa_piso_2(request, citacion):
             'message': 'No fue posible completar la autorizacion. Revise el estado SAP antes de continuar; no se duplicara la transferencia.'}, status=500)
 
 
+def _autorizar_salida_rechazo(request, citacion):
+    with transaction.atomic():
+        citacion = _recargar_citacion_bloqueada_operacion(citacion)
+        activo, responsables, _ = obtener_paso_activo_operacion(citacion)
+        if (not rechazo_sbh.resultado(citacion) or activo != PASO_AUTORIZAR_SALIDA
+                or operacion_planta_esta_terminada(citacion)):
+            return JsonResponse({'success': False, 'message': 'La autorización no es la etapa activa.'}, status=409)
+        if not usuario_puede_paso_operacion(request.user, responsables):
+            return JsonResponse({'success': False, 'message': 'Perfil sin permiso para autorizar la salida.'}, status=403)
+        if not _salida_rechazada_documentada(citacion):
+            return JsonResponse({'success': False, 'message': 'Se requiere pesaje confirmado y SAL timbrado.'}, status=409)
+        codigo = _codigo_salida_rechazada(citacion)
+        OPERACION_PLANTA_LOG.objects.create(
+            CI_NID=citacion, EP_NID=citacion.EP_NID, PL_NID=citacion.PL_NID, US_NID=request.user,
+            OPL_CPASO=PASO_AUTORIZAR_SALIDA, OPL_CESTADO=OPERACION_PLANTA_LOG.ESTADO_COMPLETADO,
+            OPL_CPERFIL_RESPONSABLE=' / '.join(responsables),
+            OPL_COBSERVACION=json.dumps({
+                'codigo_validacion': codigo,
+                'observacion': request.POST.get('observacion', '').strip(),
+            }, ensure_ascii=False),
+        )
+    return JsonResponse({'success': True, 'message': rechazo_sbh.AVISOS[PASO_CONFIRMAR_SALIDA]})
+
+
 @transaction.non_atomic_requests(using='default')
 def ajax_operacion_planta_autorizar_salida(request, pk):
     if request.method != 'POST':
@@ -39847,9 +40216,13 @@ def ajax_operacion_planta_autorizar_salida(request, pk):
     if not usuario_es_operacion_planta(request.user):
         return JsonResponse({'success': False, 'message': 'No tiene permisos para Operacion Planta.'}, status=403)
 
-    citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk)
+    citacion, error_response = _obtener_citacion_operacion_planta_ajax(request, pk, permitir_autorizacion=True)
     if error_response:
         return error_response
+    if rechazo_sbh.resultado(citacion):
+        if request.POST.get('accion', '').strip() != 'autorizar_rechazo':
+            return JsonResponse({'success': False, 'message': 'Solo corresponde autorizar la salida por rechazo.'}, status=409)
+        return _autorizar_salida_rechazo(request, citacion)
     if es_recepcion_new_jersey_p3(citacion):
         return _autorizar_salida_new_jersey_p3(request, citacion)
     accion = str(request.POST.get('accion') or '').strip()
@@ -40982,7 +41355,7 @@ def ajax_operacion_planta_descargar_documento_calidad(request):
 
     return FileResponse(
         open(ruta, 'rb'),
-        as_attachment=False,
+        as_attachment=(request.GET.get('accion') == 'descargar' and bool(rechazo_sbh.resultado(citacion))),
         filename=nombre,
         content_type='application/octet-stream'
     )
@@ -41011,13 +41384,16 @@ def _validar_operacion_planta_ticket_request(request, citacion_id, paso_nombre):
     tipo_ticket = _tipo_ticket_pesaje(paso_nombre)
     if not tipo_ticket:
         return None, None, JsonResponse({'valid': False, 'msg': 'El paso indicado no requiere ticket de pesaje.'}, status=400)
+    rechazo = rechazo_sbh.resultado(citacion)
+    if rechazo and (paso_nombre != rechazo_sbh.PESAJE or obtener_paso_activo_operacion(citacion)[0] != paso_nombre):
+        return None, None, JsonResponse({'valid': False, 'msg': 'Solo se permite el SAL en Pesaje Salida.'}, status=409)
     if es_recepcion_new_jersey_p3(citacion) and not citacion_habilitada_operacion(citacion):
         return None, None, JsonResponse({
             'valid': False, 'msg': 'P3 requiere autorización de ingreso de Guardia Portería antes del pesaje.',
         }, status=409)
     if (
         paso_nombre == 'Pesaje Salida'
-        and es_recepcion_prosesa_piso_1(citacion)
+        and not rechazo and es_recepcion_prosesa_piso_1(citacion)
         and _payload_salida_temporal_prosesa_piso_1(citacion)['en_proceso']
     ):
         return None, None, JsonResponse({
@@ -41048,11 +41424,11 @@ def _validar_operacion_planta_ticket_request(request, citacion_id, paso_nombre):
     paso_actual_visible = resolver_estado_operacional_visible(citacion, pasos_config, logs_completados)
     ciclo_descarga_p3 = (
         _payload_ciclo_descarga(citacion)
-        if es_recepcion_new_jersey_p3(citacion)
+        if not rechazo and es_recepcion_new_jersey_p3(citacion)
         else None
     )
     permite_ticket_salida_p3 = bool(
-        es_recepcion_new_jersey_p3(citacion)
+        not rechazo and es_recepcion_new_jersey_p3(citacion)
         and citacion_habilitada_operacion(citacion)
         and paso_nombre == 'Pesaje Salida'
         and paso_actual_visible == PASO_NJ_P3_CARGA_DESCARGA
@@ -41391,11 +41767,150 @@ def _bloquear_confirmacion_ticket_pesaje(nombre_archivo, folio='', patente=''):
             cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', [clave])
 
 
+def _respuesta_ticket_confirmado(citacion, request, dato, paso_nombre, tipo_ticket):
+    payload = _payload_ticket_pesaje_guardado(citacion, paso_nombre, request, dato=dato) or {}
+    respuesta = {'valid': True, 'guardado': True, 'dato_id': dato.id, **payload}
+    if es_recepcion_new_jersey_p3(citacion) and tipo_ticket == 'SAL':
+        ciclo_p3 = _finalizar_carga_descarga_new_jersey_p3(citacion, request.user)
+        respuesta.update({
+            'carga_descarga_completada': True,
+            'duracion_carga_descarga': ciclo_p3.get('duracion_legible') or '',
+            'recargar_operacion': True,
+        })
+    return JsonResponse(respuesta)
+
+
+def _guardar_ticket_confirmado(citacion, usuario, paso, candidato, datos, metadata):
+    """Congelamiento y persistencia comunes para tickets de romana."""
+    tipo_ticket = candidato.tipo
+    ruta_local = _congelar_ticket_pesaje_citacion(candidato.ruta, citacion)
+    if not _ruta_ticket_permitida(ruta_local):
+        raise ValueError('La ruta local del ticket no está permitida.')
+    campo = _obtener_campo_ticket_pesaje(citacion, tipo_ticket, usuario)
+    metadata.update(_metadata_ticket_pesaje(
+        citacion, paso, tipo_ticket, candidato.patente, ruta_local, datos, usuario,
+    ))
+    metadata.update({
+        'archivo_origen': candidato.nombre,
+        'timestamp_origen': candidato.timestamp_origen,
+        'patente_pdf': candidato.patente_pdf,
+        'fecha_emision': candidato.fecha_emision.isoformat() if candidato.fecha_emision else '',
+    })
+    dato, _ = DATO_OPERACION.objects.update_or_create(
+        CI_NID=citacion, SC_NID=citacion.SC_NID, ET_NID=citacion.ETAPA_ACTUAL, CAMP_NID=campo,
+        defaults={
+            'EP_NID': citacion.EP_NID,
+            'US_NID': usuario,
+            'DO_CVALOR': json.dumps(metadata, ensure_ascii=False),
+            'DO_NPESO': int(datos['peso_neto']),
+            'DO_FFECHAREGISTRO': timezone.now(),
+        },
+    )
+    # El historial de la citación identifica al autor por usuario y fecha del evento.
+    manual = metadata.get('origen') == 'MANUAL'
+    if manual:
+        descripcion = (
+            f"SAL manual #{metadata['folio']} · {dato.DO_NPESO} kg · citación #{citacion.pk}. "
+            f"Motivo: {metadata['motivo_carga_manual']}"
+        )
+    else:
+        descripcion = (
+            f'Ticket {tipo_ticket} confirmado por {usuario.username} para citación #{citacion.id}. '
+            f'Fecha ticket: {candidato.timestamp.isoformat()}.'
+        )
+    registrar_log_camion_no_planificado(
+        usuario, citacion.EP_NID, 'TICKET_SAL_MANUAL' if manual else 'TICKET_CONFIRMADO',
+        descripcion, citacion.id, candidato.nombre, raise_on_error=manual,
+    )
+    return dato
+
+
+def _bloquear_ticket_pendiente(citacion, paso):
+    citacion = _recargar_citacion_bloqueada_operacion(citacion)
+    if _dato_ticket_pesaje(citacion, paso):
+        raise ValueError('Ya existe un ticket congelado. Actualice la operación.')
+    return citacion
+
+
+def _cargar_sal_manual(request, citacion, paso, patente):
+    """Recupera evidencia local. No completa Pesaje Salida ni confirma la salida."""
+    if citacion.CI_CTIPO != CIT_RECEPCION or paso != 'Pesaje Salida':
+        return JsonResponse({'valid': False, 'msg': 'La carga manual solo admite SAL de recepción.'}, status=409)
+    if not patente:
+        raise ValueError('No hay patente operacional para esta recepción.')
+    folio = request.POST.get('folio', '').strip()
+    peso = request.POST.get('peso', '').strip()
+    motivo = request.POST.get('motivo', '').strip()
+    archivo = request.FILES.get('pdf')
+    if not archivo or not archivo.name.lower().endswith('.pdf') or not 0 < archivo.size <= 10 * 1024 * 1024:
+        raise ValueError('Adjunte el PDF original del SAL (máximo 10 MB).')
+    if not re.fullmatch(r'[0-9]{3,32}', folio) or not int(folio):
+        raise ValueError('Ingrese un folio válido del ticket de romana.')
+    if not re.fullmatch(r'[0-9]{1,10}', peso) or not 0 < int(peso) <= 2147483647:
+        raise ValueError('Ingrese el peso neto en kilogramos enteros, mayor a cero.')
+    if not motivo or len(motivo) > 800:
+        raise ValueError('Indique el motivo de la carga excepcional (hasta 800 caracteres).')
+
+    os.makedirs(TICKET_PESAJE_LOCAL_PATH, exist_ok=True)
+    with TemporaryDirectory(dir=TICKET_PESAJE_LOCAL_PATH) as carpeta:
+        contenido = archivo.read()
+        if not contenido.startswith(b'%PDF-') or b'%%EOF' not in contenido[-1024:]:
+            raise ValueError('El archivo no es un PDF válido.')
+        huella = hashlib.sha256(contenido).hexdigest()
+        nombre = f'SAL_MANUAL_{huella}.pdf'
+        ruta = os.path.join(carpeta, nombre)
+        with open(ruta, 'wb') as destino:
+            destino.write(contenido)
+        datos = _extraer_datos_ticket_pesaje(
+            ruta, 'SAL', conservar_pesos_brutos=(
+                es_recepcion_prosesa_piso_1(citacion) or es_recepcion_prosesa_piso_2(citacion)
+            ), carga_manual=(folio, int(peso)),
+        )
+        fecha = datos.get('fecha_hora_ticket') or _fecha_ticket_desde_nombre(archivo.name)
+        origen_fecha = 'PDF' if datos.get('fecha_hora_ticket') else 'NOMBRE_ARCHIVO'
+        if not fecha:
+            # Un escaneo sin fecha legible se registra por el instante de captura.
+            fecha = timezone.now()
+            origen_fecha = 'CARGA_MANUAL'
+        datos['fecha_hora_ticket'] = fecha
+        candidato = ticket_pesaje_service.TicketCandidato(
+            ruta=ruta, nombre=nombre, tipo='SAL', patente=patente, timestamp=fecha,
+            timestamp_nombre=None, timestamp_origen=origen_fecha, mtime=os.path.getmtime(ruta),
+            folio=folio, patente_pdf=datos['patente_pdf'],
+        )
+        with transaction.atomic():
+            citacion = _bloquear_ticket_pendiente(citacion, paso)
+            if (citacion.CI_BARCHIVADO or operacion_planta_esta_terminada(citacion)
+                    or not citacion_habilitada_operacion(citacion)
+                    or _normalizar_patente(obtener_patente_operacional_vigente(citacion)) != patente):
+                raise ValueError('La recepción ya no está habilitada o cambió la patente.')
+            _bloquear_confirmacion_ticket_pesaje(nombre, folio, patente)
+            entrada = _metadata_ticket_entrada_asociada(citacion, patente)
+            motivo_invalido = ticket_pesaje_service.motivo_invalidez(
+                candidato, 'SAL', timezone.now(), patente=patente,
+                timestamp_entrada=_timestamp_metadata_ticket(entrada), folio_entrada=entrada.get('folio', ''),
+                permitir_historicos=_permitir_tickets_historicos(citacion),
+            )
+            if motivo_invalido:
+                raise ValueError(f'El SAL no corresponde al ciclo de pesaje vigente ({motivo_invalido}).')
+            if _citacion_que_ya_usa_ticket(citacion, candidato):
+                return JsonResponse({'valid': False, 'msg': 'El SAL ya está asociado a otra citación.'}, status=409)
+            metadata = {'origen': 'MANUAL', 'motivo_carga_manual': motivo, 'archivo_original': archivo.name}
+            dato = _guardar_ticket_confirmado(citacion, request.user, paso, candidato, datos, metadata)
+            respuesta = _respuesta_ticket_confirmado(citacion, request, dato, paso, 'SAL')
+            if not _ticket_pesaje_obligatorio_guardado(citacion, paso):
+                raise ValueError('No fue posible validar el SAL cargado.')
+            return respuesta
+
+
 def ajax_operacion_planta_obtener_ticket_pesaje(request):
     if request.method not in {'GET', 'POST'}:
         return JsonResponse({'valid': False, 'msg': 'Metodo no permitido.'}, status=405)
 
     params = request.GET if request.method == 'GET' else request.POST
+    if request.method == 'POST' and str(params.get('accion', '')).strip().lower() == 'cargar_manual':
+        if getattr(settings, 'TICKET_MANUAL', False) is not True:
+            return JsonResponse({'valid': False, 'msg': 'La carga manual de SAL está desactivada.'}, status=403)
     citacion_id = params.get('citacion_id')
     paso_nombre = str(params.get('paso_codigo') or params.get('paso_nombre') or '').strip()
     if not citacion_id or not paso_nombre:
@@ -41446,6 +41961,8 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
                 }, status=409)
             return JsonResponse({'valid': True, 'guardado': True, **payload_existente})
 
+        if request.method == 'POST' and accion == 'cargar_manual':
+            return _cargar_sal_manual(request, citacion, paso_nombre, patente_normalizada)
         nombres_reemplazados = _nombres_ticket_reemplazados(citacion, tipo_ticket)
         qa_sbh = _qa_sbh_tickets_sin_ventana(citacion)
         token = None
@@ -41535,24 +42052,17 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
 
         with transaction.atomic():
             _bloquear_confirmacion_ticket_pesaje(candidato.nombre, candidato.folio, candidato.patente)
+            if tipo_ticket == 'SAL' and _dato_ticket_pesaje(citacion, paso_nombre):
+                return JsonResponse({
+                    'valid': False, 'msg': 'Otro ticket ya fue congelado. Actualice la operación.',
+                }, status=409)
             citacion_uso_previo = _citacion_que_ya_usa_ticket(citacion, candidato)
             if citacion_uso_previo and not qa_sbh:
                 return JsonResponse({
                     'valid': False,
                     'msg': 'El ticket fue asociado a otra citación mientras se confirmaba. Utilice "Buscar nuevamente".',
                 }, status=409)
-            ruta_local = _congelar_ticket_pesaje_citacion(candidato.ruta, citacion)
-            if not _ruta_ticket_permitida(ruta_local):
-                return JsonResponse({'valid': False, 'msg': 'La ruta local del ticket no está permitida.'}, status=400)
-            campo = _obtener_campo_ticket_pesaje(citacion, tipo_ticket, request.user)
-            metadata = _metadata_ticket_pesaje(
-                citacion, paso_nombre, tipo_ticket, patente_normalizada,
-                ruta_local, datos_ticket, request.user,
-            )
-            metadata['archivo_origen'] = candidato.nombre
-            metadata['timestamp_origen'] = candidato.timestamp_origen
-            metadata['patente_pdf'] = candidato.patente_pdf
-            metadata['fecha_emision'] = candidato.fecha_emision.isoformat() if candidato.fecha_emision else ''
+            metadata = {}
             uso_previo = (
                 _dato_que_ya_usa_ticket(citacion, candidato)
                 if qa_sbh and citacion_uso_previo else None
@@ -41569,42 +42079,13 @@ def ajax_operacion_planta_obtener_ticket_pesaje(request):
                     'TICKET_REUTILIZADO_QA_SBH citacion=%s citacion_origen=%s dato_origen=%s archivo=%s',
                     citacion.id, uso_previo.CI_NID_id, uso_previo.id, candidato.nombre,
                 )
-            dato, _ = DATO_OPERACION.objects.update_or_create(
-                CI_NID=citacion,
-                SC_NID=citacion.SC_NID,
-                ET_NID=citacion.ETAPA_ACTUAL,
-                CAMP_NID=campo,
-                defaults={
-                    'EP_NID': citacion.EP_NID,
-                    'US_NID': request.user,
-                    'DO_CVALOR': json.dumps(metadata, ensure_ascii=False),
-                    'DO_NPESO': int(datos_ticket['peso_neto']),
-                    'DO_FFECHAREGISTRO': timezone.now(),
-                },
-            )
-            registrar_log_camion_no_planificado(
-                request.user,
-                citacion.EP_NID,
-                'TICKET_CONFIRMADO',
-                f'Ticket {tipo_ticket} confirmado por {request.user.username} para citación #{citacion.id}. Fecha ticket: {candidato.timestamp.isoformat()}.',
-                citacion.id,
-                candidato.nombre,
-            )
+            dato = _guardar_ticket_confirmado(citacion, request.user, paso_nombre, candidato, datos_ticket, metadata)
         logger.info(
             'TICKET_CONFIRMADO usuario=%s citacion=%s tipo=%s fecha_ticket=%s archivo=%s',
             request.user.username, citacion.id, tipo_ticket,
             candidato.timestamp.isoformat(), candidato.nombre,
         )
-        payload = _payload_ticket_pesaje_guardado(citacion, paso_nombre, request) or {}
-        respuesta = {'valid': True, 'guardado': True, 'dato_id': dato.id, **payload}
-        if es_recepcion_new_jersey_p3(citacion) and tipo_ticket == 'SAL':
-            ciclo_p3 = _finalizar_carga_descarga_new_jersey_p3(citacion, request.user)
-            respuesta.update({
-                'carga_descarga_completada': True,
-                'duracion_carga_descarga': ciclo_p3.get('duracion_legible') or '',
-                'recargar_operacion': True,
-            })
-        return JsonResponse(respuesta)
+        return _respuesta_ticket_confirmado(citacion, request, dato, paso_nombre, tipo_ticket)
     except ValueError as e:
         return JsonResponse({'valid': False, 'msg': str(e)}, status=400)
     except Exception as e:
@@ -53567,6 +54048,9 @@ def _citaciones_por_patente_operacional(patente, empresa_id):
 
 
 def _estado_citacion_no_vigente(citacion):
+    if (getattr(citacion, 'CI_CESTADO', '') == CIT_RECHAZADO
+            and rechazo_sbh.resultado(citacion)):
+        return operacion_planta_esta_terminada(citacion)
     return str(citacion.CI_CESTADO or '').strip().upper() in {CIT_TERMINADO, CIT_RECHAZADO, 'ANULADO', 'CANCELADO', 'COMPLETADO', 'COMPLETADA'}
 
 
@@ -53904,6 +54388,10 @@ def _seleccionar_citacion_estado_camion(queryset):
     return max(activas, key=lambda citacion: citacion.id) if activas else None
 
 def _mensaje_estado_camion(citacion, paso_actual, salida_vigente, ingreso_autorizado):
+    if rechazo_sbh.resultado(citacion):
+        if citacion.CI_CESTADO == CIT_TERMINADO:
+            return 'Salida confirmada por Portería'
+        return rechazo_sbh.AVISOS.get(paso_actual, rechazo_sbh.PENDIENTE)
     if es_recepcion_bodega_externa_operacion(citacion):
         ciclo_bodega = _payload_ciclo_recepcion_bodega_externa(citacion)
         if ciclo_bodega.get('en_proceso'):
@@ -54205,7 +54693,10 @@ def _estado_camion_payload(citacion, usuario=None):
         citacion.CA_NID.CAM_CPATENTE if citacion.CA_NID else ''
     )
     tipo_citacion = str(citacion.CI_CTIPO or (citacion.PL_NID.PL_CTIPOCUPO if citacion.PL_NID else '') or '').upper()
-    citacion_activa = str(citacion.CI_CESTADO or '').upper() not in {CIT_TERMINADO, CIT_RECHAZADO}
+    rechazo_pendiente = rechazo_sbh.resultado(citacion) and citacion.CI_CESTADO != CIT_TERMINADO
+    if rechazo_pendiente:
+        paso_accion = obtener_paso_activo_operacion(citacion)[0]
+    citacion_activa = bool(rechazo_pendiente) or str(citacion.CI_CESTADO or '').upper() not in {CIT_TERMINADO, CIT_RECHAZADO}
     accion_etapa_nombre = nombre_visible_paso_operacion(citacion, paso_accion) if paso_accion else ''
     accion_url = _url_accion_estado_camion(citacion, paso_accion) if citacion_activa and paso_accion else ''
     calidad = RESULTADO_CALIDAD_OPERACION.objects.filter(CI_NID=citacion).only(
@@ -54216,7 +54707,9 @@ def _estado_camion_payload(citacion, usuario=None):
         and calidad.RCO_CESTADO == RESULTADO_CALIDAD_OPERACION.Estado.RECHAZADO
         and calidad.RCO_BAUTORIZA_SALIDA
     )
-    if salida_calidad:
+    if rechazo_pendiente:
+        proxima_accion = rechazo_sbh.AVISOS[paso_accion]
+    elif salida_calidad and not rechazo_sbh.recepcion(citacion):
         proxima_accion = 'Autorizar salida por rechazo de calidad'
         accion_url = ''
     if not citacion_activa and es_citacion_despacho_terramar(citacion):
@@ -56396,6 +56889,8 @@ def _render_operacion_new_jersey_p2(request, citacion, empresa_id, *, historial_
 @transaction.atomic
 def _accion_new_jersey_p2_compartida(citacion, usuario, paso, accion, observacion='', tipo_descarga=''):
     """Use standard operational data/timers while retaining P2's own stage transitions."""
+    if rechazo_sbh.resultado(citacion):
+        raise ValueError(rechazo_sbh.PENDIENTE)
     if not es_recepcion_new_jersey_p2(citacion):
         raise ValueError('La citación no corresponde a New Jersey P2.')
     perfil_requerido = ['CALIDAD'] if paso == nj_p2.PASO_CALIDAD else [nj_p2.RESPONSABLE_P2]
@@ -56490,6 +56985,8 @@ def ajax_operacion_planta_guardar_tk_new_jersey_p2(request, pk):
     ).first()
     if not es_recepcion_new_jersey_p2(citacion):
         return JsonResponse({'success': False, 'message': 'Citación P2 no encontrada.'}, status=404)
+    if rechazo_sbh.resultado(citacion):
+        return JsonResponse({'success': False, 'message': rechazo_sbh.PENDIENTE}, status=409)
     if estado_solicitud_traslado_new_jersey_p2(citacion)['blocked']:
         return JsonResponse({'success': False, 'message': 'El estanque destino no puede cambiarse después de iniciar la solicitud SAP.'}, status=409)
     try:
@@ -56516,6 +57013,8 @@ def ajax_operacion_planta_preview_solicitud_sap_new_jersey_p2(request, pk):
     ).first()
     if not es_recepcion_new_jersey_p2(citacion):
         return JsonResponse({'success': False, 'message': 'Citacion P2 no encontrada.'}, status=404)
+    if rechazo_sbh.resultado(citacion):
+        return JsonResponse({'success': False, 'message': rechazo_sbh.PENDIENTE}, status=409)
     if nj_p2.paso_actual_p2(citacion) != nj_p2.PASO_DESCARGA:
         return JsonResponse({'success': False, 'message': 'Ciclo Descarga no es el paso activo.'}, status=409)
     preview = build_inventory_transfer_request_new_jersey_p2(citacion)
@@ -56547,6 +57046,8 @@ def ajax_operacion_planta_crear_solicitud_sap_new_jersey_p2(request, pk):
     ).first()
     if not es_recepcion_new_jersey_p2(citacion):
         return JsonResponse({'success': False, 'message': 'Citacion P2 no encontrada.'}, status=404)
+    if rechazo_sbh.resultado(citacion):
+        return JsonResponse({'success': False, 'message': rechazo_sbh.PENDIENTE}, status=409)
     if nj_p2.paso_actual_p2(citacion) != nj_p2.PASO_DESCARGA:
         return JsonResponse({'success': False, 'message': 'Ciclo Descarga no es el paso activo.'}, status=409)
     result = send_inventory_transfer_request_new_jersey_p2_to_sap(citacion, request.user)

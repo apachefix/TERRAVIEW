@@ -1,0 +1,24 @@
+{% if paso.activo and paso.puede_editar %}
+<form class="op-rechazo-autorizacion" method="post" action="{% url 'ajax_operacion_planta_autorizar_salida' citacion.id %}">
+    {% csrf_token %}
+    <input type="hidden" name="_empresa_id" value="{{ empresa_activa_id }}">
+    <input type="hidden" name="accion" value="autorizar_rechazo">
+    <p>Revise el SAL timbrado antes de autorizar el retiro de la carga rechazada.</p>
+    <label for="observacion-autorizar-rechazo">Observación (opcional)</label>
+    <textarea class="form-control mb-3" id="observacion-autorizar-rechazo" name="observacion" rows="4"></textarea>
+    {% if ticket_rechazo.timbrado_disponible %}
+        <a href="{{ ticket_rechazo.stamped_view_url }}" target="_blank" rel="noopener">Ver ticket SAL timbrado</a>
+        <div class="mt-2">Código de validación: <strong>{{ ticket_rechazo.codigo_validacion }}</strong></div>
+        {% if paso.puede_editar %}
+            <button type="submit" class="btn btn-primary mt-3">Autorizar salida</button>
+        {% endif %}
+    {% else %}
+        <p class="alert alert-warning">Se requiere un SAL timbrado vigente.</p>
+    {% endif %}
+</form>
+{% else %}
+<div class="form-group">
+    <label for="observacion-autorizar-rechazo">Observación</label>
+    <textarea class="form-control" id="observacion-autorizar-rechazo" rows="4" readonly>{{ paso.observacion }}</textarea>
+</div>
+{% endif %}

@@ -42,6 +42,9 @@ def documento(request, pk, tipo, accion):
     ).exclude(CI_CESTADO='TERMINADO').first()
     if not citacion or not flujo.es_nuevo(citacion):
         return JsonResponse({'success': False, 'message': 'Transferencia nueva no encontrada.'}, status=404)
+    from apps.home.services import salida_rechazo_sbh
+    if salida_rechazo_sbh.resultado(citacion):
+        return JsonResponse({'success': False, 'message': 'Recepción rechazada por Calidad.'}, status=409)
     permitidos = {'_empresa_id', 'csrfmiddlewaretoken'}
     if tipo == 'final' and accion == 'peso-qa':
         permitidos.update({'peso_entrada_qa_mt', 'peso_salida_qa_mt'})

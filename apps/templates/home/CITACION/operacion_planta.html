@@ -421,6 +421,11 @@
         border-radius: 999px;
         font-weight: 900;
     }
+    /* Bootstrap bloquea también los enlaces .btn dentro de un fieldset deshabilitado. */
+    .tab-pane[data-solo-lectura="true"] fieldset:disabled a.btn[href]:not([href="#"]) {
+        pointer-events: auto;
+        opacity: 1;
+    }
 
     @media (max-width: 991.98px) {
         .operacion-ticket-grid {
@@ -2614,8 +2619,12 @@
 {% block content %}
 <div class="pcoded-main-container">
     <div class="pcoded-content" data-operacion-solo-lectura="{% if operacion_solo_lectura or modo_consulta_operacion %}true{% else %}false{% endif %}">
-        {% include 'home/CITACION/_transferencia_sbh_sap.html' %}
-        {% include 'home/CITACION/_calidad_patio_estanque.html' %}
+        {% if rechazo_calidad_sbh %}
+            {% include 'home/CITACION/_salida_rechazo_sbh.html' %}
+        {% else %}
+            {% include 'home/CITACION/_transferencia_sbh_sap.html' %}
+            {% include 'home/CITACION/_calidad_patio_estanque.html' %}
+        {% endif %}
         {% if modo_consulta_operacion and not operacion_solo_lectura %}
         <div class="alert alert-info mb-3"><strong>Solo lectura.</strong> Puede consultar las etapas y antecedentes de esta operación, sin ejecutar acciones.</div>
         {% endif %}
@@ -2881,7 +2890,7 @@
                         <div class="tab-content">
                             {% for paso in pasos %}
                             {% if not paso.oculto_visual %}
-                            <div class="tab-pane fade {% if paso.seleccionado %}show active{% endif %}" id="paso-{{ forloop.counter }}" role="tabpanel" data-etapa-codigo="{{ paso.etapa_codigo }}" data-etapa-nombre="{{ paso.nombre }}">
+                            <div class="tab-pane fade {% if paso.seleccionado %}show active{% endif %}" id="paso-{{ forloop.counter }}" role="tabpanel" data-etapa-codigo="{{ paso.etapa_codigo }}" data-etapa-nombre="{{ paso.nombre }}"{% if paso.consulta_rechazo %} data-solo-lectura="true"{% endif %}>
                                 <div class="border rounded p-3">
                                     <div class="d-flex flex-wrap justify-content-between align-items-center mb-2">
                                         <div>
@@ -2891,6 +2900,10 @@
                                         <span class="badge {% if paso.estado == 'COMPLETADO' %}badge-success{% else %}badge-secondary{% endif %}">{{ paso.estado }}</span>
                                     </div>
 
+                                    {% if paso.omitida_rechazo %}
+                                    <div class="alert alert-secondary">Omitida por rechazo de Calidad</div>
+                                    {% endif %}
+                                    {% if paso.consulta_rechazo and not paso.permite_timbrar_guias %}<fieldset class="m-0 p-0 border-0" disabled>{% endif %}
                                     {% if paso.solo_lectura_msg %}
                                     <div class="alert alert-info">{{ paso.solo_lectura_msg }}</div>
                                     {% endif %}
@@ -3021,6 +3034,12 @@
                                         </div>
                                         {% endif %}
 
+                                        {% if paso.ticket_pesaje.origen == 'MANUAL' %}
+                                        <div class="alert alert-light border text-left">
+                                            <strong>Carga manual</strong> · {{ paso.ticket_pesaje.responsable_carga }} · {{ paso.ticket_pesaje.fecha_carga|date:'d/m/Y H:i' }}<br>Motivo: {{ paso.ticket_pesaje.motivo_carga_manual }}
+                                        </div>
+                                        {% endif %}
+
                                         <div class="operacion-ticket-actions">
                                             {% if paso.tipo_ticket_pesaje == 'ENT' and paso.ticket_pesaje.historico_bloqueado %}
                                             <div class="alert alert-warning mb-2 ticket-entrada-warning">{{ paso.ticket_pesaje.rechazo_validacion|default:'Ticket conservado solo como antecedente: no cumple la validación temporal del ingreso y debe revisarse antes de finalizar.' }}</div>
@@ -3046,8 +3065,13 @@
                                                         data-tipo-ticket="{{ paso.tipo_ticket_pesaje }}"
                                                         {% if not paso.puede_obtener_ticket_pesaje %}disabled{% endif %}>
                                                     <i class="op-glass-icon fas fa-file-pdf"></i>
-                                                    Buscar / actualizar ticket
+                                                    {% if paso.permite_sal_manual %}Buscar / Actualizar ticket{% else %}Buscar / actualizar ticket{% endif %}
                                                 </button>
+                                                {% if paso.permite_sal_manual %}
+                                                <button type="button" class="btn btn-outline-secondary btn-sm btn-cargar-sal-manual">
+                                                    <i class="fas fa-upload mr-1"></i>Cargar ticket manualmente
+                                                </button>
+                                                {% endif %}
                                             {% endif %}
                                             {% if paso.tipo_ticket_pesaje == 'ENT' and paso.activo and paso.puede_editar %}
                                                 <button type="button"
@@ -3398,7 +3422,7 @@
                                                 <textarea id="calidad-manual-observacion-{{ paso.orden }}" class="form-control calidad-manual-observacion" rows="2"></textarea>
                                                 <div class="d-flex flex-wrap mt-2">
                                                     <button type="button" class="btn btn-success mr-2 btn-resultado-calidad" data-resultado="APROBADO">APROBAR</button>
-                                                    {% if not calidad_opcional_estanque %}<button type="button" class="btn btn-danger btn-resultado-calidad" data-resultado="RECHAZADO">RECHAZAR</button>{% endif %}
+                                                    {% if not calidad_opcional_estanque or puede_rechazar_sbh %}<button type="button" class="btn btn-danger btn-resultado-calidad" data-resultado="RECHAZADO">RECHAZAR</button>{% endif %}
                                                 </div>
                                             </div>
                                             {% endif %}
@@ -3437,7 +3461,7 @@
                                                     Resultado rechazado por an&aacute;lisis autom&aacute;tico. Pendiente de revisi&oacute;n manual de Calidad.
                                                 </div>
                                             {% elif paso.resultado_calidad.estado == 'RECHAZADO' %}
-                                                {% if es_new_jersey_p2 %}<div class="alert alert-warning mt-3 mb-0">Calidad rechazada. Puede registrar una nueva aprobación tras revisar el resultado.</div>{% else %}<div class="alert alert-danger mt-3 mb-0"><i class="fas fa-truck mr-2"></i>Cami&oacute;n autorizado para salir de planta por rechazo de calidad</div>{% endif %}
+                                                {% if rechazo_calidad_sbh %}<div class="alert alert-danger mt-3 mb-0">{{ estado_rechazo_sbh }}</div>{% elif es_new_jersey_p2 %}<div class="alert alert-warning mt-3 mb-0">Calidad rechazada. Puede registrar una nueva aprobación tras revisar el resultado.</div>{% else %}<div class="alert alert-danger mt-3 mb-0"><i class="fas fa-truck mr-2"></i>Cami&oacute;n autorizado para salir de planta por rechazo de calidad</div>{% endif %}
                                             {% elif paso.resultado_calidad.estado == 'APRUEBA_CLIENTE' %}
                                                 <div class="alert alert-warning mt-3 mb-0"><i class="fas fa-user-clock mr-2"></i>En espera de aprobaci&oacute;n del cliente</div>
                                             {% elif paso.resultado_calidad.estado == 'APROBADO' %}
@@ -3471,6 +3495,12 @@
                                                 {% empty %}
                                                     <div class="op-dashboard-muted mt-2">Sin cambios registrados.</div>
                                                 {% endfor %}
+                                            {% if paso.informe_rechazo %}
+                                                <div class="mt-2">
+                                                    <a class="op-dashboard-document-link" href="{{ paso.informe_rechazo.view_url }}" target="_blank" rel="noopener"><i class="fas fa-paperclip"></i> {{ paso.informe_rechazo.nombre }}</a>
+                                                    <a class="ml-2" href="{{ paso.informe_rechazo.download_url }}">Descargar</a>
+                                                </div>
+                                            {% endif %}
                                         </div>
                                     </div>
                                     {% endif %}
@@ -5887,7 +5917,7 @@
                                     {% endif %}
                                     {% if paso.requiere_documentacion_terramar %}
                                     <div class="operacion-documentacion-terramar operacion-documentos-terramar" data-paso="{{ paso.nombre }}">
-                                        <div class="op-lab-title"><i class="fas fa-folder-open"></i> Documentos de salida obligatorios - CITACION_DOCUMENTO</div>
+                                        <div class="op-lab-title"><i class="fas fa-folder-open"></i> {% if rechazo_calidad_sbh %}Documentos de la recepción{% else %}Documentos de salida obligatorios - CITACION_DOCUMENTO{% endif %}</div>
                                         {% if paso.documentacion_terramar.originales %}
                                         <div class="table-responsive mb-3">
                                             <table class="table table-sm table-bordered">
@@ -5899,6 +5929,17 @@
                                                     <td>
                                                         {% if documento.view_url %}<a class="btn btn-sm btn-outline-primary" href="{{ documento.view_url }}" target="_blank" rel="noopener">Ver</a>{% endif %}
                                                         {% if documento.download_url %}<a class="btn btn-sm btn-outline-secondary" href="{{ documento.download_url }}">Descargar</a>{% endif %}
+                                                    {% if rechazo_calidad_sbh and documento.es_guia %}
+                                                        {% if documento.timbrado_disponible %}
+                                                            <a class="btn btn-sm btn-outline-primary" href="{{ documento.stamped_view_url }}" target="_blank" rel="noopener">Ver guía timbrada</a>
+                                                            <a class="btn btn-sm btn-outline-secondary" href="{{ documento.stamped_download_url }}">Descargar guía timbrada</a>
+                                                            <div class="small mt-1">Código de validación: {{ documento.codigo_validacion }}</div>
+                                                        {% elif paso.permite_timbrar_guias and documento.download_url and documento.formato_timbrable %}
+                                                            <button type="button" class="btn btn-sm btn-primary btn-timbrar-documentos-terramar" data-documento-key="{{ documento.key }}">
+                                                                <i class="fas fa-stamp mr-1"></i>Timbrar guía
+                                                            </button>
+                                                        {% endif %}
+                                                    {% endif %}
                                                     </td>
                                                 </tr>
                                                 {% endfor %}
@@ -5949,7 +5990,15 @@
                                             {% endif %}
                                         </div>
                                         {% endif %}
-                                        {% if paso.documentacion_terramar.validada %}
+                                        {% if rechazo_calidad_sbh %}
+                                            {% if ticket_rechazo.timbrado_disponible %}
+                                                <a href="{{ ticket_rechazo.stamped_view_url }}" target="_blank" rel="noopener">Ver ticket SAL timbrado</a>
+                                                <a class="ml-2" href="{{ ticket_rechazo.stamped_download_url }}">Descargar SAL timbrado</a>
+                                                <div>Código de validación: {{ ticket_rechazo.codigo_validacion }}</div>
+                                            {% elif paso.activo and paso.puede_editar %}
+                                                <button type="button" class="btn btn-primary btn-timbrar-documentos-terramar mt-3">Timbrar ticket SAL</button>
+                                            {% endif %}
+                                        {% elif paso.documentacion_terramar.validada %}
                                         <div class="alert alert-success">
                                             Documentación validada por {{ paso.documentacion_terramar.usuario_validacion }} el {{ paso.documentacion_terramar.fecha_validacion }}.
                                             {% if paso.documentacion_terramar.observacion_validacion %}<br>{{ paso.documentacion_terramar.observacion_validacion }}{% endif %}
@@ -6076,6 +6125,9 @@
 
                                     {% if not paso.requiere_documentacion_despacho_terramar %}
                                     {% if not paso.requiere_movimiento_sidelifter and not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documento_despacho_servicio and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa and not paso.es_salida_relleno_bodega_externa and not paso.es_retorno_relleno_planta %}
+                                    {% if paso.autorizacion_rechazo %}
+                                        {% include 'home/CITACION/_autorizar_rechazo_sbh.html' %}
+                                    {% else %}
                                     {% if not paso.ciclo_carga_terramar.activo %}
                                     <div class="form-group">
                                         <label>Observacion</label>
@@ -6101,13 +6153,15 @@
                                     {% endif %}
                                     {% endif %}
 
-                                    {% if paso.activo and paso.puede_editar and not paso.requiere_movimiento_sidelifter and not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documento_despacho_servicio and not paso.ciclo_carga_terramar.aplicable and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_ticket_pesaje and not paso.requiere_accion_toma_muestra and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa and not paso.es_salida_relleno_bodega_externa and not paso.es_retorno_relleno_planta %}
+                                    {% endif %}
+                                    {% if not rechazo_calidad_sbh and paso.activo and paso.puede_editar and not paso.requiere_movimiento_sidelifter and not paso.requiere_recepcion_conforme_servicio and not paso.requiere_documento_despacho_servicio and not paso.ciclo_carga_terramar.aplicable and not paso.requiere_documentacion_terramar and not paso.requiere_autorizar_salida_terramar and not paso.implementacion_pendiente and not paso.requiere_ticket_pesaje and not paso.requiere_accion_toma_muestra and not paso.requiere_resultado_calidad and not paso.requiere_preparacion_descarga and not paso.requiere_ciclo_descarga and not paso.requiere_cierre_carga_despacho and not paso.requiere_borrador_sap and not paso.requiere_autorizar_salida and not paso.requiere_confirmar_salida and not paso.requiere_descarga_contenedor_new_jersey and not paso.requiere_autorizacion_salida_bodega_externa and not paso.requiere_ingreso_planta_bodega_externa and not paso.es_salida_relleno_bodega_externa and not paso.es_retorno_relleno_planta %}
                                     <button type="button" class="btn btn-primary btn-guardar-operacion" data-paso="{{ paso.nombre }}">
                                         <i class="fas fa-save"></i> Guardar paso
                                     </button>
                                     {% endif %}
                                     {% endif %}
                                     {% endif %}
+                                    {% if paso.consulta_rechazo and not paso.permite_timbrar_guias %}</fieldset>{% endif %}
                                 </div>
                             </div>
                             {% endif %}
@@ -6269,6 +6323,11 @@
     }
 
     function activarEtapaOperacionDesdeQuery() {
+        {% if rechazo_calidad_sbh and not operacion_solo_lectura %}
+        const activa = document.querySelector('#operacion-tabs .op-etapa-btn.active');
+        if (activa) activa.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        return;
+        {% endif %}
         const params = new URLSearchParams(window.location.search || '');
         const etapaCodigo = normalizarCodigoEtapaOperacion(params.get('etapa_codigo') || params.get('etapa'));
         if (!etapaCodigo) {
@@ -7239,16 +7298,28 @@
         });
     });
 
+    $(document).on('submit', '.op-rechazo-autorizacion', function (event) {
+        event.preventDefault();
+        const form = $(this);
+        const boton = form.find('button[type=submit]').prop('disabled', true);
+        $.post(form.attr('action'), form.serialize())
+            .done(() => location.reload())
+            .fail(xhr => {
+                boton.prop('disabled', false);
+                Swal.fire({ icon: 'error', title: 'Salida pendiente', text: (xhr.responseJSON || {}).message });
+            });
+    });
     $(document).on('click', '.btn-timbrar-documentos-terramar', function () {
         const boton = $(this);
+        const etiqueta = boton.html();
         boton.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Timbrando...');
         $.ajax({
             url: "{% url 'ajax_operacion_planta_timbrar_documentos_terramar' citacion.id %}",
             type: 'POST',
             headers: { 'X-CSRFToken': getCookie('csrftoken') },
-            data: { _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
+            data: { documento_key: boton.data('documento-key') || '', _empresa_id: OPERACION_PLANTA_EMPRESA_ID, empresa_id: OPERACION_PLANTA_EMPRESA_ID },
             success: response => Swal.fire({ icon:'success', title:'Timbrado finalizado', text:response.message }).then(() => location.reload()),
-            error: xhr => { const r=xhr.responseJSON||{}; Swal.fire({ icon:'error', title:'No fue posible timbrar', text:r.message||'Error de timbrado.' }); boton.prop('disabled', false).html('<i class="fas fa-stamp"></i> Timbrar documentos'); }
+            error: xhr => { const r=xhr.responseJSON||{}; Swal.fire({ icon:'error', title:'No fue posible timbrar', text:r.message||'Error de timbrado.' }); boton.prop('disabled', false).html(etiqueta); }
         });
     });
 
@@ -8497,7 +8568,7 @@
 
         const confirmar = decision === 'APROBADO'
             ? 'Aprobar manualmente este resultado de calidad'
-            : {% if es_new_jersey_p2 %}'Confirmar el rechazo definitivo de Calidad'{% else %}'Confirmar el rechazo definitivo y autorizar la salida'{% endif %};
+            : {% if puede_rechazar_sbh %}'Confirmar rechazo y pasar a Pesaje Salida'{% elif es_new_jersey_p2 %}'Confirmar el rechazo definitivo de Calidad'{% else %}'Confirmar el rechazo definitivo y autorizar la salida'{% endif %};
         Swal.fire({
             icon: decision === 'APROBADO' ? 'question' : 'warning',
             title: confirmar,
@@ -9058,7 +9129,7 @@
         ticketBox.find('.operacion-ticket-info').removeClass('is-frozen')
             .html('<i class="fas fa-hourglass-half"></i> <span class="operacion-ticket-empty">Pendiente: debe obtener el ticket COM_ENT antes de guardar este paso.</span>');
         ticketBox.find('.operacion-ticket-actions > .operacion-ticket-frozen-pill').addClass('d-none');
-        ticketBox.find('.operacion-ticket-actions > .btn-obtener-ticket-pesaje')
+        ticketBox.find('.operacion-ticket-actions > .btn-obtener-ticket-pesaje, .btn-cargar-sal-manual')
             .removeClass('d-none').prop('disabled', false);
         ticketBox.find('.btn-finalizar-ticket-pesaje').prop('disabled', true).attr('aria-disabled', 'true');
         ticketBox.find('.ticket-entrada-warning').remove();
@@ -9353,6 +9424,58 @@
             }
         });
     }
+
+    $(document).on('click', '.btn-cargar-sal-manual', async function () {
+        const res = await Swal.fire({
+            title: 'Cargar ticket manualmente',
+            confirmButtonText: 'Cargar ticket SAL',
+            cancelButtonText: 'Cancelar',
+            showCancelButton: true,
+            showLoaderOnConfirm: true,
+            allowOutsideClick: () => !Swal.isLoading(),
+            html: `
+                <form id="sal-manual" class="text-left">
+                    <p class="alert alert-warning">Usa esta opción solo en una urgencia o si TerraView no puede recuperar el ticket por una falla del sistema. La carga manual quedará registrada</p>
+                    <label for="sal-pdf">PDF original del ticket SAL</label>
+                    <input id="sal-pdf" class="form-control-file mb-3" type="file" name="pdf" accept="application/pdf,.pdf" required>
+                    <div class="form-row">
+                        <div class="form-group col-sm-6">
+                            <label for="sal-folio">Folio del ticket</label>
+                            <input id="sal-folio" class="form-control" name="folio" inputmode="numeric" pattern="[0-9]{3,32}" required>
+                        </div>
+                        <div class="form-group col-sm-6">
+                            <label for="sal-peso">Peso neto (kg)</label>
+                            <input id="sal-peso" class="form-control" name="peso" type="number" min="1" max="2147483647" step="1" required>
+                        </div>
+                    </div>
+                    <label for="sal-motivo">Motivo de la carga excepcional</label>
+                    <textarea id="sal-motivo" class="form-control" name="motivo" rows="3" maxlength="800" required></textarea>
+                </form>`,
+            preConfirm: async () => {
+                const form = document.getElementById('sal-manual');
+                if (!form.reportValidity()) return false;
+                const data = new FormData(form);
+                data.set('accion', 'cargar_manual');
+                data.set('citacion_id', '{{ citacion.id }}');
+                data.set('_empresa_id', OPERACION_PLANTA_EMPRESA_ID);
+                data.set('paso_nombre', 'Pesaje Salida');
+                try {
+                    const response = await fetch("{% url 'ajax_operacion_planta_obtener_ticket_pesaje' %}", {
+                        method: 'POST', headers: {'X-CSRFToken': getCookie('csrftoken')}, body: data
+                    });
+                    const ticket = await response.json();
+                    if (response.ok && ticket.guardado) return true;
+                    const aviso = document.createElement('div');
+                    aviso.textContent = ticket.msg || 'No se pudo guardar el SAL.';
+                    Swal.showValidationMessage(aviso.innerHTML);
+                } catch (error) {
+                    Swal.showValidationMessage('No se pudo confirmar la carga. Actualice la operación antes de reintentar.');
+                }
+                return false;
+            }
+        });
+        if (res.isConfirmed) location.reload();
+    });
 
     $(document).on('click', '.btn-obtener-ticket-pesaje', function () {
         const boton = $(this);
